@@ -1,13 +1,13 @@
 # AxIom — Agent Development Guide (AGENTS.md)
 
-This file defines the coding, verification, and collaboration standards for the AxIom repository and applies to AI coding agents. Before starting any task, read this file, the design documents, and the v1 implementation plan; if this file conflicts with more specific package-local constraints, the frozen contract and the user's current request take precedence.
+This file defines the coding, verification, and collaboration standards for the AxIom repository and applies to AI coding agents. Before starting any task, read this file, `README.md`, `schema/*.v1.json`, and the relevant docs under `docs/`; if this file conflicts with more specific package-local constraints, the frozen contract in Section 2 and the user's current request take precedence.
 
 ## 1. Target Repository Layout and Naming
 
 ### 1.1 Workspace and Artifacts
 
 - The root is a virtual Cargo workspace: Rust stable, edition 2024, resolver 3, `[workspace.package] version = "0.1.0"`, `license = "Apache-2.0"`, with `panic = "unwind"` for both dev and release.
-- The first member, `crates/axiom-core`, first implements `pub const SCHEMA_VERSION: u32 = 1`, the error-code enum, and the numeric mapping; do not create an empty crate. WP-01 reuses it directly. Subsequent members are added as real code appears, with `Cargo.lock` maintained.
+- `crates/axiom-core` defines `pub const SCHEMA_VERSION: u32 = 1`, the error-code enum, and the numeric mapping. Keep the workspace free of empty crates and maintain `Cargo.lock` as members change.
 - Inter-package dependencies specify both relative `path` and version; dependency keys such as `axiom-core` use `package = "axiom-agent-core"`, imported as `axiom_core`, with explicit `[lib] name = "axiom_core"`. The C library is the exception: `[lib] name = "axiom"`.
 - **Single version source**: root `[workspace.package].version`. Cargo packages, npm main/platform packages/`optionalDependencies`, CMake config version, `axiom_version()`, and the release tag `v<semver>` must all match. `abi_version = 1` and the event JSON `schema_version = 1` evolve independently: compatible new fields do not bump versions; breaking ABI/JSON changes bump `abi_version`/`schema_version` respectively.
 - Names are centralized in `release/names.json`, and `scripts/names.mjs` checks crates.io / npm availability. Do not squat names with empty packages. If a name conflicts, scope authorization is absent, or preflight is unavailable, keep local build names and block external publication, report the specific blocked packages, and do not silently change the ABI or skip acceptance.
@@ -27,9 +27,10 @@ This file defines the coding, verification, and collaboration standards for the 
 | `include/axiom/axiom.hpp` | C++17 header bundle | — | RAII wrappers (`axiom::Runtime` / `Session` / `EventStream`) |
 | `schema/` | `config.v1.json`, `events.v1.json` | — | Generated from Rust types by `export_schema`, verified by `--check` |
 | `tests/contracts/` | `text.json`, `tool.json`, `tool-error.json`, `cancel.json`, `subagent.json` | — | Cross-language shared contract vectors and hand-written expectations |
-| `scripts/` | `names.mjs`, `parity.mjs`, `release.mjs` | — | Name preflight, cross-language parity, release staging/verify |
+| `tests/{c,cpp,qt,consumer}/` | C ABI smoke tests, C++ parity/RAII tests, Qt adapter tests, external consumer | — | Build and runtime acceptance harnesses; `tests/consumer` is an independent CMake project |
+| `scripts/` | `names.mjs`, `parity.mjs`, `release.mjs`, `publish.mjs`, `lib/` | — | Name preflight, cross-language parity, release staging/verify, publication gates, archive/schema helpers |
 | `examples/` | `electron/`, `tauri/`, `qt/` | — | Minimal runnable host examples; independent workspaces, not part of crate publication |
-| `docs/` | `adr/0001-v1.md`, `observability.md`, `embedding.md` | — | Frozen records, OTel mapping, host integration documentation |
+| `docs/` | `embedding.md`, `observability.md`, `logos/axiom.svg`, `logos/axiom-mark.svg` | — | Host integration guide, OTel mapping, selected full and icon-only project logos |
 | `.github/workflows/` | `ci.yml`, `release.yml` | — | CI matrix and separated release (unprivileged staging, protected publishing) |
 
 npm platform subpackages (distributed as same-version `optionalDependencies` from the main package, each containing its `.node`): `win32-x64-msvc`, `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`. Directory names use `axiom-*`; C prefixes use `axiom_`.
@@ -195,7 +196,7 @@ Event envelope: `{schema_version:1, seq, session_id, turn_id: u64|null, ts_ms, t
 
 - `axiom-capi` is the sole stable cross-language boundary; C++/Qt and future languages integrate through it. Tauri depends directly on `axiom-runtime`; Node/Electron uses napi-rs to bind `axiom-runtime` directly (avoiding the C ABI, double JSON serialization, and preserving Rust→JS streaming delivery).
 - All raw pointers and `unsafe` are concentrated in `crates/axiom-capi/src/{lib,handles,errors,json,logging}.rs`; never export Rust layouts. The ABI passes only handles, integers, error codes, and JSON strings.
-- Exported function set and signatures follow design §5.2 and `AXIOM_V1_PLAN.md` WP-04, including: `axiom_abi_version`, `axiom_version`, `axiom_last_error`, `axiom_runtime_*`, `axiom_session_*`, `axiom_stream_poll/close`, `axiom_tool_register/unregister/complete`, `axiom_provider_register_bridge/emit/complete`, `axiom_string_free`, `axiom_events_free`, `axiom_set_log_callback`.
+- The exported function set and signatures are defined by `include/axiom/axiom.h` and `crates/axiom-capi/ABI.md`, including: `axiom_abi_version`, `axiom_version`, `axiom_last_error`, `axiom_runtime_*`, `axiom_session_*`, `axiom_stream_poll/close`, `axiom_tool_register/unregister/complete`, `axiom_provider_register_bridge/emit/complete`, `axiom_string_free`, `axiom_events_free`, `axiom_set_log_callback`.
 - `axiom_abi_version()` returns 1; `axiom_version()` returns the build-time workspace semver static string; `axiom_last_error` returns the thread-local last error JSON `{code,message}` (UTF-8), and creation failure may use `last_error(NULL)`.
 - All strings are UTF-8 and NUL-terminated; output parameters are allocated by Rust and must be freed with the matching `free`: list/export with `axiom_string_free`, poll batches with `axiom_events_free`; `version` and `last_error` are borrowed and must not be freed; freeing `NULL` is safe; non-null pointers must be valid and freed exactly once in a pair.
 - `stream_poll` returns `0` + JSON array, timeout `1` + `NULL`, or a negative error on failure; only one poll may be in flight per stream at a time; `close` releases the cursor.
@@ -217,6 +218,8 @@ Event envelope: `{schema_version:1, seq, session_id, turn_id: u64|null, ts_ms, t
 | D | WP-04 C ABI ← 08, 09, 10; WP-06 Node/Electron and WP-07 Tauri may run in parallel with 04, all depending on batch C | Three entry points reuse the same Runtime and the same test vectors |
 | E | WP-05 C++/Qt ← 04; WP-11 integration and distribution ← 00–10 all passing | External consumption after installation, cross-language parity, release rehearsal |
 
+WP identifiers are retained only for traceability with existing issues and commits; the frozen contract in Section 2 is authoritative.
+
 - A single agent executes in batch-table order; `WP-09` and `WP-10` must be moved ahead of `WP-04` to avoid exporting empty Provider/log interfaces first and to let C smoke tests run without a real API.
 - When running in parallel, each WP changes only its own subtree; the **integration agent exclusively owns root manifests, lockfiles, CI, shared Schema/vectors, and `axiom-runtime` entry points and loop wiring**; 09/08/10 wiring is merged in that order.
 - Every package handoff must include actual commands, platform, results, artifact paths, and blockers; **failed items must not be marked passing**; dependent packages wait for prerequisite acceptance to pass.
@@ -224,18 +227,18 @@ Event envelope: `{schema_version:1, seq, session_id, turn_id: u64|null, ts_ms, t
 
 ### 3.2 WP Deliverables and Acceptance Commands
 
-The following commands are **target acceptance commands**, enabled once the corresponding package exists; all run from the repository root.
+Run these acceptance commands from the repository root after changes affecting the corresponding package:
 
 | WP | Deliverables | Acceptance Commands |
 |---|---|---|
-| WP-00 | Virtual workspace, `LICENSE`, `CONTRIBUTING.md`, `docs/adr/0001-v1.md`, `schema/`, `.github/workflows/ci.yml`, `scripts/names.mjs`, `release/names.json` | `cargo metadata --no-deps --format-version 1` shows `axiom-agent-core`; `cargo test -p axiom-agent-core --lib` verifies bidirectional mapping of all eight error codes and rejection of unknown values; `node scripts/names.mjs --check` prints candidates, status, and selected mapping, exiting non-zero on conflicts or unknown results |
+| WP-00 | Virtual workspace, `LICENSE`, `CONTRIBUTING.md`, `schema/`, `.github/workflows/ci.yml`, `scripts/names.mjs`, `release/names.json` | `cargo metadata --no-deps --format-version 1` shows `axiom-agent-core`; `cargo test -p axiom-agent-core --lib` verifies bidirectional mapping of all eight error codes and rejection of unknown values; `node scripts/names.mjs --check` prints candidates, status, and selected mapping, exiting non-zero on conflicts or unknown results |
 | WP-01 | `axiom-core` types/traits/errors/events; `schema/{config,events}.v1.json`; five contract vectors in `tests/contracts/` | `cargo run -p axiom-agent-core --example export_schema`; `cargo run -p axiom-agent-core --example export_schema -- --check`; `cargo test -p axiom-agent-core --test contracts` (validate examples and all event variants, config defaults, serialization round-trips; reject image, invalid backfills, bad data, invalid history, out-of-range IDs) |
 | WP-02 | OpenAI-compatible and Anthropic streaming clients, SSE, unified retry policy, sanitized SSE fixtures | `cargo test -p axiom-agent-providers --test streaming --test retry` |
 | WP-03 | Runtime/Session/Turn/Iteration, bounded events and backpressure, tool loop, cancellation, in-memory SessionStore | `cargo test -p axiom-agent-runtime --test sessions --test events --test turns --test tools` |
 | WP-09 | PromptSource/TurnHook/ToolProvider, `with_store`/restore/async delete, Provider bridge | `cargo test -p axiom-agent-runtime --test extensions --test store --test bridge --test contracts` |
 | WP-08 | `axiom_spawn_subagent`, child sessions, depth/concurrency limits, parent/child stream isolation | `cargo test -p axiom-agent-runtime --test subagent --test contracts` (all five vectors match) |
 | WP-10 | tracing span specification, log sink, diagnostic events, `docs/observability.md` | `cargo test -p axiom-agent-runtime --test telemetry` |
-| WP-04 | C ABI, handle/memory/panic rules, `ABI.md`, cbindgen header, CMake, C smoke | `cargo test -p axiom-agent-capi --test ffi`; `cmake -S . -B build/c -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=OFF`; `cmake --build build/c`; `ctest --test-dir build/c -R '^c_' --no-tests=error --output-on-failure` (`c_shared` and `c_static` both run the full consumption path) |
+| WP-04 | C ABI, handle/memory/panic rules, `ABI.md`, cbindgen header, CMake, C smoke | `cargo test -p axiom-agent-capi --lib --test ffi`; `cmake -S . -B build/c -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=OFF`; `cmake --build build/c`; `ctest --test-dir build/c -R '^c_' --no-tests=error --output-on-failure` (`c_shared` and `c_static` both run the full consumption path) |
 | WP-06 | napi-rs binding, TS types, platform packages, Electron example | `npm --prefix bindings/axiom-napi ci`; `npm --prefix bindings/axiom-napi run build`; `npm --prefix bindings/axiom-napi test`; `npm --prefix bindings/axiom-napi run pack:platform`; `npm --prefix examples/electron ci`; `npm --prefix examples/electron run smoke` (use `xvfb-run -a` on headless Linux) |
 | WP-07 | `axiom-tauri` state and commands, Tauri v2 example, frontend tool backfill | `cargo test -p axiom-agent-tauri --features tauri --test commands`; `npm --prefix examples/tauri ci`; `npm --prefix examples/tauri run smoke` |
 | WP-05 | `axiom.hpp` RAII, `axiom-qt`, CMake config and install, external consumer project | `cmake -S . -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=ON`; `cmake --build build/sdk`; `ctest --test-dir build/sdk -R '^(cpp_\|qt_)' --no-tests=error --output-on-failure`; `cmake --install build/sdk --prefix build/install`; `cmake -S tests/consumer -B build/consumer -G Ninja -DAxIom_DIR:PATH=build/install/lib/cmake/AxIom`; `cmake --build build/consumer`; `ctest --test-dir build/consumer --no-tests=error --output-on-failure` |
@@ -325,14 +328,14 @@ Two long-lived branches: **`dev` (integration)** and **`master` (released conten
 dev-<type>-<topic>  →  dev  →  master
 ```
 
-Never reverse it. The repository currently has only `master`; when first enabling the two-branch workflow, create `dev` from `master` and push:
+Never reverse it. If `dev` does not exist yet, create it from `master` and push:
 
 ```sh
 git switch -c dev master
 git push -u origin dev
 ```
 
-- **Feature branches**: cut from the latest `dev`, named `dev-<type>-<topic>` (e.g. `dev-feat-core-types`, `dev-fix-sse-parser`). Git cannot create a `dev/<name>` namespace while branch `dev` exists, so hyphens are required. `<type>` matches commit types: `feat` / `fix` / `docs` / `chore` / `refactor` / `perf` / `style` / `test` / `revert`.
+- **Feature branches**: cut from the latest `dev` (create and push `dev` from `master` first if it does not exist), named `dev-<type>-<topic>` (e.g. `dev-feat-core-types`, `dev-fix-sse-parser`). Git cannot create a `dev/<name>` namespace while branch `dev` exists, so hyphens are required. `<type>` matches commit types: `feat` / `fix` / `docs` / `chore` / `refactor` / `perf` / `style` / `test` / `revert`.
 - **One branch, one concern**: each branch does one thing and can be independently reviewed and reverted.
 - **Stay in sync**: regularly merge `dev` into feature branches; do not rebase already pushed branches.
 - **External contributors**: branch in a fork and PR back to `Atom112/AxIom:dev`.
@@ -380,8 +383,9 @@ Closes #12
 ### 5.3 PR, CI, and Merge
 
 - Branch from the latest `dev`; self-verify according to this file and WP acceptance commands; open a PR to `dev` describing what / why / verification evidence (commands, platform, results) / blockers. Prefer English for PR and issue descriptions; a Chinese translation may follow.
-- Current pre-team (solo) phase: CI is not a PR gate; merge locally after WP acceptance and self-review; `.github/workflows/ci.yml` runs on pushes to `dev` as post-merge feedback (and supports manual dispatch). Restore CI gates and CODEOWNERS approval when team development starts. The CI matrix covers Rust contracts, C dynamic/static, C++ parity, Qt, Node, and both desktop smokes on matching architecture runners; never put name probing or real model calls into tests.
+- Pre-team (solo) phase: CI is not a PR gate; merge locally after acceptance and self-review. `.github/workflows/ci.yml` runs on pushes to `dev` as post-merge feedback and supports manual dispatch. Restore CI gates and CODEOWNERS approval when team development starts. The CI matrix covers Rust contracts, C dynamic/static, C++ parity, Qt, Node, and both desktop smokes on matching architecture runners; never put name probing or real model calls into tests.
 - In the current phase the author self-reviews and merges PRs; delete feature branches after merge. Keep PRs small and focused; split large features into independently mergeable PRs. Agent output must go through the same PR process and must never be pushed directly to `dev` / `master`.
+- Follow `## CI Economy` below for local-first checks, batching, retries, cancellation of superseded runs, and infra/auth/quota handling.
 
 ### 5.4 Release Workflow
 
@@ -398,12 +402,12 @@ Closes #12
 
 - **Verification honesty (most important)**: any claim of "verified / all green / tests passing" must include actually executed commands, platform, and real results; never claim unexecuted tests passed; clearly leave platform acceptance that cannot run locally to CI with result links. Delivery records distinguish "implementation passing / platform unverified / external publication unauthorized".
 - **Never bypass gates**: do not relax thresholds, use `--no-verify`, special-case code to pass checks, or skip cases; gate changes require a separate PR with rationale.
-- **Read before asserting**: read source, design, plan, and Schema before asserting uncertain behavior/interfaces; cite file and section when referencing rules; do not rely on memory.
+- **Read before asserting**: read source, Schema, `ABI.md`/embedding docs, and tests before asserting uncertain behavior/interfaces; cite file and section when referencing rules; do not rely on memory.
 - **Minimal diff**: do only what the task requires; no incidental refactors, unrelated formatting changes, or unrequested dependency upgrades; record adjacent issues as issues.
 - **PR flow is mandatory**: agent output enters `dev` via feature branch and PR; never push directly to `dev` / `master`; never fabricate human review or impersonate human work.
 - **Local commit every round**: scope limited to files touched in this round; do not commit unrelated concurrent changes.
 - **Secret and data hygiene**: never commit keys, tokens, personal paths, or real user data; redact logs and screenshots; examples use constructed content.
-- **Report blockers**: on environment refusal, unavailable names/authorization, specification conflicts, or unaccepted prerequisite WPs, stop and report with evidence; do not silently bypass or lower completion standards.
+- **Report blockers**: on environment refusal, unavailable names/authorization, specification conflicts, or unmet prerequisites, stop and report with evidence; do not silently bypass or lower completion standards.
 - **Multi-agent concurrency**: run `git pull` before modifying the same file; parallel changes stay within each WP subtree; root manifests, lockfiles, CI, shared Schema/vectors, and `axiom-runtime` entry points and loop wiring are owned exclusively by the integration agent; resolve conflicts with "small PR + single-topic branch"; align on an issue before large refactors.
 
 ## CI Economy
