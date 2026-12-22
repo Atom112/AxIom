@@ -21,7 +21,7 @@ jobs:
             os: windows-latest
             platform: win32-x64-msvc
           - name: macos-universal
-            os: macos-14
+            os: macos-15
             platform: macos-universal
           - name: linux-x64-gnu
             os: ubuntu-22.04
@@ -75,7 +75,7 @@ jobs:
         run: |
           mkdir -p build
           cbindgen --config crates/axiom-capi/cbindgen.toml --crate axiom-agent-capi --output build/axiom.generated.h
-          diff -u include/axiom/axiom.h build/axiom.generated.h
+          git diff --no-index --ignore-cr-at-eol -- include/axiom/axiom.h build/axiom.generated.h
       - name: CMake SDK, C/C++/Qt tests, install, external consumer
         shell: bash
         run: |
