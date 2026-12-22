@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/logos/axiom-mark.svg" alt="AxIom logo" width="96" height="96">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logos/axiom-mark-dark.svg">
+    <img src="docs/logos/axiom-mark.svg" alt="AxIom logo" width="96" height="96">
+  </picture>
 </p>
 
 <h1 align="center">AxIom</h1>
@@ -8,7 +11,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a><br>
-  <a href="docs/logos/axiom.svg">Full logo</a> · <a href="docs/logos/axiom-mark.svg">Icon mark</a>
+
 </p>
 
 AxIom is an in-process, embeddable agent runtime library written in Rust, with a stable C ABI and
@@ -23,7 +26,7 @@ inference.
 - Embedding guide: [docs/embedding.md](docs/embedding.md)
 - Observability mapping: [docs/observability.md](docs/observability.md)
 - C ABI contract: [crates/axiom-capi/ABI.md](crates/axiom-capi/ABI.md)
-- Selected logo: [docs/logos/axiom.svg](docs/logos/axiom.svg) · [docs/logos/axiom-mark.svg](docs/logos/axiom-mark.svg)
+- Logos: [full logo (dark backgrounds)](docs/logos/axiom-dark.svg) · [app icon](docs/logos/axiom-icon.svg) · [mark (light backgrounds)](docs/logos/axiom-mark.svg) · [mark (dark backgrounds)](docs/logos/axiom-mark-dark.svg)
 
 <h2 align="center">Workspace</h2>
 

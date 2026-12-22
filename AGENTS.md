@@ -30,7 +30,7 @@ This file defines the coding, verification, and collaboration standards for the 
 | `tests/{c,cpp,qt,consumer}/` | C ABI smoke tests, C++ parity/RAII tests, Qt adapter tests, external consumer | — | Build and runtime acceptance harnesses; `tests/consumer` is an independent CMake project |
 | `scripts/` | `names.mjs`, `parity.mjs`, `release.mjs`, `publish.mjs`, `lib/` | — | Name preflight, cross-language parity, release staging/verify, publication gates, archive/schema helpers |
 | `examples/` | `electron/`, `tauri/`, `qt/` | — | Minimal runnable host examples; independent workspaces, not part of crate publication |
-| `docs/` | `embedding.md`, `observability.md`, `logos/axiom.svg`, `logos/axiom-mark.svg` | — | Host integration guide, OTel mapping, selected full and icon-only project logos |
+| `docs/` | `embedding.md`, `observability.md`, `logos/axiom-dark.svg`, `logos/axiom-icon.svg`, `logos/axiom-mark.svg`, `logos/axiom-mark-dark.svg` | — | Host integration guide, OTel mapping, project logo variants (full logo for dark backgrounds, app icon, mark for light/dark backgrounds) |
 | `.github/workflows/` | `ci.yml`, `release.yml` | — | CI matrix and separated release (unprivileged staging, protected publishing) |
 
 npm platform subpackages (distributed as same-version `optionalDependencies` from the main package, each containing its `.node`): `win32-x64-msvc`, `darwin-arm64`, `darwin-x64`, `linux-x64-gnu`. Directory names use `axiom-*`; C prefixes use `axiom_`.
