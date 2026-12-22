@@ -1,0 +1,108 @@
+//! Tauri v2 command surface, gated behind the optional `tauri` feature.
+
+use std::sync::Arc;
+
+use axiom_core::event::Event;
+use axiom_core::{InvocationId, Result, SessionConfig, SessionId, ToolOutput, TurnId, TurnInput};
+use tauri::ipc::Channel;
+use tauri::{State, Window};
+
+use crate::state::{AgentState, Sink};
+
+/// Creates a session owned by the calling window.
+#[tauri::command]
+pub async fn axiom_create<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    config: SessionConfig,
+) -> Result<u64> {
+    state.create_for(window.label(), config).map(|id| id.get())
+}
+
+/// Submits a turn on a window-owned session and returns its turn ID.
+#[tauri::command]
+pub async fn axiom_submit<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+    input: TurnInput,
+) -> Result<u64> {
+    let sid = SessionId::new(session_id)?;
+    state
+        .submit_for(window.label(), sid, input)
+        .map(|turn| turn.get())
+}
+
+/// Installs the single event consumer for a window-owned session and forwards ordered batches.
+#[tauri::command]
+pub async fn axiom_subscribe<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+    after_seq: u64,
+    on_event: Channel<Vec<Event>>,
+) -> Result<()> {
+    let sid = SessionId::new(session_id)?;
+    let sink: Sink = Arc::new(move |batch| on_event.send(batch).map_err(|_| ()));
+    state
+        .subscribe_with_sink(window.label(), sid, after_seq, sink)
+        .await
+}
+
+/// Stops the subscription task for a window-owned session.
+#[tauri::command]
+pub async fn axiom_unsubscribe<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+) -> Result<()> {
+    let sid = SessionId::new(session_id)?;
+    state.unsubscribe_for(window.label(), sid).await
+}
+
+/// Cancels an active or queued turn on a window-owned session.
+#[tauri::command]
+pub async fn axiom_cancel<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+    turn_id: u64,
+) -> Result<()> {
+    let sid = SessionId::new(session_id)?;
+    let tid = TurnId::new(turn_id)?;
+    state.cancel_for(window.label(), sid, tid)
+}
+
+/// Completes a host-tool invocation only when it belongs to the calling window.
+#[tauri::command]
+pub async fn axiom_complete_tool<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    invocation_id: u64,
+    output: ToolOutput,
+) -> Result<()> {
+    let inv = InvocationId::new(invocation_id)?;
+    state.complete_tool_for(window.label(), inv, output)
+}
+
+/// Exports committed messages for a window-owned session.
+#[tauri::command]
+pub async fn axiom_export_messages<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+) -> Result<Vec<axiom_core::Message>> {
+    let sid = SessionId::new(session_id)?;
+    state.export_for(window.label(), sid)
+}
+
+/// Deletes an idle window-owned session after stopping its subscription.
+#[tauri::command]
+pub async fn axiom_delete<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+) -> Result<()> {
+    let sid = SessionId::new(session_id)?;
+    state.delete_for(window.label(), sid).await
+}

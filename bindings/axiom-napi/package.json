@@ -1,0 +1,52 @@
+{
+  "name": "axiom-agent-node",
+  "version": "0.1.0",
+  "description": "AxIom embedded agent runtime bindings for Node.js and Electron",
+  "license": "Apache-2.0",
+  "main": "dist/index.js",
+  "types": "dist/index.d.ts",
+  "exports": {
+    ".": {
+      "types": "./dist/index.d.ts",
+      "import": "./dist/index.js",
+      "require": "./dist/index.js",
+      "default": "./dist/index.js"
+    },
+    "./electron": {
+      "types": "./dist/electron.d.ts",
+      "import": "./dist/electron.js",
+      "require": "./dist/electron.js",
+      "default": "./dist/electron.js"
+    }
+  },
+  "files": [
+    "dist",
+    "README.md",
+    "LICENSE"
+  ],
+  "scripts": {
+    "build": "napi build --release --platform --js false && tsc -p tsconfig.json",
+    "test": "node --test tests/*.test.cjs",
+    "parity": "node tests/parity.cjs ../../tests/contracts ../../build/sdk/parity/node",
+    "pack:platform": "node scripts/pack-platform.mjs"
+  },
+  "napi": {
+    "name": "axiom-napi",
+    "package": {
+      "name": "axiom-agent-node"
+    },
+    "triples": {
+      "defaults": false,
+      "additional": [
+        "x86_64-pc-windows-msvc",
+        "x86_64-apple-darwin",
+        "aarch64-apple-darwin",
+        "x86_64-unknown-linux-gnu"
+      ]
+    }
+  },
+  "devDependencies": {
+    "@napi-rs/cli": "2.18.4",
+    "typescript": "5.6.3"
+  }
+}

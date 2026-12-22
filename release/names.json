@@ -1,0 +1,42 @@
+{
+  "schemaVersion": 1,
+  "candidates": {
+    "npm": {
+      "main": ["@axiom/agent", "axiom-agent-node"],
+      "platformSuffixes": ["win32-x64-msvc", "darwin-arm64", "darwin-x64", "linux-x64-gnu"]
+    },
+    "crates": [
+      "axiom-agent-core",
+      "axiom-agent-providers",
+      "axiom-agent-runtime",
+      "axiom-agent-capi",
+      "axiom-agent-tauri"
+    ]
+  },
+  "scopeAuthorization": {
+    "verified": false,
+    "note": "No proof of npm scope ownership was available at implementation time; release gate must run `npm org ls axiom` with publishing credentials."
+  },
+  "npm": {
+    "main": "axiom-agent-node",
+    "fallbackFamily": "axiom-agent-node",
+    "platformPackages": {
+      "win32-x64-msvc": "axiom-agent-node-win32-x64-msvc",
+      "darwin-arm64": "axiom-agent-node-darwin-arm64",
+      "darwin-x64": "axiom-agent-node-darwin-x64",
+      "linux-x64-gnu": "axiom-agent-node-linux-x64-gnu"
+    }
+  },
+  "crates": {
+    "axiom-core": "axiom-agent-core",
+    "axiom-providers": "axiom-agent-providers",
+    "axiom-runtime": "axiom-agent-runtime",
+    "axiom-capi": "axiom-agent-capi",
+    "axiom-tauri": "axiom-agent-tauri"
+  },
+  "selection": {
+    "mode": "local-fallback-family",
+    "reason": "npm scope ownership for @axiom is unverified; keep the unscoped fallback family and block external publication until verified",
+    "publishAuthorized": false
+  }
+}

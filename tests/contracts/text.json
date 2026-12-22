@@ -1,0 +1,210 @@
+{
+  "runtime": {},
+  "session": {
+    "profile": {
+      "provider_id": "script",
+      "model": "fixture",
+      "tools": []
+    }
+  },
+  "input": {
+    "text": "打个招呼"
+  },
+  "tools": [],
+  "steps": [
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "text_delta",
+            "delta": "你好"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 2
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "stop"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    }
+  ],
+  "expected_events": {
+    "root": [
+      {
+        "data": {
+          "profile": {
+            "max_iterations": 16,
+            "model": "fixture",
+            "params": {},
+            "provider_id": "script",
+            "system_prompt": "",
+            "tool_concurrency": 1,
+            "tools": [],
+            "turn_policy": "reject"
+          },
+          "session_id": 1
+        },
+        "schema_version": 1,
+        "seq": 1,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": null,
+        "type": "session.created"
+      },
+      {
+        "data": {
+          "turn_id": 1
+        },
+        "schema_version": 1,
+        "seq": 2,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.started"
+      },
+      {
+        "data": {
+          "iteration": 1,
+          "turn_id": 1
+        },
+        "schema_version": 1,
+        "seq": 3,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "打个招呼",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": []
+          },
+          "request_id": 1
+        },
+        "schema_version": 1,
+        "seq": 4,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "delta": "你好"
+        },
+        "schema_version": 1,
+        "seq": 5,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "text.delta"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "你好",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          }
+        },
+        "schema_version": 1,
+        "seq": 6,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "final_message": {
+            "content": [
+              {
+                "text": "你好",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          },
+          "reason": "complete",
+          "usage": {
+            "input_tokens": 2,
+            "output_tokens": 2
+          }
+        },
+        "schema_version": 1,
+        "seq": 7,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.completed"
+      }
+    ]
+  },
+  "expected_messages": {
+    "root": [
+      {
+        "content": [
+          {
+            "text": "打个招呼",
+            "type": "text"
+          }
+        ],
+        "role": "user",
+        "tool_calls": []
+      },
+      {
+        "content": [
+          {
+            "text": "你好",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "tool_calls": []
+      }
+    ]
+  }
+}

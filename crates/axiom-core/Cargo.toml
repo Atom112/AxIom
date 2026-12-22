@@ -1,0 +1,22 @@
+[package]
+name = "axiom-agent-core"
+version.workspace = true
+edition.workspace = true
+license.workspace = true
+description = "AxIom agent runtime core domain types, contracts, and JSON Schema source"
+
+[lib]
+name = "axiom_core"
+
+[dependencies]
+serde.workspace = true
+serde_json.workspace = true
+schemars.workspace = true
+async-trait.workspace = true
+futures.workspace = true
+tokio-util.workspace = true
+tracing.workspace = true
+
+[dev-dependencies]
+jsonschema.workspace = true
+tokio.workspace = true
