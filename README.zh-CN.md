@@ -1,5 +1,8 @@
 <p align="center">
-  <img src="docs/logos/axiom-mark.svg" alt="AxIom logo" width="96" height="96">
+  <picture>
+    <source media="(prefers-color-scheme: dark)" srcset="docs/logos/axiom-mark-dark.svg">
+    <img src="docs/logos/axiom-mark.svg" alt="AxIom logo" width="96" height="96">
+  </picture>
 </p>
 
 <h1 align="center">AxIom</h1>
@@ -8,7 +11,7 @@
 
 <p align="center">
   <a href="README.md">English</a> · <strong>简体中文</strong><br>
-  <a href="docs/logos/axiom.svg">完整 Logo</a> · <a href="docs/logos/axiom-mark.svg">图标版 Logo</a>
+  <a href="docs/logos/axiom-dark.svg">完整 Logo（深色背景）</a> · <a href="docs/logos/axiom-icon.svg">应用图标</a> · <a href="docs/logos/axiom-mark.svg">图形标志（浅色背景）</a> · <a href="docs/logos/axiom-mark-dark.svg">图形标志（深色背景）</a>
 </p>
 
 AxIom 是一个使用 Rust 编写的进程内、可嵌入 Agent 运行时库,提供稳定的 C ABI 以及 C++/Qt、
@@ -21,7 +24,7 @@ Anthropic Messages)、重试、Agent/工具调用循环、会话、有界事件�
 - 嵌入指南:[docs/embedding.md](docs/embedding.md)
 - 可观测性映射:[docs/observability.md](docs/observability.md)
 - C ABI 契约:[crates/axiom-capi/ABI.md](crates/axiom-capi/ABI.md)
-- 选用 Logo:[docs/logos/axiom.svg](docs/logos/axiom.svg) · [docs/logos/axiom-mark.svg](docs/logos/axiom-mark.svg)
+- Logo:[完整 Logo（深色背景）](docs/logos/axiom-dark.svg) · [应用图标](docs/logos/axiom-icon.svg) · [图形标志（浅色背景）](docs/logos/axiom-mark.svg) · [图形标志（深色背景）](docs/logos/axiom-mark-dark.svg)
 
 <h2 align="center">工作区结构</h2>
 
