@@ -1,7 +1,7 @@
 //! Shared Tauri application state: runtime ownership, window/session ownership, subscriptions,
 //! pending host-tool invocations, and window cleanup.
 
-use std::collections::HashMap;
+use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
 use axiom_core::event::{
@@ -37,7 +37,7 @@ struct StateInner {
     owners: HashMap<SessionId, String>,
     pending: HashMap<InvocationId, PendingInvocation>,
     subscriptions: HashMap<SessionId, Subscription>,
-    active_turns: HashMap<SessionId, TurnId>,
+    active_turns: HashMap<SessionId, HashSet<TurnId>>,
     observer: Option<Observer>,
 }
 
@@ -91,7 +91,32 @@ impl AgentState {
     /// Submits a turn on a window-owned session.
     pub fn submit_for(&self, window: &str, session_id: SessionId, input: TurnInput) -> Result<TurnId> {
         self.ensure_owner(window, session_id)?;
-        self.runtime.session(session_id)?.submit(input)
+        let session = self.runtime.session(session_id)?;
+        let turn_id = session.submit(input)?;
+        let owned = {
+            let mut inner = self.lock();
+            let owned = inner
+                .owners
+                .get(&session_id)
+                .is_some_and(|owner| owner == window);
+            if owned {
+                inner
+                    .active_turns
+                    .entry(session_id)
+                    .or_default()
+                    .insert(turn_id);
+            }
+            owned
+        };
+        if !owned {
+            if let Err(err) = session.cancel(turn_id) {
+                if !matches!(err.code, ErrorCode::NotFound | ErrorCode::InvalidState) {
+                    return Err(err);
+                }
+            }
+            return Err(AxiomError::not_found("session not found for this window"));
+        }
+        Ok(turn_id)
     }
 
     /// Cancels a turn on a window-owned session.
@@ -130,11 +155,11 @@ impl AgentState {
         result
     }
 
-    /// Deletes an idle window-owned session after stopping its subscription task.
+    /// Deletes an idle window-owned session, then stops its subscription task.
     pub async fn delete_for(&self, window: &str, session_id: SessionId) -> Result<()> {
         self.ensure_owner(window, session_id)?;
-        self.stop_subscription(session_id).await;
         self.runtime.delete_session(session_id)?;
+        self.stop_subscription(session_id).await;
         let mut inner = self.lock();
         inner.owners.remove(&session_id);
         inner.pending.retain(|_, p| p.session_id != session_id);
@@ -223,11 +248,27 @@ impl AgentState {
                 EventKind::TurnStarted(data) => {
                     let _ = data;
                     if let Some(turn_id) = event.turn_id {
-                        inner.active_turns.insert(session_id, turn_id);
+                        inner
+                            .active_turns
+                            .entry(session_id)
+                            .or_default()
+                            .insert(turn_id);
                     }
                 }
                 EventKind::TurnCompleted(_) | EventKind::TurnFailed(_) | EventKind::TurnCancelled(_) => {
-                    inner.active_turns.remove(&session_id);
+                    match event.turn_id {
+                        Some(turn_id) => {
+                            if let Some(turns) = inner.active_turns.get_mut(&session_id) {
+                                turns.remove(&turn_id);
+                                if turns.is_empty() {
+                                    inner.active_turns.remove(&session_id);
+                                }
+                            }
+                        }
+                        None => {
+                            inner.active_turns.remove(&session_id);
+                        }
+                    }
                     inner.pending.retain(|_, p| p.session_id != session_id);
                 }
                 EventKind::SubagentStarted(data) => {
@@ -254,15 +295,17 @@ impl AgentState {
     }
 
     fn revoke_session(&self, session_id: SessionId) {
-        let turn = {
+        let turns = {
             let mut inner = self.lock();
             inner.pending.retain(|_, p| p.session_id != session_id);
-            let turn = inner.active_turns.remove(&session_id);
+            let turns = inner.active_turns.remove(&session_id).unwrap_or_default();
             inner.subscriptions.remove(&session_id);
-            turn
+            turns
         };
-        if let (Some(turn), Ok(session)) = (turn, self.runtime.session(session_id)) {
-            let _ = session.cancel(turn);
+        if let Ok(session) = self.runtime.session(session_id) {
+            for turn in turns {
+                let _ = session.cancel(turn);
+            }
         }
     }
 
@@ -288,10 +331,17 @@ impl AgentState {
                     subs.push(sub);
                 }
             }
-            let active: Vec<(SessionId, TurnId)> = owned
-                .iter()
-                .filter_map(|sid| inner.active_turns.remove(sid).map(|t| (*sid, t)))
-                .collect();
+            let active: Vec<(SessionId, TurnId)> = {
+                let mut active = Vec::new();
+                for sid in &owned {
+                    if let Some(turns) = inner.active_turns.remove(sid) {
+                        for turn in turns {
+                            active.push((*sid, turn));
+                        }
+                    }
+                }
+                active
+            };
             for sid in &owned {
                 inner.owners.remove(sid);
             }

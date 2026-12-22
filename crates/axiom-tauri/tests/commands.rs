@@ -256,5 +256,136 @@ async fn child_sessions_bind_to_parent_window_and_parent_stream_is_isolated() {
     state.shutdown().await.unwrap();
 }
 
+struct HangingProvider {
+    id: String,
+    started: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Provider for HangingProvider {
+    fn id(&self) -> &str { &self.id }
+
+    async fn stream_chat(
+        &self,
+        _request: ChatRequest,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> CoreResult<ChunkStream, ProviderError> {
+        self.started.fetch_add(1, Ordering::SeqCst);
+        tokio::time::sleep(Duration::from_secs(60)).await;
+        Err(ProviderError::new("hanging provider was not cancelled"))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn busy_delete_keeps_subscription_alive() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    runtime
+        .register_provider_bridge(axiom_core::BridgeConfig { id: "script".into() })
+        .unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for("win-a", config("script", "fixture", Some(vec![])))
+        .unwrap();
+    let (seen, sink) = collect_sink();
+    state.subscribe_with_sink("win-a", sid, 0, sink).await.unwrap();
+    state
+        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .unwrap();
+    assert!(wait_for(Duration::from_secs(3), || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ProviderRequest(_)))
+    }).await);
+    let request_id = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ProviderRequest(d) => Some(d.request_id.clone()),
+            _ => None,
+        })
+        .unwrap();
+    let err = state.delete_for("win-a", sid).await.unwrap_err();
+    assert_eq!(err.code, ErrorCode::SessionBusy);
+
+    let runtime = state.runtime();
+    runtime
+        .provider_emit(request_id.clone(), StreamChunk::TextDelta { delta: "hi".into() })
+        .unwrap();
+    runtime
+        .provider_emit(
+            request_id.clone(),
+            StreamChunk::Usage { usage: Usage { input_tokens: 1, output_tokens: 1 } },
+        )
+        .unwrap();
+    runtime
+        .provider_emit(
+            request_id.clone(),
+            StreamChunk::Finish { reason: axiom_core::FinishReason::Stop },
+        )
+        .unwrap();
+    runtime.provider_complete(request_id, None).unwrap();
+
+    assert!(wait_for(Duration::from_secs(3), || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+    }).await);
+    state.delete_for("win-a", sid).await.unwrap();
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cleanup_window_cancels_submitted_turn_without_subscription() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let started = Arc::new(AtomicUsize::new(0));
+    runtime
+        .register_provider(Arc::new(HangingProvider {
+            id: "hang".into(),
+            started: started.clone(),
+        }))
+        .unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for("win-a", config("hang", "m", Some(vec![])))
+        .unwrap();
+    state
+        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .unwrap();
+    assert!(wait_for(Duration::from_secs(3), || {
+        started.load(Ordering::SeqCst) == 1
+    }).await);
+
+    state.cleanup_window("win-a").await;
+
+    let mut stream = state.runtime().session(sid).unwrap().subscribe(0).unwrap();
+    let cancelled = tokio::time::timeout(Duration::from_secs(3), async {
+        loop {
+            match stream.next_batch().await {
+                Ok(batch) => {
+                    if batch.iter().any(|e| matches!(e.kind, EventKind::TurnCancelled(_))) {
+                        break true;
+                    }
+                }
+                Err(_) => break false,
+            }
+        }
+    })
+    .await
+    .unwrap_or(false);
+    assert!(cancelled);
+    assert_eq!(
+        state
+            .submit_for("win-a", sid, TurnInput { text: "x".into() })
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state.shutdown().await.unwrap();
+}
+
 #[allow(dead_code)]
 fn _keep_imports(_: &dyn SessionStore, _: &dyn std::fmt::Debug, _: &dyn Fn(EventStream, Message)) {}
