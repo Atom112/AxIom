@@ -1,0 +1,14 @@
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 140" width="420" height="140" role="img" aria-labelledby="title desc">
+  <title id="title">AxIom logo — Stream Orbit</title>
+  <desc id="desc">Broken orbit arcs streaming around a central runtime core.</desc>
+  <g fill="none" stroke-width="8" stroke-linecap="round">
+    <path d="M74 32 A38 38 0 0 1 108 70" stroke="var(--fg, #0F172A)"/>
+    <path d="M108 70 A38 38 0 0 1 74 108" stroke="var(--accent, #2563EB)"/>
+    <path d="M70 108 A38 38 0 0 1 32 70" stroke="var(--fg, #0F172A)" opacity="0.32"/>
+    <path d="M32 66 A38 38 0 0 1 47 40" stroke="var(--accent, #2563EB)" opacity="0.55"/>
+  </g>
+  <circle cx="70" cy="70" r="15" fill="none" stroke="var(--fg, #0F172A)" stroke-width="2" opacity="0.25"/>
+  <circle cx="70" cy="70" r="8" fill="var(--accent, #2563EB)"/>
+  <text x="150" y="86" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="56" font-weight="700" letter-spacing="-1.5" fill="var(--fg, #0F172A)">AxIom</text>
+  <text x="152" y="109" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="600" letter-spacing="2.4" fill="var(--muted, #64748B)">EMBEDDED AGENT RUNTIME</text>
+</svg>
