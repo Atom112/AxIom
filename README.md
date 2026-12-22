@@ -103,7 +103,12 @@ bridges, child streams, and shutdown ordering.
 
 ## Documentation
 
+- [Documentation index](docs/README.md) — how the local docs are organized and where each topic lives
+- [Architecture](docs/architecture.md) — runtime boundary, components, lifecycle, turns, events, and persistence
 - [Embedding guide](docs/embedding.md) — host integration patterns for every binding
+- [Providers](docs/providers.md) — built-in provider configuration, streaming, retry, and bridges
+- [Sessions and events](docs/sessions-and-events.md) — session configuration, turn execution, event contract, and backpressure
+- [Tools and extensions](docs/tools-and-extensions.md) — tool registry, host backfill, extensions, and subagents
 - [Observability](docs/observability.md) — tracing spans, log records, and OTel mapping
 - [Configuration schema](schema/config.v1.json) — runtime, provider, session, and profile configuration
 - [Event schema](schema/events.v1.json) — wire event envelope and payload definitions

@@ -101,7 +101,12 @@ target_link_libraries(my_agent PRIVATE AxIom::cpp)
 
 ## 文档
 
+- [文档索引](docs/README.md)——本地文档的组织方式与各主题的权威来源
+- [架构](docs/architecture.md)——运行时边界、组件、生命周期、Turn、事件与持久化
 - [嵌入指南](docs/embedding.md)——各接入方式的宿主集成模式
+- [Provider](docs/providers.md)——内置 Provider 配置、流式协议、重试与桥接
+- [会话与事件](docs/sessions-and-events.md)——会话配置、Turn 执行、事件契约与背压
+- [工具与扩展](docs/tools-and-extensions.md)——工具注册表、宿主回填、扩展点与子 Agent
 - [可观测性](docs/observability.md)——Tracing Span、日志记录与 OTel 映射
 - [配置 Schema](schema/config.v1.json)——运行时、Provider、会话与 Profile 配置
 - [事件 Schema](schema/events.v1.json)——事件信封与负载定义
