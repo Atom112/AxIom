@@ -129,6 +129,42 @@ fn config_schema_validates_defaults_and_rejects_bad_configs() {
 }
 
 #[test]
+fn config_base_url_accepts_https_and_loopback_http_only() {
+    let validate = |url: &str| {
+        let mut cfg = RuntimeConfig::default();
+        cfg.providers.push(ProviderConfig {
+            id: "a".into(),
+            kind: ProviderKind::OpenAiCompatible,
+            api_key: "k".into(),
+            base_url: Some(url.into()),
+            headers: Default::default(),
+            preserve_thinking: None,
+        });
+        cfg.validate()
+    };
+    for url in [
+        "https://api.example.com/v1",
+        "http://127.0.0.1:1234/v1",
+        "http://localhost:8080/v1",
+        "http://[::1]:8080/v1",
+        "http://[::1]/v1",
+    ] {
+        assert!(validate(url).is_ok(), "{url} should be accepted");
+    }
+    for url in [
+        "http://example.com/v1",
+        "http://127.0.0.1.evil.example/v1",
+        "http://localhost.evil.example/v1",
+        "http://10.0.0.5/v1",
+        "http://127.0.0.1@evil.example/v1",
+        "ftp://x",
+    ] {
+        let err = validate(url).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{url}");
+    }
+}
+
+#[test]
 fn profile_defaults_tools_semantics_and_spawn_schema() {
     let p: AgentProfile = serde_json::from_value(json!({"provider_id":"p","model":"m"})).unwrap();
     assert_eq!(p.params, GenerationParams::default());

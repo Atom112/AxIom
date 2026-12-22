@@ -210,15 +210,61 @@ fn validate_base_url(url: &str) -> Result<()> {
     if trimmed != url || url.is_empty() {
         return Err(AxiomError::invalid_argument("base_url must be a valid URL"));
     }
-    let rest = url
-        .strip_prefix("https://")
-        .or_else(|| url.strip_prefix("http://"))
-        .ok_or_else(|| AxiomError::invalid_argument("base_url must use http or https"))?;
+    let (is_cleartext, rest) = if let Some(rest) = url.strip_prefix("https://") {
+        (false, rest)
+    } else if let Some(rest) = url.strip_prefix("http://") {
+        (true, rest)
+    } else {
+        return Err(AxiomError::invalid_argument("base_url must use http or https"));
+    };
     let authority = rest.split('/').next().unwrap_or("");
     if authority.is_empty() || authority.contains(' ') || authority.contains('?') || authority.contains('#') {
         return Err(AxiomError::invalid_argument("base_url must be a valid URL"));
     }
+    if is_cleartext && !is_loopback_authority(authority) {
+        return Err(AxiomError::invalid_argument(
+            "base_url must use https for non-loopback hosts",
+        ));
+    }
     Ok(())
+}
+
+fn is_loopback_authority(authority: &str) -> bool {
+    let host = if let Some(rest) = authority.strip_prefix('[') {
+        let Some((inside, suffix)) = rest.split_once(']') else {
+            return false;
+        };
+        if !suffix.is_empty() && !valid_port_suffix(suffix) {
+            return false;
+        }
+        inside
+    } else if let Some(suffix) = authority.strip_prefix("::1:") {
+        if suffix.is_empty() || !suffix.bytes().all(|b| b.is_ascii_digit()) {
+            return false;
+        }
+        "::1"
+    } else if authority == "::1" {
+        "::1"
+    } else {
+        let (host, port) = match authority.split_once(':') {
+            Some((host, port)) => (host, Some(port)),
+            None => (authority, None),
+        };
+        if let Some(port) = port {
+            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
+                return false;
+            }
+        }
+        host
+    };
+    host.eq_ignore_ascii_case("localhost") || host == "127.0.0.1" || host == "::1"
+}
+
+fn valid_port_suffix(suffix: &str) -> bool {
+    match suffix.strip_prefix(':') {
+        Some(port) => !port.is_empty() && port.bytes().all(|b| b.is_ascii_digit()),
+        None => false,
+    }
 }
 
 /// Validates a provider config (URL, header names/values, protected headers, duplicate names).

@@ -10,6 +10,7 @@ pub const ANTHROPIC_DEFAULT_BASE: &str = "https://api.anthropic.com/v1";
 
 pub fn build_client() -> Result<reqwest::Client, AxiomError> {
     reqwest::Client::builder()
+        .redirect(reqwest::redirect::Policy::none())
         .build()
         .map_err(|_| AxiomError::internal("failed to build HTTP client"))
 }

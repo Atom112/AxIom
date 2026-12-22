@@ -735,6 +735,36 @@ async fn anthropic_preserve_thinking_roundtrip_and_guard() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn provider_clients_do_not_follow_redirects() {
+    let location = || vec![("Location".into(), "http://127.0.0.1:1/redirected".into())];
+    let server = start_server(vec![
+        ResponseSpec::status(302, location()),
+        ResponseSpec::status(302, location()),
+    ])
+    .await;
+
+    let openai = build_provider(openai_config(server.addr)).unwrap();
+    let err = collect_chunks(openai, chat_request("gpt-test"), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, Some(302));
+    assert!(!err.is_retryable());
+    assert_eq!(err.message, "provider returned HTTP 302");
+    assert!(!err.message.contains("127.0.0.1"));
+
+    let anthropic = build_provider(anthropic_config(server.addr, None)).unwrap();
+    let err = collect_chunks(anthropic, chat_request("claude-test"), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, Some(302));
+    assert!(!err.is_retryable());
+    assert_eq!(err.message, "provider returned HTTP 302");
+    assert!(!err.message.contains("127.0.0.1"));
+
+    assert_eq!(server.requests.lock().unwrap().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn cancellation_stops_streaming_and_prevents_requests() {
     let first_frame = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"first\"},\"finish_reason\":null}]}\n\n".to_vec();
     let rest = OPENAI_TEXT.to_vec();
