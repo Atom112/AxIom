@@ -1,5 +1,5 @@
 // Minimal Qt6 Core host example: event loop, GUI-thread-safe handler pool, streaming, cancel.
-#include "AxiomClient.h"
+#include "axiom/AxiomClient.h"
 
 #include <QCoreApplication>
 #include <QJsonObject>

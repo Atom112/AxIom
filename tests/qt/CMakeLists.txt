@@ -10,4 +10,10 @@ if(WIN32)
             "${AXIOM_STAGE_DIR}/bin/axiom.dll"
             "$<TARGET_FILE_DIR:qt_client_test>/axiom.dll")
 endif()
+if(WIN32)
+  add_custom_command(TARGET qt_client_test POST_BUILD
+    COMMAND "${CMAKE_COMMAND}" -E copy_if_different
+            "$<TARGET_FILE:Qt6::Core>"
+            "$<TARGET_FILE_DIR:qt_client_test>/Qt6Core.dll")
+endif()
 add_test(NAME qt_client_test COMMAND qt_client_test)

@@ -81,7 +81,7 @@ function checkVersionConsistency(version) {
 function ensureSdkBuilt() {
   const buildDir = path.join(root, 'build/sdk');
   if (!fs.existsSync(path.join(buildDir, 'CMakeCache.txt'))) {
-    run('cmake', ['-S', '.', '-B', 'build/sdk', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DAXIOM_BUILD_QT=OFF']);
+    run('cmake', ['-S', '.', '-B', 'build/sdk', '-G', 'Ninja', '-DCMAKE_BUILD_TYPE=Release', '-DAXIOM_BUILD_QT=ON']);
   }
   run('cmake', ['--build', 'build/sdk']);
   fs.rmSync(path.join(stageRoot, 'install'), { recursive: true, force: true });
@@ -327,6 +327,8 @@ function verifyStagedTree() {
     ]) {
       check(normalized.has(req), `${manifest.sdkArchive}: missing ${req}`);
     }
+    const qtLib = manifest.platform === 'win32-x64-msvc' ? 'lib/axiom-qt.lib' : 'lib/libaxiom-qt.a';
+    check(normalized.has(qtLib), `${manifest.sdkArchive}: missing ${qtLib} (SDK must be built with Qt6 Core available)`);
     const versionFile = normalized.get('lib/cmake/AxIom/AxIomConfigVersion.cmake');
     if (versionFile) check(versionFile.toString('utf8').includes(`PACKAGE_VERSION "${version}"`), `${manifest.sdkArchive}: CMake version mismatch`);
     const requiredSymbols = [

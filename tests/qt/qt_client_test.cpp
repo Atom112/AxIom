@@ -126,7 +126,8 @@ int main(int argc, char** argv) {
                              auto exported = client->exportMessages(session_id);
                              CHECK(exported.is_ok());
                              CHECK(exported->find("AxIom") != std::string::npos);
-                             CHECK(exported->find("manual") == std::string::npos);
+                             CHECK(exported->find("manual") != std::string::npos);
+                            CHECK(exported->find("call_2") != std::string::npos);
                              CHECK(exported->find("done") != std::string::npos);
                              QTimer::singleShot(0, client, [&]() { client->shutdown(); });
                          } else if (type == QStringLiteral("turn.failed") ||

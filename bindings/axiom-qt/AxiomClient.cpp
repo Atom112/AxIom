@@ -134,12 +134,19 @@ axiom::Result<void> AxiomClient::deleteSession(quint64 session_id) {
     return runtime_->session_delete(static_cast<uint64_t>(session_id));
 }
 
+axiom::Result<quint64> AxiomClient::submit(quint64 session_id, const std::string& input_json) {
+    if (!runtime_) return axiom::Result<quint64>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    auto result = runtime_->session_submit(static_cast<uint64_t>(session_id), input_json);
+    if (!result.is_ok()) return axiom::Result<quint64>::fail(result.code, result.error);
+    return axiom::Result<quint64>::ok(static_cast<quint64>(*result));
+}
+
 axiom::Result<void> AxiomClient::submit(quint64 session_id, const std::string& input_json,
                                         quint64* out_turn_id) {
-    if (!runtime_) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
-    auto result = runtime_->session_submit(static_cast<uint64_t>(session_id), input_json);
+    if (!out_turn_id) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_ARGUMENT, "out_turn_id is null");
+    auto result = submit(session_id, input_json);
     if (!result.is_ok()) return axiom::Result<void>::fail(result.code, result.error);
-    if (out_turn_id) *out_turn_id = static_cast<quint64>(*result);
+    *out_turn_id = *result;
     return axiom::Result<void>::ok();
 }
 

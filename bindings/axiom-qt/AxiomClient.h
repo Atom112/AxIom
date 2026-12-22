@@ -32,8 +32,9 @@ public:
     axiom::Result<void> createSession(const std::string& session_config_json,
                                       quint64* out_session_id);
     axiom::Result<void> deleteSession(quint64 session_id);
+    axiom::Result<quint64> submit(quint64 session_id, const std::string& input_json);
     axiom::Result<void> submit(quint64 session_id, const std::string& input_json,
-                               quint64* out_turn_id = nullptr);
+                               quint64* out_turn_id);
     axiom::Result<void> cancel(quint64 session_id, quint64 turn_id);
     axiom::Result<std::string> exportMessages(quint64 session_id);
     bool completeTool(quint64 invocation_id, const QJsonObject& output);
