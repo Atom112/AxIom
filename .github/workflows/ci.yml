@@ -51,7 +51,7 @@ jobs:
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build qt6-base-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb
+          sudo apt-get install -y cmake ninja-build qt6-base-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus-x11 libgl1-mesa-dri
       - name: Install macOS build prerequisites
         if: runner.os == 'macOS'
         run: brew install cmake ninja cbindgen qt
@@ -114,10 +114,14 @@ jobs:
         shell: bash
         env:
           WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          NO_AT_BRIDGE: "1"
         run: |
           . scripts/ci/git_bash_env.sh
           npm --prefix examples/tauri ci
-          if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a npm --prefix examples/tauri run smoke; else npm --prefix examples/tauri run smoke; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" npm --prefix examples/tauri run smoke; else npm --prefix examples/tauri run smoke; fi
       - name: Stage release artifacts
         shell: bash
         run: |

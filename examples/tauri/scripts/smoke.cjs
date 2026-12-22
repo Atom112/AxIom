@@ -21,7 +21,7 @@ if (!fs.existsSync(exe)) throw new Error(`Tauri example binary missing: ${exe}`)
 const result = spawnSync(exe, [], {
   cwd: root,
   stdio: 'inherit',
-  timeout: 30000,
+  timeout: 60000,
   env: { ...process.env, AXIOM_SMOKE: '1' },
 });
 if (result.error) {
