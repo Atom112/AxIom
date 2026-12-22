@@ -20,9 +20,11 @@ jobs:
           - name: windows-x64-msvc
             os: windows-latest
             platform: win32-x64-msvc
+            qt_arch: win64_msvc2022_64
           - name: macos-universal
-            os: macos-14
+            os: macos-15-intel
             platform: macos-universal
+            qt_arch: clang_64
           - name: linux-x64-gnu
             os: ubuntu-22.04
             platform: linux-x64-gnu
@@ -40,30 +42,24 @@ jobs:
         uses: ilammy/msvc-dev-cmd@v1
         with:
           arch: x64
-      - name: Install Qt 6 (Windows)
-        if: runner.os == 'Windows'
+      - name: Install Qt 6 (Windows/macOS)
+        if: runner.os != 'Linux'
         uses: jurplel/install-qt-action@v4
         with:
           version: '6.8.3'
-          arch: 'win64_msvc2022_64'
+          arch: ${{ matrix.qt_arch }}
           cache: true
       - name: Install Linux build prerequisites
         if: runner.os == 'Linux'
         run: |
           sudo apt-get update
-          sudo apt-get install -y cmake ninja-build qt6-base-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb
-      - name: Install macOS build prerequisites
-        if: runner.os == 'macOS'
-        run: brew install cmake ninja cbindgen qt
-      - name: Expose Homebrew Qt to CMake (macOS)
-        if: runner.os == 'macOS'
-        shell: bash
-        run: echo "CMAKE_PREFIX_PATH=$(brew --prefix qt)" >> "$GITHUB_ENV"
-      - name: Install cbindgen and cargo-nextest helpers
-        if: runner.os != 'macOS'
+          sudo apt-get install -y cmake ninja-build qt6-base-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus-x11 libgl1-mesa-dri
+      - name: Install cbindgen
         run: cargo install cbindgen --locked
       - name: Rust contracts and unit/integration tests
+        shell: bash
         run: |
+          . scripts/ci/git_bash_env.sh
           cargo test -p axiom-agent-core --lib --test contracts
           cargo run -p axiom-agent-core --example export_schema -- --check
           cargo test -p axiom-agent-providers --test retry --test streaming
@@ -73,12 +69,14 @@ jobs:
       - name: Verify generated C header
         shell: bash
         run: |
+          . scripts/ci/git_bash_env.sh
           mkdir -p build
           cbindgen --config crates/axiom-capi/cbindgen.toml --crate axiom-agent-capi --output build/axiom.generated.h
-          diff -u include/axiom/axiom.h build/axiom.generated.h
+          git diff --no-index --ignore-cr-at-eol -- include/axiom/axiom.h build/axiom.generated.h
       - name: CMake SDK, C/C++/Qt tests, install, external consumer
         shell: bash
         run: |
+          . scripts/ci/git_bash_env.sh
           cmake -S . -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=ON
           cmake --build build/sdk
           ctest --test-dir build/sdk -R '^(c_|cpp_|qt_)' --no-tests=error --output-on-failure
@@ -89,6 +87,7 @@ jobs:
       - name: Node bindings
         shell: bash
         run: |
+          . scripts/ci/git_bash_env.sh
           npm --prefix bindings/axiom-napi ci
           npm --prefix bindings/axiom-napi run build
           npm --prefix bindings/axiom-napi test
@@ -96,20 +95,32 @@ jobs:
           npm --prefix bindings/axiom-napi run pack:platform
       - name: Cross-language parity
         shell: bash
-        run: node scripts/parity.mjs
+        run: |
+          . scripts/ci/git_bash_env.sh
+          node scripts/parity.mjs
       - name: Electron hidden-window smoke
         shell: bash
         run: |
+          . scripts/ci/git_bash_env.sh
           npm --prefix examples/electron ci
           if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a npm --prefix examples/electron run smoke; else npm --prefix examples/electron run smoke; fi
       - name: Tauri real-WebView smoke
         shell: bash
+        env:
+          WEBKIT_DISABLE_DMABUF_RENDERER: "1"
+          WEBKIT_DISABLE_COMPOSITING_MODE: "1"
+          LIBGL_ALWAYS_SOFTWARE: "1"
+          GALLIUM_DRIVER: llvmpipe
+          NO_AT_BRIDGE: "1"
         run: |
+          . scripts/ci/git_bash_env.sh
           npm --prefix examples/tauri ci
-          if [ "$RUNNER_OS" = "Linux" ]; then xvfb-run -a npm --prefix examples/tauri run smoke; else npm --prefix examples/tauri run smoke; fi
+          if [ "$RUNNER_OS" = "Linux" ]; then dbus-run-session -- xvfb-run -a -s "-screen 0 1280x1024x24" npm --prefix examples/tauri run smoke; else npm --prefix examples/tauri run smoke; fi
       - name: Stage release artifacts
         shell: bash
-        run: node scripts/release.mjs --stage
+        run: |
+          . scripts/ci/git_bash_env.sh
+          node scripts/release.mjs --stage
       - uses: actions/upload-artifact@v4
         with:
           name: staging-${{ matrix.platform }}

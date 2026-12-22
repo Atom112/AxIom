@@ -23,11 +23,16 @@ endif()
 
 set(AXIOM_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-target" CACHE PATH "Cargo target directory for CMake builds")
 set(AXIOM_STAGE_DIR "${CMAKE_BINARY_DIR}/stage")
+if(APPLE)
+  set(CMAKE_BUILD_RPATH "${AXIOM_STAGE_DIR}/lib")
+endif()
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 
 # Determine the native libraries required when linking the static library.
 execute_process(
-  COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${AXIOM_CARGO_TARGET_DIR}"
+  COMMAND "${CMAKE_COMMAND}" -E env
+          "CARGO_TERM_COLOR=never"
+          "CARGO_TARGET_DIR=${AXIOM_CARGO_TARGET_DIR}"
           "${CARGO_EXECUTABLE}" rustc --release -p axiom-agent-capi
           --manifest-path "${CMAKE_SOURCE_DIR}/Cargo.toml"
           -- --print native-static-libs
@@ -43,18 +48,30 @@ string(REGEX MATCH "native-static-libs: [^\r\n]*" AXIOM_NATIVE_LINE "${AXIOM_NAT
 if(NOT AXIOM_NATIVE_LINE)
   message(FATAL_ERROR "native-static-libs not reported by cargo")
 endif()
+string(ASCII 27 AXIOM_ESC)
+string(REGEX REPLACE "${AXIOM_ESC}\\[[0-9;]*[A-Za-z]" "" AXIOM_NATIVE_LINE "${AXIOM_NATIVE_LINE}")
 string(REPLACE "native-static-libs:" "" AXIOM_NATIVE_STATIC_LIBS "${AXIOM_NATIVE_LINE}")
 string(STRIP "${AXIOM_NATIVE_STATIC_LIBS}" AXIOM_NATIVE_STATIC_LIBS)
 message(STATUS "AxIom ${AXIOM_VERSION} native static libs: ${AXIOM_NATIVE_STATIC_LIBS}")
 separate_arguments(AXIOM_NATIVE_STATIC_LIBS_RAW NATIVE_COMMAND "${AXIOM_NATIVE_STATIC_LIBS}")
+list(REMOVE_ITEM AXIOM_NATIVE_STATIC_LIBS_RAW "-lc")
 set(AXIOM_NATIVE_STATIC_LIBS_LIST "")
+set(AXIOM_NATIVE_NEXT_IS_FRAMEWORK FALSE)
 foreach(item IN LISTS AXIOM_NATIVE_STATIC_LIBS_RAW)
-  if(item MATCHES "^/")
-    list(APPEND AXIOM_NATIVE_STATIC_LIBS_LIST "LINKER:${item}")
-  else()
-    list(APPEND AXIOM_NATIVE_STATIC_LIBS_LIST "${item}")
+  if(AXIOM_NATIVE_NEXT_IS_FRAMEWORK)
+    list(APPEND AXIOM_NATIVE_STATIC_LIBS_LIST "-framework ${item}")
+    set(AXIOM_NATIVE_NEXT_IS_FRAMEWORK FALSE)
+  elseif(item STREQUAL "-framework")
+    set(AXIOM_NATIVE_NEXT_IS_FRAMEWORK TRUE)
+  elseif(NOT item STREQUAL "-lc")
+    if(item MATCHES "^/")
+      list(APPEND AXIOM_NATIVE_STATIC_LIBS_LIST "LINKER:${item}")
+    else()
+      list(APPEND AXIOM_NATIVE_STATIC_LIBS_LIST "${item}")
+    endif()
   endif()
 endforeach()
+message(STATUS "AxIom ${AXIOM_VERSION} native static link items: ${AXIOM_NATIVE_STATIC_LIBS_LIST}")
 
 file(GLOB_RECURSE AXIOM_RUST_SOURCES CONFIGURE_DEPENDS
   "${CMAKE_SOURCE_DIR}/crates/*.rs"

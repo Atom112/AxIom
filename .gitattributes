@@ -1,0 +1,4 @@
+schema/*.json text eol=lf
+include/axiom/axiom.h text eol=lf
+crates/axiom-capi/cbindgen.toml text eol=lf
+*.sh text eol=lf
