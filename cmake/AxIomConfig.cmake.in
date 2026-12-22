@@ -34,7 +34,10 @@ if(NOT TARGET AxIom::shared)
       IMPORTED_IMPLIB "${_axiom_lib}/axiom.lib")
   elseif(APPLE)
     set_target_properties(AxIom::shared PROPERTIES
-      IMPORTED_LOCATION "${_axiom_lib}/libaxiom.dylib")
+      IMPORTED_LOCATION "${_axiom_lib}/libaxiom.dylib"
+      IMPORTED_SONAME "@rpath/libaxiom.dylib")
+    set_property(TARGET AxIom::shared APPEND PROPERTY
+      INTERFACE_LINK_OPTIONS "LINKER:-rpath,${_axiom_lib}")
   else()
     set_target_properties(AxIom::shared PROPERTIES
       IMPORTED_LOCATION "${_axiom_lib}/libaxiom.so.1"

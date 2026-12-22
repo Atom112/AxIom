@@ -23,6 +23,9 @@ endif()
 
 set(AXIOM_CARGO_TARGET_DIR "${CMAKE_BINARY_DIR}/cargo-target" CACHE PATH "Cargo target directory for CMake builds")
 set(AXIOM_STAGE_DIR "${CMAKE_BINARY_DIR}/stage")
+if(APPLE)
+  set(CMAKE_BUILD_RPATH "${AXIOM_STAGE_DIR}/lib")
+endif()
 find_program(CARGO_EXECUTABLE cargo REQUIRED)
 
 # Determine the native libraries required when linking the static library.
