@@ -26,7 +26,7 @@ async function crateStatus(name) {
   try {
     const res = await fetch(`https://crates.io/api/v1/crates/${encodeURIComponent(name)}`, {
       method: 'GET',
-      headers: { 'user-agent': 'axiom-names-preflight/0.1.0' },
+      headers: { 'user-agent': 'axiom-names-preflight/0.0.1' },
       signal: AbortSignal.timeout(8000),
     });
     if (res.status === 404) return 'available';
