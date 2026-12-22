@@ -181,6 +181,7 @@ pub struct NativeRuntime {
     streams: Mutex<HashMap<u64, Arc<NativeStream>>>,
     next_stream: AtomicU64,
     js_tools: Mutex<Vec<String>>,
+    shutting_down: AtomicBool,
 }
 
 #[napi(js_name = "createNativeRuntime")]
@@ -192,6 +193,7 @@ pub fn create_native_runtime(env: Env, config: JsonValue) -> NapiResult<NativeRu
         streams: Mutex::new(HashMap::new()),
         next_stream: AtomicU64::new(0),
         js_tools: Mutex::new(Vec::new()),
+        shutting_down: AtomicBool::new(false),
     })
 }
 
@@ -289,7 +291,12 @@ impl NativeRuntime {
             map.get(&key).cloned()
         };
         let Some(stream) = stream else {
-            return Err(js_error(&env, AxiomError::not_found("event stream not found")));
+            let error = if self.shutting_down.load(Ordering::SeqCst) {
+                AxiomError::invalid_state("runtime is shut down")
+            } else {
+                AxiomError::not_found("event stream not found")
+            };
+            return Err(js_error(&env, error));
         };
         if stream.in_flight.swap(true, Ordering::SeqCst) {
             return Err(js_error(
@@ -473,7 +480,9 @@ impl NativeRuntime {
 
     #[napi]
     pub fn shutdown(&self, env: Env) -> NapiResult<()> {
+        self.shutting_down.store(true, Ordering::SeqCst);
         self.release_js_tools();
+        self.close_all_streams();
         map_err(&env, self.runtime.shutdown())
     }
 
@@ -483,11 +492,23 @@ impl NativeRuntime {
             let _ = self.runtime.unregister_tool(&name);
         }
     }
+
+    fn close_all_streams(&self) {
+        let streams: Vec<Arc<NativeStream>> = {
+            let mut map = self.streams.lock().unwrap_or_else(|e| e.into_inner());
+            map.drain().map(|(_, stream)| stream).collect()
+        };
+        for stream in streams {
+            stream.close();
+        }
+    }
 }
 
 impl Drop for NativeRuntime {
     fn drop(&mut self) {
+        self.shutting_down.store(true, Ordering::SeqCst);
         self.release_js_tools();
+        self.close_all_streams();
         let _ = self.runtime.shutdown();
     }
 }

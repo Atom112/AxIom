@@ -1,4 +1,4 @@
-//! Runs the repository contract vectors against the Rust runtime and writes normalized results.
+//! Runs the repository contract vectors against the Rust runtime and writes raw results.
 //!
 //! Usage: `cargo run -p axiom-agent-runtime --example contract_runner -- <contracts_dir> <out_dir>`
 

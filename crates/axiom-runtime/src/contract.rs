@@ -16,6 +16,45 @@ use crate::{EventStream, Runtime};
 
 /// Runs one contract scenario and returns normalized `{events, messages}` JSON.
 pub fn run_scenario(scenario: &Value) -> Result<Value, String> {
+    let raw = run_scenario_raw_parts(scenario)?;
+    let events_map = normalize_events(&raw.events, &raw.alias_order);
+    let mut out_events = Map::new();
+    for alias in &raw.alias_order {
+        out_events.insert(
+            alias.clone(),
+            events_map.get(alias).cloned().unwrap_or_else(|| json!([])),
+        );
+    }
+    Ok(json!({
+        "events": Value::Object(out_events),
+        "messages": Value::Object(raw.messages.into_iter().collect()),
+    }))
+}
+
+/// Runs one contract scenario and returns raw `{events, messages}` JSON (real IDs and timestamps),
+/// for the parity script to schema-validate and normalize.
+pub fn run_scenario_raw(scenario: &Value) -> Result<Value, String> {
+    let raw = run_scenario_raw_parts(scenario)?;
+    let mut out_events = Map::new();
+    for alias in &raw.alias_order {
+        out_events.insert(
+            alias.clone(),
+            Value::Array(raw.events.get(alias).cloned().unwrap_or_default()),
+        );
+    }
+    Ok(json!({
+        "events": Value::Object(out_events),
+        "messages": Value::Object(raw.messages.into_iter().collect()),
+    }))
+}
+
+struct RawScenario {
+    alias_order: Vec<String>,
+    events: HashMap<String, Vec<Value>>,
+    messages: BTreeMap<String, Value>,
+}
+
+fn run_scenario_raw_parts(scenario: &Value) -> Result<RawScenario, String> {
     let runtime_config: RuntimeConfig = if let Some(cfg) = scenario.get("runtime") {
         serde_json::from_value(cfg.clone())
             .map_err(|e| format!("invalid scenario runtime config: {e}"))?
@@ -85,7 +124,7 @@ pub fn run_scenario(scenario: &Value) -> Result<Value, String> {
 
     runner.run(Duration::from_secs(20)).map_err(|e| e.clone())?;
 
-    // Export committed histories and normalize IDs/timestamps.
+    // Export committed histories; raw IDs/timestamps are preserved for parity processing.
     let mut messages_by_alias: BTreeMap<String, Value> = BTreeMap::new();
     for alias in &runner.alias_order {
         let sid = runner.alias_sessions[alias];
@@ -99,21 +138,17 @@ pub fn run_scenario(scenario: &Value) -> Result<Value, String> {
             serde_json::to_value(messages).map_err(|e| e.to_string())?,
         );
     }
-    let events_map = normalize_events(&runner.events, &runner.alias_order);
-    let mut out_events = Map::new();
-    for alias in &runner.alias_order {
-        let list = events_map.get(alias).cloned().unwrap_or_else(|| json!([]));
-        out_events.insert(alias.clone(), list);
-    }
-    let out_messages: Map<String, Value> = messages_by_alias.into_iter().collect();
+    let alias_order = runner.alias_order.clone();
+    let events = runner.events.clone();
     runner
         .runtime
         .shutdown()
         .map_err(|e| format!("shutdown: {e}"))?;
-    Ok(json!({
-        "events": Value::Object(out_events),
-        "messages": Value::Object(out_messages),
-    }))
+    Ok(RawScenario {
+        alias_order,
+        events,
+        messages: messages_by_alias,
+    })
 }
 
 struct Runner {
@@ -503,7 +538,7 @@ fn normalize_value(value: &Value, ctx: &NormalizeCtx) -> Value {
     }
 }
 
-/// Runs all scenario JSON files in `dir` and writes normalized results to `out_dir`.
+/// Runs all scenario JSON files in `dir` and writes raw results to `out_dir`.
 pub fn run_directory(
     contracts_dir: &std::path::Path,
     out_dir: &std::path::Path,
@@ -527,7 +562,7 @@ pub fn run_directory(
             &std::fs::read_to_string(&path).map_err(|e| format!("read {}: {e}", path.display()))?,
         )
         .map_err(|e| format!("parse {}: {e}", path.display()))?;
-        let ok = match run_scenario(&scenario) {
+        let ok = match run_scenario_raw(&scenario) {
             Ok(actual) => {
                 let out_path = out_dir.join(format!("{name}.json"));
                 std::fs::write(

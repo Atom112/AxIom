@@ -29,11 +29,12 @@ async function runSmoke() {
   const childEvents = [];
   const childDeltas = [];
   let childId = null;
-  let childChannel = null;
   let completedRoot = false;
   let completedChild = false;
   let frontendToolCalls = 0;
   let rustToolResult = null;
+  const subscribed = new Set();
+  const channels = new Map();
 
   const completeFrontendTool = async (data) => {
     // Frontend tool: the backend forwards tool.invocation_requested, renderer fills it here.
@@ -45,6 +46,24 @@ async function runSmoke() {
     });
   };
 
+  const subscribeSession = async (sessionId) => {
+    if (subscribed.has(sessionId)) return;
+    const channel = new Channel();
+    channel.onmessage = (events) => {
+      for (const event of events) handleEvent(sessionId, event).catch(finishFailure);
+    };
+    subscribed.add(sessionId);
+    channels.set(sessionId, channel);
+    try {
+      // Install callback first, then subscribe (camelCase args; payload fields stay snake_case).
+      await invoke('axiom_subscribe', { sessionId, afterSeq: 0, onEvent: channel });
+    } catch (err) {
+      subscribed.delete(sessionId);
+      channels.delete(sessionId);
+      throw err;
+    }
+  };
+
   const handleEvent = async (sessionId, event) => {
     if (event.type === 'tool.invocation_requested') {
       if (event.data.tool_name === 'echo') await completeFrontendTool(event.data);
@@ -54,30 +73,21 @@ async function runSmoke() {
         rustToolResult = event.data.result;
       }
     }
+    if (event.type === 'subagent.started' && event.data && event.data.child_session_id) {
+      if (sessionId === rootId) childId = event.data.child_session_id;
+      // Subscribe every child stream (including nested children) from its own starting seq 0.
+      await subscribeSession(event.data.child_session_id);
+    }
     if (sessionId === rootId) {
       rootEvents.push(event);
       if (event.session_id !== rootId) throw new Error('root channel received child session event');
-      if (event.type === 'subagent.started') {
-        childId = event.data.child_session_id;
-        if (!childChannel) {
-          childChannel = new Channel();
-          childChannel.onmessage = (events) => {
-            for (const ev of events) {
-              childEvents.push(ev);
-              if (ev.type === 'text.delta') childDeltas.push(ev.data.delta);
-              handleEvent(childId, ev).catch(finishFailure);
-            }
-          };
-          await invoke('axiom_subscribe', { sessionId: childId, afterSeq: 0, channel: childChannel });
-        }
-      }
       if (event.type === 'turn.completed') {
         completedRoot = true;
         const finalText = (event.data.final_message.content || []).map((p) => p.text || '').join('');
         if (finalText !== 'root-ok') throw new Error(`root final text ${finalText}`);
       }
       if (event.type === 'turn.failed' || event.type === 'turn.cancelled') throw new Error(`root terminal ${event.type}`);
-    } else if (event.session_id === childId) {
+    } else if (sessionId === childId) {
       childEvents.push(event);
       if (event.type === 'text.delta') childDeltas.push(event.data.delta);
       if (event.type === 'turn.completed') {
@@ -94,8 +104,9 @@ async function runSmoke() {
       if (rootEvents.some((ev) => ev.session_id !== rootId)) throw new Error('parent stream mirrored child events');
       const messages = await invoke('axiom_export_messages', { sessionId: rootId });
       log(`root messages ${messages.length}`);
-      await invoke('axiom_unsubscribe', { sessionId: rootId });
-      await invoke('axiom_unsubscribe', { sessionId: childId });
+      for (const sid of Array.from(subscribed)) {
+        await invoke('axiom_unsubscribe', { sessionId: sid });
+      }
       statusEl.textContent = 'smoke ok';
       await finish(0, null);
     }
@@ -106,12 +117,7 @@ async function runSmoke() {
   }
 
   try {
-    const rootChannel = new Channel();
-    // Install callback first, then subscribe (camelCase args; payload fields stay snake_case).
-    rootChannel.onmessage = (events) => {
-      for (const event of events) handleEvent(rootId, event).catch(finishFailure);
-    };
-    await invoke('axiom_subscribe', { sessionId: rootId, afterSeq: 0, channel: rootChannel });
+    await subscribeSession(rootId);
     await invoke('axiom_submit', { sessionId: rootId, input: { text: 'smoke subagent' } });
   } catch (err) {
     finishFailure(err);

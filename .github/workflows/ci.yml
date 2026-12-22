@@ -73,6 +73,7 @@ jobs:
       - name: Verify generated C header
         shell: bash
         run: |
+          mkdir -p build
           cbindgen --config crates/axiom-capi/cbindgen.toml --crate axiom-agent-capi --output build/axiom.generated.h
           diff -u include/axiom/axiom.h build/axiom.generated.h
       - name: CMake SDK, C/C++/Qt tests, install, external consumer

@@ -15,6 +15,15 @@
     "electron": "38.2.0",
     "@electron/get": "^2.0.3"
   },
+  "build": {
+    "appId": "dev.axiom.electron.example",
+    "productName": "AxIom Electron Example",
+    "asar": true,
+    "asarUnpack": [
+      "**/*.node",
+      "node_modules/axiom-agent-node/**"
+    ]
+  },
   "allowScripts": {
     "electron@38.2.0": true
   }

@@ -1,67 +1,10 @@
 'use strict';
-const assert = require('node:assert/strict');
 const fs = require('node:fs');
 const path = require('node:path');
 const { AgentRuntime } = require('../dist/index.js');
 
 const TERMINALS = new Set(['turn.completed', 'turn.failed', 'turn.cancelled']);
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-
-function walkIds(value, sets) {
-  if (Array.isArray(value)) {
-    for (const item of value) walkIds(item, sets);
-    return;
-  }
-  if (value && typeof value === 'object') {
-    for (const [key, val] of Object.entries(value)) {
-      if (typeof val === 'number') {
-        if (key === 'session_id' || key === 'parent_session_id' || key === 'child_session_id') {
-          sets.session.add(val);
-        } else if (key === 'turn_id') sets.turn.add(val);
-        else if (key === 'invocation_id') sets.invocation.add(val);
-        else if (key === 'request_id') sets.request.add(val);
-      }
-      walkIds(val, sets);
-    }
-  }
-}
-
-function normalizeEvents(eventsByAlias) {
-  const sets = { session: new Set(), turn: new Set(), invocation: new Set(), request: new Set() };
-  walkIds(eventsByAlias, sets);
-  const makeMap = (set) => {
-    const values = Array.from(set).sort((a, b) => a - b);
-    return new Map(values.map((v, i) => [v, i + 1]));
-  };
-  const maps = {
-    session: makeMap(sets.session),
-    turn: makeMap(sets.turn),
-    invocation: makeMap(sets.invocation),
-    request: makeMap(sets.request),
-  };
-  const normalize = (value, key) => {
-    if (Array.isArray(value)) return value.map((item) => normalize(item, undefined));
-    if (value && typeof value === 'object') {
-      const out = {};
-      for (const [k, val] of Object.entries(value)) {
-        if (k === 'ts_ms') out[k] = 0;
-        else if (val === null) out[k] = null;
-        else if (typeof val === 'number') {
-          if (k === 'session_id' || k === 'parent_session_id' || k === 'child_session_id') out[k] = maps.session.get(val) ?? val;
-          else if (k === 'turn_id') out[k] = maps.turn.get(val) ?? val;
-          else if (k === 'invocation_id') out[k] = maps.invocation.get(val) ?? val;
-          else if (k === 'request_id') out[k] = maps.request.get(val) ?? val;
-          else out[k] = val;
-        } else out[k] = normalize(val, k);
-      }
-      return out;
-    }
-    return value;
-  };
-  const out = {};
-  for (const [alias, events] of Object.entries(eventsByAlias)) out[alias] = normalize(events);
-  return out;
-}
 
 function withTimeout(promise, ms, message) {
   return new Promise((resolve, reject) => {
@@ -165,14 +108,11 @@ async function runScenario(name, scenario) {
       }
       if (TERMINALS.has(event.type)) terminal.add(alias);
     }
-    const eventsByAlias = {};
-    for (const alias of aliasOrder) eventsByAlias[alias] = aliases[alias].events;
-    const normalized = normalizeEvents(eventsByAlias);
+    const events = {};
+    for (const alias of aliasOrder) events[alias] = aliases[alias].events;
     const messages = {};
     for (const alias of aliasOrder) messages[alias] = await aliases[alias].session.exportMessages();
-    assert.deepStrictEqual(normalized, scenario.expected_events, `${name}: normalized events differ`);
-    assert.deepStrictEqual(messages, scenario.expected_messages, `${name}: messages differ`);
-    return { events: normalized, messages };
+    return { events, messages };
   } finally {
     await runtime.shutdown();
   }

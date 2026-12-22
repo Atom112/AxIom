@@ -14,7 +14,6 @@ let shuttingDown = false;
 const owners = new Map(); // session id -> webContents id
 const streams = new Map(); // session id -> { iterator, stopped }
 const subscribedChildren = new Set();
-let childSubscribed = false;
 
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
@@ -114,8 +113,7 @@ async function pumpSession(sessionId, ownerId, afterSeq = 0) {
         await handleProviderRequest(sessionId, event.data);
       } else if (event.type === 'subagent.started') {
         const childId = event.data.child_session_id;
-        if (!childSubscribed) {
-          childSubscribed = true;
+        if (!subscribedChildren.has(childId)) {
           subscribedChildren.add(childId);
           owners.set(childId, ownerId);
           pumpSession(childId, ownerId, 0).catch((err) => reportFailure(err));

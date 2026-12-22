@@ -1,5 +1,7 @@
 cmake_minimum_required(VERSION 3.24)
 project(AxIomQtExample LANGUAGES CXX)
+# The installed axiom-qt static library is built with the release CRT; match it here.
+set(CMAKE_BUILD_TYPE Release CACHE STRING "" FORCE)
 set(CMAKE_CXX_STANDARD 17)
 set(CMAKE_CXX_STANDARD_REQUIRED ON)
 set(CMAKE_AUTOMOC ON)

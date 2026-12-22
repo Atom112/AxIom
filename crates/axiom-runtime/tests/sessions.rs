@@ -179,6 +179,49 @@ async fn sessions_are_independent_and_delete_rules_hold() {
     runtime.delete_session(s3).unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 4)]
+async fn concurrent_submits_admit_exactly_one_turn() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push_delayed(250, text_items("winner", 1, 1));
+
+    let barrier = Arc::new(std::sync::Barrier::new(4));
+    let mut handles = Vec::new();
+    for i in 0..4 {
+        let session = session.clone();
+        let barrier = barrier.clone();
+        handles.push(std::thread::spawn(move || {
+            barrier.wait();
+            (
+                i,
+                session.submit(TurnInput {
+                    text: format!("t{i}"),
+                }),
+            )
+        }));
+    }
+    let results: Vec<(usize, axiom_core::Result<TurnId>)> =
+        handles.into_iter().map(|h| h.join().unwrap()).collect();
+    let winners: Vec<_> = results.iter().filter(|(_, r)| r.is_ok()).collect();
+    assert_eq!(winners.len(), 1, "exactly one concurrent submit should win");
+    for (_, result) in &results {
+        if let Err(err) = result {
+            assert_eq!(err.code, ErrorCode::SessionBusy);
+        }
+    }
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert_eq!(events.iter().filter(|e| is_terminal(e)).count(), 1);
+    assert_eq!(provider.request_count(), 1);
+    assert_eq!(session.export_messages().last().unwrap().text(), "winner");
+    runtime.shutdown().unwrap();
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn runtime_lifecycle_inside_host_tokio_and_no_consumer_shutdown() {
     let mut cfg = turn_config();

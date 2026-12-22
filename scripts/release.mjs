@@ -11,6 +11,16 @@ import { createZip, readZip, readTarGz, peExports, walkFiles } from './lib/archi
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(root, 'dist');
 const stageRoot = path.join(root, 'build/release-stage');
+const REQUIRED_SYMBOLS = [
+  'axiom_abi_version', 'axiom_version', 'axiom_last_error',
+  'axiom_runtime_create', 'axiom_runtime_shutdown', 'axiom_runtime_free',
+  'axiom_session_create', 'axiom_session_delete', 'axiom_session_list', 'axiom_session_subscribe',
+  'axiom_session_submit', 'axiom_session_cancel', 'axiom_session_export_messages',
+  'axiom_stream_poll', 'axiom_stream_close',
+  'axiom_tool_register', 'axiom_tool_unregister', 'axiom_tool_complete',
+  'axiom_provider_register_bridge', 'axiom_provider_emit', 'axiom_provider_complete',
+  'axiom_string_free', 'axiom_events_free', 'axiom_set_log_callback',
+];
 const mode = process.argv.includes('--stage') ? 'stage' : process.argv.includes('--verify') ? 'verify' : null;
 if (!mode) {
   console.error('usage: node scripts/release.mjs --stage | --verify');
@@ -44,6 +54,56 @@ function run(cmd, args, opts = {}) {
 
 function sha256(file) {
   return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex');
+}
+
+function parseNmSymbols(output) {
+  const symbols = new Set();
+  for (const rawLine of output.split(/\r?\n/)) {
+    const line = rawLine.trim();
+    if (!line) continue;
+    const parts = line.split(/\s+/);
+    const symbol = parts[parts.length - 1].replace(/@.*$/, '').replace(/^_/, '');
+    if (symbol) symbols.add(symbol);
+  }
+  return symbols;
+}
+
+function verifyNativeArtifacts(sdkTree, platform) {
+  const version = readWorkspaceVersion();
+  if (platform.suffix === 'win32-x64-msvc') {
+    const dll = path.join(sdkTree, 'bin', 'axiom.dll');
+    const exports = new Set(peExports(fs.readFileSync(dll)));
+    const missing = REQUIRED_SYMBOLS.filter((sym) => !exports.has(sym));
+    if (missing.length > 0) throw new Error(`axiom.dll missing exports: ${missing.join(', ')}`);
+    return { tool: 'peExports', symbolsComplete: true, dynamicId: null };
+  }
+  if (platform.suffix.startsWith('linux')) {
+    const real = path.join(sdkTree, 'lib', `libaxiom.so.${version}`);
+    const symbols = parseNmSymbols(runCapture('nm', ['-D', '--defined-only', real]));
+    const missing = REQUIRED_SYMBOLS.filter((sym) => !symbols.has(sym));
+    if (missing.length > 0) throw new Error(`libaxiom.so missing exports: ${missing.join(', ')}`);
+    const dynamic = runCapture('readelf', ['-d', real]);
+    if (!/\(SONAME\).*\[libaxiom\.so\.1\]/.test(dynamic)) {
+      throw new Error('libaxiom.so.1 SONAME not found by readelf');
+    }
+    return { tool: 'nm/readelf', symbolsComplete: true, dynamicId: 'libaxiom.so.1' };
+  }
+  if (platform.suffix.startsWith('darwin')) {
+    const dylib = path.join(sdkTree, 'lib', 'libaxiom.dylib');
+    const symbols = parseNmSymbols(runCapture('nm', ['-gU', dylib]));
+    const missing = REQUIRED_SYMBOLS.filter((sym) => !symbols.has(sym));
+    if (missing.length > 0) throw new Error(`libaxiom.dylib missing exports: ${missing.join(', ')}`);
+    const dynamic = runCapture('otool', ['-D', dylib]);
+    if (!dynamic.includes('@rpath/libaxiom.dylib')) {
+      throw new Error('@rpath/libaxiom.dylib install name not found by otool -D');
+    }
+    return { tool: 'nm/otool', symbolsComplete: true, dynamicId: '@rpath/libaxiom.dylib' };
+  }
+  throw new Error(`unsupported platform for native verification: ${platform.suffix}`);
+}
+
+function runCapture(cmd, args) {
+  return execFileSync(cmd, args, { cwd: root, encoding: 'utf8', stdio: ['ignore', 'pipe', 'pipe'] });
 }
 
 function copyTree(src, dst, skip = new Set()) {
@@ -120,6 +180,7 @@ function stage() {
   for (const f of ['AxiomClient.h', 'AxiomClient.cpp']) {
     fs.copyFileSync(path.join(root, 'bindings/axiom-qt', f), path.join(sdkTree, 'bindings/axiom-qt', f));
   }
+  const nativeVerification = verifyNativeArtifacts(sdkTree, platform);
 
   if (platform.archive === 'zip') {
     const entries = walkFiles(sdkTree).map(({ rel, full }) => ({ name: rel, data: fs.readFileSync(full) }));
@@ -167,6 +228,7 @@ function stage() {
     npmMainTarball: path.basename(mainTgz),
     npmPlatformTarball: platformTgzName,
     crates: ['axiom-agent-core', 'axiom-agent-providers', 'axiom-agent-runtime', 'axiom-agent-capi', 'axiom-agent-tauri'].map((n) => `${n}-${version}.crate`),
+    nativeVerification,
   };
   fs.writeFileSync(path.join(distDir, `staging-${platform.suffix}.json`), JSON.stringify(manifest, null, 2) + '\n');
 
@@ -233,6 +295,13 @@ function verifyStagedTree() {
     if (!fs.existsSync(path.join(distDir, manifest.sdkArchive))) errors.push(`missing SDK archive ${manifest.sdkArchive}`);
     if (!fs.existsSync(path.join(distDir, manifest.npmPlatformTarball))) errors.push(`missing platform tarball ${manifest.npmPlatformTarball}`);
     for (const crate of manifest.crates || []) if (!fs.existsSync(path.join(distDir, crate))) errors.push(`missing crate ${crate}`);
+    const nv = manifest.nativeVerification;
+    check(Boolean(nv && nv.symbolsComplete === true), `${manifest.platform}: native symbol verification missing`);
+    if (manifest.platform !== 'win32-x64-msvc') {
+      const expectedId = manifest.platform.startsWith('darwin') ? '@rpath/libaxiom.dylib' : 'libaxiom.so.1';
+      check(Boolean(nv && nv.dynamicId === expectedId),
+        `${manifest.platform}: native dynamic identifier verification missing (${expectedId})`);
+    }
   }
 
   // Rust crates: name/version inside package/Cargo.toml.
@@ -331,23 +400,13 @@ function verifyStagedTree() {
     check(normalized.has(qtLib), `${manifest.sdkArchive}: missing ${qtLib} (SDK must be built with Qt6 Core available)`);
     const versionFile = normalized.get('lib/cmake/AxIom/AxIomConfigVersion.cmake');
     if (versionFile) check(versionFile.toString('utf8').includes(`PACKAGE_VERSION "${version}"`), `${manifest.sdkArchive}: CMake version mismatch`);
-    const requiredSymbols = [
-      'axiom_abi_version', 'axiom_version', 'axiom_last_error',
-      'axiom_runtime_create', 'axiom_runtime_shutdown', 'axiom_runtime_free',
-      'axiom_session_create', 'axiom_session_delete', 'axiom_session_list', 'axiom_session_subscribe',
-      'axiom_session_submit', 'axiom_session_cancel', 'axiom_session_export_messages',
-      'axiom_stream_poll', 'axiom_stream_close',
-      'axiom_tool_register', 'axiom_tool_unregister', 'axiom_tool_complete',
-      'axiom_provider_register_bridge', 'axiom_provider_emit', 'axiom_provider_complete',
-      'axiom_string_free', 'axiom_events_free', 'axiom_set_log_callback',
-    ];
     if (manifest.platform === 'win32-x64-msvc') {
       const dll = normalized.get('bin/axiom.dll');
       if (!dll) errors.push(`${manifest.sdkArchive}: missing bin/axiom.dll`);
       else {
         try {
           const exports = new Set(peExports(dll));
-          for (const sym of requiredSymbols) check(exports.has(sym), `${manifest.sdkArchive}: DLL missing export ${sym}`);
+          for (const sym of REQUIRED_SYMBOLS) check(exports.has(sym), `${manifest.sdkArchive}: DLL missing export ${sym}`);
         } catch (err) { errors.push(`${manifest.sdkArchive}: export check failed: ${err.message}`); }
       }
       check(normalized.has('lib/axiom.lib') && normalized.has('lib/axiom_static.lib'), `${manifest.sdkArchive}: missing Windows libraries`);
@@ -362,6 +421,8 @@ function verifyStagedTree() {
     for (const e of errors) console.error(`release verify FAIL: ${e}`);
     process.exit(1);
   }
+  // Re-check the staged raw parity outputs read-only (never regenerate them here).
+  run(process.execPath, ['scripts/parity.mjs', '--verify-only']);
   console.log(`release verify ok: ${manifests.length} platform staging set(s), version ${version}`);
 }
 

@@ -80,6 +80,10 @@ int main(int argc, char** argv) {
                 // Third turn is cancelled from the main event loop while the bridge waits.
                 QTimer::singleShot(50, client, [&]() { client->cancel(session, turn_two); });
             }
+        } else if (type == QStringLiteral("subagent.started")) {
+            const quint64 child = static_cast<quint64>(
+                data.value(QStringLiteral("child_session_id")).toDouble());
+            if (child != 0) client->subscribe(child, 0);
         } else if (type == QStringLiteral("text.delta")) {
             std::printf("text: %s\n", data.value(QStringLiteral("delta")).toString().toUtf8().constData());
             std::fflush(stdout);

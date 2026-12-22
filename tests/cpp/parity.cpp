@@ -1,5 +1,5 @@
 // Drives the shared contract vectors through the C++ RAII wrapper (public C ABI only)
-// and writes normalized per-scenario results for cross-language parity.
+// and writes raw per-scenario results for cross-language parity validation/normalization.
 #include "axiom/axiom.hpp"
 #include "cJSON.h"
 
@@ -259,100 +259,6 @@ struct Runner {
     }
 };
 
-struct IdMaps {
-    std::map<uint64_t, uint64_t> session;
-    std::map<uint64_t, uint64_t> turn;
-    std::map<uint64_t, uint64_t> invocation;
-    std::map<uint64_t, uint64_t> request;
-};
-
-static void collect_ids(const cJSON* value, std::set<uint64_t>& sessions, std::set<uint64_t>& turns,
-                        std::set<uint64_t>& invocations, std::set<uint64_t>& requests) {
-    if (cJSON_IsObject(value)) {
-        for (const cJSON* child = value->child; child; child = child->next) {
-            const std::string key = child->string ? child->string : "";
-            if (cJSON_IsNumber(child) && child->valuedouble >= 0) {
-                const uint64_t n = static_cast<uint64_t>(child->valuedouble);
-                if (key == "session_id" || key == "parent_session_id" || key == "child_session_id") {
-                    sessions.insert(n);
-                } else if (key == "turn_id") {
-                    turns.insert(n);
-                } else if (key == "invocation_id") {
-                    invocations.insert(n);
-                } else if (key == "request_id") {
-                    requests.insert(n);
-                }
-            }
-            collect_ids(child, sessions, turns, invocations, requests);
-        }
-    } else if (cJSON_IsArray(value)) {
-        const int n = cJSON_GetArraySize(value);
-        for (int i = 0; i < n; ++i) {
-            collect_ids(cJSON_GetArrayItem(value, i), sessions, turns, invocations, requests);
-        }
-    }
-}
-
-template <typename Map>
-static std::map<uint64_t, uint64_t> build_map(const std::set<uint64_t>& values) {
-    std::map<uint64_t, uint64_t> out;
-    uint64_t next = 1;
-    for (uint64_t v : values) out[v] = next++;
-    return out;
-}
-
-static uint64_t map_lookup(const std::map<uint64_t, uint64_t>& map, uint64_t value) {
-    auto it = map.find(value);
-    return it == map.end() ? value : it->second;
-}
-
-static cJSON* normalize_value(const cJSON* value, const IdMaps& ids);
-
-static cJSON* normalize_object(const cJSON* value, const IdMaps& ids) {
-    cJSON* out = cJSON_CreateObject();
-    for (const cJSON* child = value->child; child; child = child->next) {
-        const std::string key = child->string ? child->string : "";
-        cJSON* mapped = nullptr;
-        if (key == "ts_ms") {
-            mapped = cJSON_CreateNumber(0);
-        } else if ((key == "session_id" || key == "parent_session_id" || key == "child_session_id") &&
-                   cJSON_IsNumber(child)) {
-            mapped = cJSON_CreateNumber(static_cast<double>(
-                map_lookup(ids.session, static_cast<uint64_t>(child->valuedouble))));
-        } else if (key == "turn_id" && cJSON_IsNumber(child)) {
-            mapped = cJSON_CreateNumber(static_cast<double>(
-                map_lookup(ids.turn, static_cast<uint64_t>(child->valuedouble))));
-        } else if (key == "invocation_id" && cJSON_IsNumber(child)) {
-            mapped = cJSON_CreateNumber(static_cast<double>(
-                map_lookup(ids.invocation, static_cast<uint64_t>(child->valuedouble))));
-        } else if (key == "request_id" && cJSON_IsNumber(child)) {
-            mapped = cJSON_CreateNumber(static_cast<double>(
-                map_lookup(ids.request, static_cast<uint64_t>(child->valuedouble))));
-        } else {
-            mapped = normalize_value(child, ids);
-        }
-        cJSON_AddItemToObject(out, key.c_str(), mapped);
-    }
-    return out;
-}
-
-static cJSON* normalize_value(const cJSON* value, const IdMaps& ids) {
-    if (cJSON_IsObject(value)) return normalize_object(value, ids);
-    if (cJSON_IsArray(value)) {
-        cJSON* out = cJSON_CreateArray();
-        const int n = cJSON_GetArraySize(value);
-        for (int i = 0; i < n; ++i) {
-            cJSON_AddItemToArray(out, normalize_value(cJSON_GetArrayItem(value, i), ids));
-        }
-        return out;
-    }
-    return cJSON_Duplicate(value, 1);
-}
-
-static bool compare_json(const cJSON* actual, const cJSON* expected) {
-    return cJSON_Compare(actual, expected, 1) != 0;
-}
-
 static std::string scenario_name(const fs::path& path) {
     return path.stem().string();
 }
@@ -407,66 +313,19 @@ static void run_scenario(const fs::path& scenario_path, const fs::path& out_dir)
         }
     } msg_guard{messages};
 
-    // Normalize IDs and timestamps.
-    std::set<uint64_t> session_ids, turn_ids, invocation_ids, request_ids;
-    for (const auto& alias : runner.alias_order) {
-        for (const cJSON* event : runner.events[alias]) {
-            collect_ids(event, session_ids, turn_ids, invocation_ids, request_ids);
-        }
-    }
-    IdMaps maps{build_map<std::map<uint64_t, uint64_t>>(session_ids),
-                build_map<std::map<uint64_t, uint64_t>>(turn_ids),
-                build_map<std::map<uint64_t, uint64_t>>(invocation_ids),
-                build_map<std::map<uint64_t, uint64_t>>(request_ids)};
-
     cJSON* out_root = cJSON_CreateObject();
     cJSON* out_events = cJSON_CreateObject();
     cJSON* out_messages = cJSON_CreateObject();
     cJSON_AddItemToObject(out_root, "events", out_events);
     cJSON_AddItemToObject(out_root, "messages", out_messages);
 
-    const cJSON* expected_events = obj(root, "expected_events");
-    const cJSON* expected_messages = obj(root, "expected_messages");
-
     for (const auto& alias : runner.alias_order) {
-        cJSON* normalized_list = cJSON_CreateArray();
-        cJSON_AddItemToObject(out_events, alias.c_str(), normalized_list);
-        const cJSON* expected_list = expected_events ? obj(expected_events, alias.c_str()) : nullptr;
-        size_t index = 0;
+        cJSON* events_list = cJSON_CreateArray();
+        cJSON_AddItemToObject(out_events, alias.c_str(), events_list);
         for (const cJSON* event : runner.events[alias]) {
-            cJSON* normalized = normalize_value(event, maps);
-            const cJSON* expected_event = cJSON_IsArray(expected_list)
-                ? cJSON_GetArrayItem(expected_list, static_cast<int>(index))
-                : nullptr;
-            if (!expected_event || !compare_json(normalized, expected_event)) {
-                std::string actual_text = print_json(normalized);
-                std::string expected_text = expected_event ? print_json(const_cast<cJSON*>(expected_event)) : "<missing>";
-                cJSON_Delete(normalized);
-                fail("scenario " + name + " event mismatch for " + alias + " seq index " +
-                     std::to_string(index) + "\n  actual:   " + actual_text +
-                     "\n  expected: " + expected_text);
-            }
-            cJSON_AddItemToArray(normalized_list, normalized);
-            ++index;
+            cJSON_AddItemToArray(events_list, cJSON_Duplicate(event, 1));
         }
-        if (cJSON_IsArray(expected_list) && cJSON_GetArraySize(expected_list) != static_cast<int>(index)) {
-            fail("scenario " + name + " event count mismatch for " + alias);
-        }
-        cJSON* messages_copy = normalize_value(messages[alias], maps);
-        cJSON_AddItemToObject(out_messages, alias.c_str(), messages_copy);
-        const cJSON* expected_msg = expected_messages ? obj(expected_messages, alias.c_str()) : nullptr;
-        if (!expected_msg || !compare_json(messages[alias], expected_msg)) {
-            fail("scenario " + name + " exported messages mismatch for " + alias);
-        }
-    }
-    if (expected_events) {
-        for (const cJSON* child = expected_events->child; child; child = child->next) {
-            if (!runner.alias_sessions.count(child->string ? child->string : "")) {
-                cJSON_Delete(out_root);
-                fail("scenario " + name + " missing expected session alias " +
-                     std::string(child->string ? child->string : ""));
-            }
-        }
+        cJSON_AddItemToObject(out_messages, alias.c_str(), cJSON_Duplicate(messages[alias], 1));
     }
 
     fs::create_directories(out_dir);

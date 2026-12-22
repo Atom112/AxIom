@@ -3,6 +3,14 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { AgentRuntime } = require('../dist/index.js');
 
+test('package exports expose root and electron entry points', () => {
+  const rootExport = require('axiom-agent-node');
+  assert.equal(typeof rootExport.AgentRuntime, 'function');
+  const electronExport = require('axiom-agent-node/electron');
+  assert.equal(typeof electronExport.isMainProcess, 'function');
+  assert.equal(typeof electronExport.createRendererApi, 'function');
+});
+
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const TERMINALS = new Set(['turn.completed', 'turn.failed', 'turn.cancelled']);
 

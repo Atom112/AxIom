@@ -336,7 +336,11 @@ void AxiomClient::shutdown() {
             QMetaObject::invokeMethod(
                 client,
                 [client]() {
-                    if (client) emit client->closed();
+                    if (!client) return;
+                    // All worker threads and handler-pool tasks have finished; release the runtime
+                    // before notifying the host that teardown is complete.
+                    client->runtime_.reset();
+                    emit client->closed();
                 },
                 Qt::QueuedConnection);
         }
