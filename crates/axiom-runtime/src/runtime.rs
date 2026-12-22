@@ -861,6 +861,20 @@ pub(crate) fn create_child_session(
     Ok(state)
 }
 
+/// Removes a child session that never started a turn (start event failed or submit failed).
+pub(crate) fn discard_child_session(inner: &RuntimeInner, child: &SessionState) {
+    {
+        let mut st = child.inner.lock().unwrap_or_else(|e| e.into_inner());
+        st.deleted = true;
+    }
+    inner
+        .sessions
+        .lock()
+        .unwrap_or_else(|e| e.into_inner())
+        .remove(&child.id);
+    child.bus.close();
+}
+
 /// Internal helper used by tool execution to allocate invocation IDs.
 pub(crate) fn allocate_invocation_id(inner: &RuntimeInner) -> Result<InvocationId> {
     let raw = allocate_id(&inner.next_invocation_id)?;

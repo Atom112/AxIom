@@ -116,13 +116,50 @@ pub(crate) async fn cancel_turn_cleanup(
     inner.cleanup_turn_state_silent(session.id, turn_id);
 }
 
-/// Removes pending/active records for a failed turn without emitting tool events.
-pub(crate) fn fail_turn_cleanup(
+/// Emits terminal `subagent.finished` events (status `failed`) for active subagents of a failed
+/// turn, cancels their child turns, then clears pending/active records without tool events.
+pub(crate) async fn fail_turn_cleanup(
     inner: &Arc<RuntimeInner>,
-    session_id: SessionId,
+    session: &Arc<SessionState>,
     turn_id: TurnId,
 ) {
-    inner.cleanup_turn_state_silent(session_id, turn_id);
+    let ids: Vec<InvocationId> = {
+        let active = inner
+            .active_invocations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut ids: Vec<InvocationId> = active
+            .iter()
+            .filter(|(_, inv)| inv.session_id == session.id && inv.turn_id == turn_id)
+            .map(|(id, _)| *id)
+            .collect();
+        ids.sort();
+        ids
+    };
+    for id in ids {
+        let link = {
+            inner
+                .subagent_links
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id)
+        };
+        if let Some(link) = link {
+            cancel_child(inner, &link);
+            let _ = emit_terminal_event(
+                session,
+                turn_id,
+                EventKind::SubagentFinished(SubagentFinishedData {
+                    parent_session_id: link.parent_session_id,
+                    child_session_id: link.child_session_id,
+                    invocation_id: id,
+                    status: SubagentFinishedStatus::Failed,
+                }),
+            )
+            .await;
+        }
+    }
+    inner.cleanup_turn_state_silent(session.id, turn_id);
 }
 
 /// Helper to cancel a child turn from a subagent link.

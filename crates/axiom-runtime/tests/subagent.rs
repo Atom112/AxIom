@@ -7,8 +7,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axiom_core::event::{EventKind, SubagentFinishedStatus};
 use axiom_core::{
-    AxiomError, ChatRequest, ChunkStream, ErrorCode, Provider, ProviderError, Role, RuntimeConfig,
-    StreamChunk, ToolOutput, ToolSpec, TurnInput,
+    AxiomError, ChatRequest, ChunkStream, ErrorCode, Provider, ProviderError, Result, Role,
+    StreamChunk, Tool, ToolContext, ToolOutput, ToolProvider, ToolSpec, TurnContext, TurnInput,
 };
 use serde_json::json;
 use support::*;
@@ -268,7 +268,9 @@ async fn replacement_disable_override_expansion_and_child_history_isolation() {
     assert_eq!(runtime2.list_sessions().len(), 1);
 
     // Override expansion and unknown override fields are rejected without creating a child.
-    let sid3 = runtime2.create_session(session_config(profile("p2", "m"))).unwrap();
+    let mut expanding_prof = profile("p2", "m");
+    expanding_prof.tools = Some(vec!["axiom_spawn_subagent".into()]);
+    let sid3 = runtime2.create_session(session_config(expanding_prof)).unwrap();
     let session3 = runtime2.session(sid3).unwrap();
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
     provider2.push(tool_items(
@@ -524,4 +526,255 @@ async fn child_stream_backpressure_resumes_after_subscription() {
     let events = collect_terminal(&mut parent_pump, Duration::from_secs(3)).await;
     assert!(matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)));
     assert_eq!(session.export_messages().last().unwrap().text(), "parent done");
+}
+
+struct OneDynamicToolProvider {
+    tool: Arc<dyn Tool>,
+}
+
+#[async_trait]
+impl ToolProvider for OneDynamicToolProvider {
+    async fn tools(&self, _ctx: &TurnContext) -> Result<Vec<Arc<dyn Tool>>> {
+        Ok(vec![self.tool.clone()])
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn override_can_name_dynamic_tool_when_parent_tools_none() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let dyn_spec = ToolSpec {
+        name: "dyn_tool".into(),
+        description: "dynamic".into(),
+        parameters: json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}),
+    };
+    runtime
+        .register_tool_provider(Arc::new(OneDynamicToolProvider {
+            tool: SimpleTool::new(dyn_spec, ToolOutput::success("dynamic-result")),
+        }))
+        .unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "parent")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items(
+        "call_1",
+        "axiom_spawn_subagent",
+        &json!({"task":"x","profile_overrides":{"tools":["dyn_tool"]}}),
+        1,
+        1,
+    ));
+    provider.push(text_items("child done", 2, 2));
+    provider.push(text_items("parent done", 1, 1));
+    session.submit(TurnInput { text: "go".into() }).unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)));
+    assert!(events.iter().any(
+        |e| matches!(&e.kind, EventKind::SubagentFinished(d) if d.status == SubagentFinishedStatus::Completed)
+    ));
+    assert!(!events.iter().any(
+        |e| matches!(&e.kind, EventKind::ToolCompleted(d)
+            if d.output.is_error
+                && d.output.error.as_ref().unwrap().code == ErrorCode::InvalidArgument)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn failed_started_emission_discards_child_session() {
+    let mut cfg = turn_config();
+    cfg.event_capacity = 4;
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(cfg);
+    runtime.register_provider(provider.clone()).unwrap();
+    let mut prof = profile("p", "parent");
+    prof.tools = Some(vec!["axiom_spawn_subagent".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    provider.push(tool_items(
+        "call_1",
+        "axiom_spawn_subagent",
+        &json!({"task":"x"}),
+        1,
+        1,
+    ));
+    let turn = session.submit(TurnInput { text: "go".into() }).unwrap();
+    // The parent's 4-slot bus fills with session.created/turn.started/iteration.started/
+    // message.completed, so subagent.started is pending when cancelled.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while runtime.list_sessions().len() < 2 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "child session was not created"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    session.cancel(turn).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(matches!(events.last().unwrap().kind, EventKind::TurnCancelled(_)));
+    let sessions = runtime.list_sessions();
+    assert_eq!(sessions.len(), 1, "failed-start child must be discarded");
+    assert!(sessions.contains(&sid));
+}
+
+struct GatePanicTool {
+    spec: ToolSpec,
+    gate: Gate,
+}
+
+#[async_trait]
+impl Tool for GatePanicTool {
+    fn spec(&self) -> ToolSpec {
+        self.spec.clone()
+    }
+
+    async fn call(
+        &self,
+        _args: serde_json::Value,
+        _ctx: ToolContext,
+    ) -> std::result::Result<ToolOutput, AxiomError> {
+        self.gate.wait().await;
+        panic!("panic tool triggered");
+    }
+}
+
+struct PanicParentProvider {
+    id: String,
+    child_gate: Gate,
+    child_started: Arc<AtomicUsize>,
+}
+
+#[async_trait]
+impl Provider for PanicParentProvider {
+    fn id(&self) -> &str {
+        &self.id
+    }
+
+    async fn stream_chat(
+        &self,
+        req: ChatRequest,
+        cancel: tokio_util::sync::CancellationToken,
+    ) -> std::result::Result<ChunkStream, ProviderError> {
+        if req.model == "child" {
+            self.child_started.fetch_add(1, Ordering::SeqCst);
+            tokio::select! {
+                biased;
+                _ = cancel.cancelled() => Err(ProviderError::new("cancelled")),
+                _ = self.child_gate.wait() => Ok(items_stream(text_items("child-ok", 4, 2))),
+            }
+        } else if has_tool_message(&req) {
+            Ok(items_stream(text_items("done", 5, 1)))
+        } else {
+            let spawn_args =
+                serde_json::to_string(&json!({"task":"work","profile_overrides":{"model":"child"}}))
+                    .unwrap();
+            let panic_args = serde_json::to_string(&json!({})).unwrap();
+            Ok(items_stream(vec![
+                Ok(StreamChunk::ToolCallDelta {
+                    index: 0,
+                    id: Some("call_1".into()),
+                    name: Some("axiom_spawn_subagent".into()),
+                    arguments_delta: spawn_args,
+                }),
+                Ok(StreamChunk::ToolCallDelta {
+                    index: 1,
+                    id: Some("call_2".into()),
+                    name: Some("panic_tool".into()),
+                    arguments_delta: panic_args,
+                }),
+                Ok(StreamChunk::Usage {
+                    usage: axiom_core::Usage::default(),
+                }),
+                Ok(StreamChunk::Finish {
+                    reason: axiom_core::FinishReason::ToolCalls,
+                }),
+            ]))
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn parent_panic_emits_subagent_finished_before_turn_failed() {
+    let panic_gate = Gate::new();
+    let child_gate = Gate::new();
+    let child_started = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(PanicParentProvider {
+        id: "p".into(),
+        child_gate: child_gate.clone(),
+        child_started: child_started.clone(),
+    });
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider).unwrap();
+    runtime
+        .register_tool(Arc::new(GatePanicTool {
+            spec: ToolSpec {
+                name: "panic_tool".into(),
+                description: "panics".into(),
+                parameters: json!({"type":"object"}),
+            },
+            gate: panic_gate.clone(),
+        }))
+        .unwrap();
+    let mut prof = profile("p", "parent");
+    prof.tools = Some(vec!["axiom_spawn_subagent".into(), "panic_tool".into()]);
+    prof.tool_concurrency = 2;
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    session.submit(TurnInput { text: "go".into() }).unwrap();
+    let (mut events, _started) = pump
+        .next_where(Duration::from_secs(3), |e| {
+            matches!(e.kind, EventKind::SubagentStarted(_))
+        })
+        .await;
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while child_started.load(Ordering::SeqCst) < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "child provider never started"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    panic_gate.release();
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        let done = matches!(event.kind, EventKind::TurnFailed(_));
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    let finished_idx = events
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.kind,
+                EventKind::SubagentFinished(d) if d.status == SubagentFinishedStatus::Failed
+            )
+        })
+        .expect("subagent.finished(Failed) before turn.failed");
+    let failed_idx = events
+        .iter()
+        .position(|e| matches!(e.kind, EventKind::TurnFailed(_)))
+        .unwrap();
+    assert!(finished_idx < failed_idx);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::SubagentStarted(_)))
+            .count(),
+        1
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(
+                &e.kind,
+                EventKind::SubagentFinished(d) if d.status == SubagentFinishedStatus::Failed
+            ))
+            .count(),
+        1
+    );
 }

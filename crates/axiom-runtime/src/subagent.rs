@@ -14,7 +14,7 @@ use axiom_core::{
 };
 use serde_json::Value;
 
-use crate::runtime::{RuntimeInner, SubagentLink, create_child_session};
+use crate::runtime::{RuntimeInner, SubagentLink, create_child_session, discard_child_session};
 use crate::session::{Session, TurnOutcome, emit_terminal_event, emit_turn_event};
 
 /// Wrapper the runtime uses to spawn child sessions.
@@ -94,6 +94,9 @@ impl Tool for SubagentTool {
                 return tool_failure(ErrorCode::InvalidState, "subagent_concurrency_limit");
             }
         };
+        if ctx.cancel.is_cancelled() {
+            return Ok(ToolOutput::cancelled());
+        }
 
         // Build the child profile from the parent's effective profile, applying allowed overrides.
         let mut child_profile = parent.profile.clone();
@@ -105,20 +108,17 @@ impl Tool for SubagentTool {
                 child_profile.model = model.clone();
             }
             if let Some(tools) = &overrides.tools {
-                let allowed: HashSet<String> = match &parent.profile.tools {
-                    Some(parent_tools) => parent_tools.iter().cloned().collect(),
-                    None => inner
-                        .tools_snapshot()
-                        .iter()
-                        .map(|t| t.spec.name.clone())
-                        .collect(),
-                };
-                for tool in tools {
-                    if !allowed.contains(tool) {
-                        return tool_failure(
-                            ErrorCode::InvalidArgument,
-                            "profile_overrides.tools may not expand the parent tool set",
-                        );
+                // A parent with no tool filter allows all tools, including dynamic
+                // ToolProvider tools, so any validated override list is a narrowing.
+                if let Some(parent_tools) = &parent.profile.tools {
+                    let allowed: HashSet<String> = parent_tools.iter().cloned().collect();
+                    for tool in tools {
+                        if !allowed.contains(tool) {
+                            return tool_failure(
+                                ErrorCode::InvalidArgument,
+                                "profile_overrides.tools may not expand the parent tool set",
+                            );
+                        }
                     }
                 }
                 child_profile.tools = Some(tools.clone());
@@ -143,6 +143,7 @@ impl Tool for SubagentTool {
         if let Err(e) =
             emit_turn_event(&parent, ctx.turn_id, started, Some(&ctx.cancel)).await
         {
+            discard_child_session(&inner, &child);
             if e.code == ErrorCode::Cancelled {
                 return Ok(ToolOutput::cancelled());
             }
@@ -187,6 +188,7 @@ impl Tool for SubagentTool {
                     .lock()
                     .unwrap_or_else(|e| e.into_inner())
                     .remove(&ctx.invocation_id);
+                discard_child_session(&inner, &child);
                 return Ok(ToolOutput::failure(e.code, e.message));
             }
         };

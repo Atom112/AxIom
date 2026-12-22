@@ -112,7 +112,7 @@ async fn run_turn(inner: Arc<RuntimeInner>, session: Arc<SessionState>, req: Tur
             );
         }
         TurnEnd::Failed(error) => {
-            crate::invocation::fail_turn_cleanup(&inner, session.id, turn_id);
+            crate::invocation::fail_turn_cleanup(&inner, &session, turn_id).await;
             let _ = crate::session::emit_turn_terminal(&inner, &session, turn_id, make_turn_failed(error.clone())).await;
             inner.log(
                 DiagnosticLevel::Warn,
@@ -146,7 +146,7 @@ async fn run_turn(inner: Arc<RuntimeInner>, session: Arc<SessionState>, req: Tur
 }
 
 async fn handle_panic(inner: &Arc<RuntimeInner>, session: &Arc<SessionState>, turn_id: TurnId) {
-    crate::invocation::fail_turn_cleanup(inner, session.id, turn_id);
+    crate::invocation::fail_turn_cleanup(inner, session, turn_id).await;
     let error = AxiomError::internal("turn task panicked");
     let _ = crate::session::emit_turn_terminal(inner, session, turn_id, make_turn_failed(error.clone())).await;
     inner.log(
