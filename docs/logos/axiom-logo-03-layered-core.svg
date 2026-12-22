@@ -1,9 +1,0 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 420 140" width="420" height="140" role="img" aria-labelledby="title desc">
-  <title id="title">AxIom logo — Layered Core</title>
-  <desc id="desc">Stacked prism layers with an accent top face.</desc>
-  <path d="M70 24 L112 46 L70 68 L28 46 Z" fill="var(--accent, #2563EB)"/>
-  <path d="M28 68 L70 90 L112 68" fill="none" stroke="var(--fg, #0F172A)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round"/>
-  <path d="M28 88 L70 110 L112 88" fill="none" stroke="var(--fg, #0F172A)" stroke-width="8" stroke-linecap="round" stroke-linejoin="round" opacity="0.35"/>
-  <text x="150" y="86" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="56" font-weight="700" letter-spacing="-1.5" fill="var(--fg, #0F172A)">AxIom</text>
-  <text x="152" y="109" font-family="'Segoe UI', 'Helvetica Neue', Arial, sans-serif" font-size="10.5" font-weight="600" letter-spacing="2.4" fill="var(--muted, #64748B)">EMBEDDED AGENT RUNTIME</text>
-</svg>
