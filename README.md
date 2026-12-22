@@ -11,7 +11,7 @@
 
 <p align="center">
   <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a><br>
-  <a href="docs/logos/axiom.svg">Full logo</a> · <a href="docs/logos/axiom-mark.svg">Icon mark</a>
+
 </p>
 
 AxIom is an in-process, embeddable agent runtime library written in Rust, with a stable C ABI and

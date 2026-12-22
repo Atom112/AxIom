@@ -1,10 +1,5 @@
-<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 128 128" width="128" height="128" role="img" aria-labelledby="title desc">
-  <title id="title">AxIom logo mark — Crossed Axis</title>
-  <desc id="desc">Icon-only mark with crossed axis strokes and a central diamond node.</desc>
-  <g fill="none" stroke-width="10" stroke-linecap="round">
-    <path d="M30 36 L98 92" stroke="var(--fg, #0F172A)"/>
-    <path d="M98 36 L30 92" stroke="var(--accent, #2563EB)"/>
-  </g>
-  <rect x="54" y="54" width="20" height="20" rx="4" transform="rotate(45 64 64)" fill="var(--fg, #0F172A)"/>
-  <circle cx="64" cy="64" r="3.8" fill="var(--accent, #2563EB)"/>
+<svg xmlns="http://www.w3.org/2000/svg" viewBox="6 10 108 108" width="512" height="512" role="img" aria-label="AxIom">
+  <title>AxIom</title>
+  <path fill="#0F1535" d="M16 110 52 18H76L55.65 70H76V88H48.61L40 110Z"/>
+  <path fill="#2F4BF5" d="M82 18H104V110H82Z"/>
 </svg>
