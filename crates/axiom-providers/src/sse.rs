@@ -2,6 +2,9 @@
 
 use axiom_core::ProviderError;
 
+const MAX_FRAME_BYTES: usize = 4 * 1024 * 1024;
+const UTF8_BOM: &[u8] = &[0xEF, 0xBB, 0xBF];
+
 /// One decoded SSE frame.
 #[derive(Debug, Clone, PartialEq, Eq)]
 pub struct SseEvent {
@@ -14,6 +17,9 @@ pub struct SseEvent {
 #[derive(Debug, Default)]
 pub struct SseDecoder {
     buf: Vec<u8>,
+    scan: usize,
+    line_start: usize,
+    seen_frame: bool,
 }
 
 impl SseDecoder {
@@ -24,13 +30,54 @@ impl SseDecoder {
     pub fn push(&mut self, chunk: &[u8]) -> Result<Vec<SseEvent>, ProviderError> {
         self.buf.extend_from_slice(chunk);
         let mut out = Vec::new();
-        while let Some((frame_end, consumed)) = find_frame_boundary(&self.buf) {
-            let frame: Vec<u8> = self.buf.drain(..frame_end).collect();
-            // Remove the blank-line separator.
-            self.buf.drain(..consumed - frame_end);
-            if let Some(ev) = parse_frame(&frame)? {
+        let mut frame_start = 0usize;
+        loop {
+            let mut boundary = None;
+            while self.scan < self.buf.len() {
+                let term_end = match self.buf[self.scan] {
+                    b'\n' => self.scan + 1,
+                    b'\r' => {
+                        if self.scan + 1 >= self.buf.len() {
+                            // A trailing CR may be the first half of a split CRLF.
+                            break;
+                        }
+                        if self.buf[self.scan + 1] == b'\n' {
+                            self.scan + 2
+                        } else {
+                            self.scan + 1
+                        }
+                    }
+                    _ => {
+                        self.scan += 1;
+                        continue;
+                    }
+                };
+                if self.line_start == self.scan {
+                    boundary = Some((self.scan, term_end));
+                    break;
+                }
+                self.line_start = term_end;
+                self.scan = term_end;
+            }
+            let Some((frame_end, consumed)) = boundary else {
+                break;
+            };
+            let first_frame = !self.seen_frame;
+            self.seen_frame = true;
+            if let Some(ev) = parse_frame(&self.buf[frame_start..frame_end], first_frame)? {
                 out.push(ev);
             }
+            frame_start = consumed;
+            self.line_start = consumed;
+            self.scan = consumed;
+        }
+        if frame_start > 0 {
+            self.buf.drain(..frame_start);
+            self.line_start -= frame_start;
+            self.scan -= frame_start;
+        }
+        if self.buf.len() > MAX_FRAME_BYTES {
+            return Err(ProviderError::new("SSE frame exceeds maximum size"));
         }
         Ok(out)
     }
@@ -50,36 +97,12 @@ impl SseDecoder {
     }
 }
 
-/// Finds the first blank-line frame terminator. Returns `(frame_len, total_len)`.
-fn find_frame_boundary(buf: &[u8]) -> Option<(usize, usize)> {
-    let mut i = 0;
-    while i < buf.len() {
-        match buf[i] {
-            b'\n' => {
-                if i + 1 < buf.len() && buf[i + 1] == b'\n' {
-                    return Some((i, i + 2));
-                }
-            }
-            b'\r' => {
-                if i + 3 < buf.len()
-                    && buf[i + 1] == b'\n'
-                    && buf[i + 2] == b'\r'
-                    && buf[i + 3] == b'\n'
-                {
-                    return Some((i, i + 4));
-                }
-                if i + 1 < buf.len() && buf[i + 1] == b'\r' {
-                    return Some((i, i + 2));
-                }
-            }
-            _ => {}
-        }
-        i += 1;
-    }
-    None
-}
-
-fn parse_frame(bytes: &[u8]) -> Result<Option<SseEvent>, ProviderError> {
+fn parse_frame(bytes: &[u8], first_frame: bool) -> Result<Option<SseEvent>, ProviderError> {
+    let bytes = if first_frame {
+        bytes.strip_prefix(UTF8_BOM).unwrap_or(bytes)
+    } else {
+        bytes
+    };
     let text = std::str::from_utf8(bytes)
         .map_err(|_| ProviderError::new("SSE frame is not valid UTF-8"))?;
     let mut event: Option<String> = None;

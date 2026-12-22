@@ -303,6 +303,79 @@ fn sse_decoder_byte_splits_crlf_utf8_heartbeats_and_truncation() {
     assert!(dec.finish().is_err());
 }
 
+#[test]
+fn sse_decoder_mixed_line_endings_whole_and_bytewise() {
+    let input = b"data: one\n\r\ndata: two\r\n\ndata: three\n\r\ndata: four\r\rdata: five\r\n\r\n";
+    let mut whole = SseDecoder::new();
+    let whole_events = whole.push(input);
+    whole.finish().unwrap();
+    let whole_events = whole_events.unwrap();
+    assert_eq!(
+        whole_events.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(),
+        vec!["one", "two", "three", "four", "five"]
+    );
+
+    let mut bytewise = SseDecoder::new();
+    let mut split_events = Vec::new();
+    for byte in input {
+        split_events.extend(bytewise.push(&[*byte]).unwrap());
+    }
+    bytewise.finish().unwrap();
+    assert_eq!(whole_events, split_events);
+}
+
+#[test]
+fn sse_decoder_strips_leading_bom_only() {
+    let input = b"\xEF\xBB\xBFdata: bom\n\n";
+    let mut whole = SseDecoder::new();
+    let whole_events = whole.push(input).unwrap();
+    whole.finish().unwrap();
+    assert_eq!(whole_events.len(), 1);
+    assert_eq!(whole_events[0].event, None);
+    assert_eq!(whole_events[0].data, "bom");
+
+    let mut bytewise = SseDecoder::new();
+    let mut split_events = Vec::new();
+    for byte in input {
+        split_events.extend(bytewise.push(&[*byte]).unwrap());
+    }
+    bytewise.finish().unwrap();
+    assert_eq!(whole_events, split_events);
+
+    // BOM on a later frame is not stripped; the field name becomes unknown and no event is emitted.
+    let mut dec = SseDecoder::new();
+    let events = dec
+        .push(b"data: first\n\n\xEF\xBB\xBFdata: second\n\n")
+        .unwrap();
+    dec.finish().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data, "first");
+}
+
+#[test]
+fn sse_decoder_rejects_unbounded_frame_and_allows_multiple_frames() {
+    let mut dec = SseDecoder::new();
+    let err = dec.push(&vec![b'a'; 4 * 1024 * 1024 + 1]).unwrap_err();
+    assert!(err.to_string().contains("maximum"), "unexpected error: {err}");
+
+    let mut dec = SseDecoder::new();
+    let events = dec.push(b"data: a\n\ndata: b\n\n").unwrap();
+    dec.finish().unwrap();
+    assert_eq!(events.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+}
+
+#[test]
+fn sse_decoder_handles_crlf_split_across_chunks() {
+    let mut dec = SseDecoder::new();
+    let mut events = Vec::new();
+    events.extend(dec.push(b"data: x\r").unwrap());
+    events.extend(dec.push(b"\n\r").unwrap());
+    events.extend(dec.push(b"\n").unwrap());
+    dec.finish().unwrap();
+    assert_eq!(events.len(), 1);
+    assert_eq!(events[0].data, "x");
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_text_chunking_equivalence_and_request_shape() {
     let server = start_server(vec![
