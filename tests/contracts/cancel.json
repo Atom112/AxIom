@@ -1,0 +1,262 @@
+{
+  "runtime": {},
+  "session": {
+    "profile": {
+      "provider_id": "script",
+      "model": "fixture",
+      "tools": [
+        "echo"
+      ]
+    }
+  },
+  "input": {
+    "text": "回显 AxIom"
+  },
+  "tools": [
+    {
+      "name": "echo",
+      "description": "Echo the provided text",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "steps": [
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 0,
+            "id": "call_1",
+            "name": "echo",
+            "arguments_delta": "{\"text\":"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 0,
+            "arguments_delta": "\"AxIom\"}"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 3,
+              "output_tokens": 2
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "tool_calls"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "tool.invocation_requested",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "cancel",
+          "value": null
+        }
+      ]
+    }
+  ],
+  "expected_events": {
+    "root": [
+      {
+        "data": {
+          "profile": {
+            "max_iterations": 16,
+            "model": "fixture",
+            "params": {},
+            "provider_id": "script",
+            "system_prompt": "",
+            "tool_concurrency": 1,
+            "tools": [
+              "echo"
+            ],
+            "turn_policy": "reject"
+          },
+          "session_id": 1
+        },
+        "schema_version": 1,
+        "seq": 1,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": null,
+        "type": "session.created"
+      },
+      {
+        "data": {
+          "turn_id": 1
+        },
+        "schema_version": 1,
+        "seq": 2,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.started"
+      },
+      {
+        "data": {
+          "iteration": 1,
+          "turn_id": 1
+        },
+        "schema_version": 1,
+        "seq": 3,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "回显 AxIom",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Echo the provided text",
+                "name": "echo",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 1
+        },
+        "schema_version": 1,
+        "seq": 4,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [],
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "arguments": {
+                  "text": "AxIom"
+                },
+                "id": "call_1",
+                "name": "echo"
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seq": 5,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "arguments": {
+            "text": "AxIom"
+          },
+          "invocation_id": 1,
+          "tool_call_id": "call_1",
+          "tool_name": "echo"
+        },
+        "schema_version": 1,
+        "seq": 6,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.invocation_requested"
+      },
+      {
+        "data": {
+          "error": {
+            "code": "cancelled",
+            "message": "cancelled"
+          },
+          "invocation_id": 1,
+          "is_error": true,
+          "tool_call_id": "call_1"
+        },
+        "schema_version": 1,
+        "seq": 7,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.completed"
+      },
+      {
+        "data": {
+          "turn_id": 1
+        },
+        "schema_version": 1,
+        "seq": 8,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.cancelled"
+      }
+    ]
+  },
+  "expected_messages": {
+    "root": []
+  }
+}
