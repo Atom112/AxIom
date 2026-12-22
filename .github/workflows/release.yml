@@ -22,7 +22,7 @@ jobs:
         include:
           - os: windows-latest
             platform: win32-x64-msvc
-          - os: macos-15
+          - os: macos-15-intel
             platform: macos-universal
           - os: ubuntu-22.04
             platform: linux-x64-gnu
@@ -90,7 +90,7 @@ jobs:
 
   verify:
     needs: stage
-    runs-on: macos-15
+    runs-on: macos-15-intel
     permissions:
       contents: read
     steps:
@@ -129,7 +129,7 @@ jobs:
       startsWith(github.ref, 'refs/tags/v') &&
       vars.AXIOM_PUBLISH_AUTHORIZED == 'true' &&
       (github.event_name == 'push' || inputs.publish == 'true')
-    runs-on: macos-15
+    runs-on: macos-15-intel
     environment: release
     permissions:
       contents: write

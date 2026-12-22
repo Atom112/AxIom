@@ -21,7 +21,7 @@ jobs:
             os: windows-latest
             platform: win32-x64-msvc
           - name: macos-universal
-            os: macos-15
+            os: macos-15-intel
             platform: macos-universal
           - name: linux-x64-gnu
             os: ubuntu-22.04
