@@ -27,7 +27,9 @@ find_program(CARGO_EXECUTABLE cargo REQUIRED)
 
 # Determine the native libraries required when linking the static library.
 execute_process(
-  COMMAND "${CMAKE_COMMAND}" -E env "CARGO_TARGET_DIR=${AXIOM_CARGO_TARGET_DIR}"
+  COMMAND "${CMAKE_COMMAND}" -E env
+          "CARGO_TERM_COLOR=never"
+          "CARGO_TARGET_DIR=${AXIOM_CARGO_TARGET_DIR}"
           "${CARGO_EXECUTABLE}" rustc --release -p axiom-agent-capi
           --manifest-path "${CMAKE_SOURCE_DIR}/Cargo.toml"
           -- --print native-static-libs
@@ -43,6 +45,8 @@ string(REGEX MATCH "native-static-libs: [^\r\n]*" AXIOM_NATIVE_LINE "${AXIOM_NAT
 if(NOT AXIOM_NATIVE_LINE)
   message(FATAL_ERROR "native-static-libs not reported by cargo")
 endif()
+string(ASCII 27 AXIOM_ESC)
+string(REGEX REPLACE "${AXIOM_ESC}\\[[0-9;]*[A-Za-z]" "" AXIOM_NATIVE_LINE "${AXIOM_NATIVE_LINE}")
 string(REPLACE "native-static-libs:" "" AXIOM_NATIVE_STATIC_LIBS "${AXIOM_NATIVE_LINE}")
 string(STRIP "${AXIOM_NATIVE_STATIC_LIBS}" AXIOM_NATIVE_STATIC_LIBS)
 message(STATUS "AxIom ${AXIOM_VERSION} native static libs: ${AXIOM_NATIVE_STATIC_LIBS}")
