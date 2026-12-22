@@ -1,0 +1,38 @@
+name: Branch Policy
+
+on:
+  pull_request:
+    branches: [master, dev]
+    types: [opened, synchronize, reopened, edited]
+
+permissions:
+  contents: read
+
+jobs:
+  branch-policy:
+    name: branch-policy
+    runs-on: ubuntu-latest
+    steps:
+      - name: Enforce allowed source branch
+        shell: bash
+        env:
+          BASE_REF: ${{ github.base_ref }}
+          HEAD_REF: ${{ github.head_ref }}
+          REPOSITORY: ${{ github.repository }}
+          HEAD_REPOSITORY: ${{ github.event.pull_request.head.repo.full_name }}
+        run: |
+          set -euo pipefail
+          if [ "$BASE_REF" = "master" ]; then
+            if [ "$HEAD_REPOSITORY" != "$REPOSITORY" ] || [ "$HEAD_REF" != "dev" ]; then
+              echo "PRs to master must come from this repository's dev branch (got ${HEAD_REPOSITORY}:${HEAD_REF})." >&2
+              exit 1
+            fi
+          elif [ "$BASE_REF" = "dev" ]; then
+            case "$HEAD_REF" in
+              dev-*) ;;
+              *)
+                echo "PRs to dev must come from a dev-* branch (got ${HEAD_REPOSITORY}:${HEAD_REF})." >&2
+                exit 1
+                ;;
+            esac
+          fi
