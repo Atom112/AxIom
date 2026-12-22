@@ -101,16 +101,13 @@ jobs:
       - name: Merge staged dist files and checksums
         shell: bash
         run: |
-          mkdir -p dist build/sdk/parity
-          : > build/all-sums.txt
+          mkdir -p build/sdk/parity
           for platform_dir in staged/stage-*; do
-            cp -R "$platform_dir/dist/." dist/
-            cat "$platform_dir/dist/SHA256SUMS" >> build/all-sums.txt
             if [ -d "$platform_dir/build/sdk/parity" ]; then
               cp -R "$platform_dir/build/sdk/parity/." build/sdk/parity/
             fi
           done
-          sort -u build/all-sums.txt > dist/SHA256SUMS
+          node scripts/release-merge.mjs staged dist
       - name: Verify merged artifacts without regenerating them
         shell: bash
         run: |
@@ -138,16 +135,13 @@ jobs:
       - name: Merge staged dist files and checksums
         shell: bash
         run: |
-          mkdir -p dist build/sdk/parity
-          : > build/all-sums.txt
+          mkdir -p build/sdk/parity
           for platform_dir in staged/stage-*; do
-            cp -R "$platform_dir/dist/." dist/
-            cat "$platform_dir/dist/SHA256SUMS" >> build/all-sums.txt
             if [ -d "$platform_dir/build/sdk/parity" ]; then
               cp -R "$platform_dir/build/sdk/parity/." build/sdk/parity/
             fi
           done
-          sort -u build/all-sums.txt > dist/SHA256SUMS
+          node scripts/release-merge.mjs staged dist
       - name: Verify merged artifacts before GitHub release
         shell: bash
         run: |
@@ -190,16 +184,13 @@ jobs:
       - name: Merge staged dist files and checksums
         shell: bash
         run: |
-          mkdir -p dist build/sdk/parity
-          : > build/all-sums.txt
+          mkdir -p build/sdk/parity
           for platform_dir in staged/stage-*; do
-            cp -R "$platform_dir/dist/." dist/
-            cat "$platform_dir/dist/SHA256SUMS" >> build/all-sums.txt
             if [ -d "$platform_dir/build/sdk/parity" ]; then
               cp -R "$platform_dir/build/sdk/parity/." build/sdk/parity/
             fi
           done
-          sort -u build/all-sums.txt > dist/SHA256SUMS
+          node scripts/release-merge.mjs staged dist
       - name: Verify staged artifacts and parity before publication
         shell: bash
         run: |
