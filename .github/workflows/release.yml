@@ -63,15 +63,19 @@ jobs:
       - name: Build Node bindings
         shell: bash
         run: |
+          . scripts/ci/git_bash_env.sh
           npm --prefix bindings/axiom-napi ci
           npm --prefix bindings/axiom-napi run build
           npm --prefix bindings/axiom-napi test
       - name: Stage release artifacts (no publishing)
         shell: bash
-        run: node scripts/release.mjs --stage
+        run: |
+          . scripts/ci/git_bash_env.sh
+          node scripts/release.mjs --stage
       - name: Generate raw parity outputs for verification
         shell: bash
         run: |
+          . scripts/ci/git_bash_env.sh
           cmake -S . -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=OFF
           cmake --build build/sdk
           node scripts/parity.mjs
@@ -86,7 +90,7 @@ jobs:
 
   verify:
     needs: stage
-    runs-on: macos-14
+    runs-on: macos-15
     permissions:
       contents: read
     steps:
@@ -125,7 +129,7 @@ jobs:
       startsWith(github.ref, 'refs/tags/v') &&
       vars.AXIOM_PUBLISH_AUTHORIZED == 'true' &&
       (github.event_name == 'push' || inputs.publish == 'true')
-    runs-on: macos-14
+    runs-on: macos-15
     environment: release
     permissions:
       contents: write
