@@ -1,0 +1,37 @@
+//! Opaque C handles. Owners are boxed on the C side and never expose Rust layouts.
+
+use std::os::raw::c_char;
+use std::sync::Mutex;
+use std::sync::atomic::AtomicBool;
+
+use axiom_runtime::{EventStream, Runtime};
+
+/// Opaque runtime handle.
+pub struct axiom_runtime_t {
+    pub(crate) runtime: Runtime,
+}
+
+impl axiom_runtime_t {
+    pub(crate) fn new(runtime: Runtime) -> Self {
+        Self { runtime }
+    }
+}
+
+/// Opaque event stream handle.
+pub struct axiom_stream_t {
+    pub(crate) stream: Mutex<Option<EventStream>>,
+    pub(crate) polling: AtomicBool,
+}
+
+impl axiom_stream_t {
+    pub(crate) fn new(stream: EventStream) -> Self {
+        Self {
+            stream: Mutex::new(Some(stream)),
+            polling: AtomicBool::new(false),
+        }
+    }
+}
+
+/// Optional C log callback. `NULL` unregisters the callback.
+pub type axiom_log_callback_t =
+    Option<extern "C" fn(level: i32, target: *const c_char, message: *const c_char, fields_json: *const c_char)>;

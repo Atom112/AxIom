@@ -1,0 +1,3 @@
+event: error
+data: {"error":{"type":"server_error","message":"synthetic error"}}
+

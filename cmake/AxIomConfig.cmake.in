@@ -1,0 +1,82 @@
+@PACKAGE_INIT@
+
+get_filename_component(_axiom_prefix "${CMAKE_CURRENT_LIST_DIR}/../../.." ABSOLUTE)
+set(_axiom_include "${_axiom_prefix}/include")
+set(_axiom_lib "${_axiom_prefix}/lib")
+set(_axiom_bin "${_axiom_prefix}/bin")
+set(AxIom_NATIVE_STATIC_LIBS "@AXIOM_NATIVE_STATIC_LIBS@")
+separate_arguments(_axiom_native_static_libs_raw NATIVE_COMMAND "${AxIom_NATIVE_STATIC_LIBS}")
+set(_axiom_native_static_libs "")
+foreach(_axiom_item IN LISTS _axiom_native_static_libs_raw)
+  if(_axiom_item MATCHES "^/")
+    list(APPEND _axiom_native_static_libs "LINKER:${_axiom_item}")
+  else()
+    list(APPEND _axiom_native_static_libs "${_axiom_item}")
+  endif()
+endforeach()
+
+if(NOT TARGET AxIom::shared)
+  add_library(AxIom::shared SHARED IMPORTED)
+  set_target_properties(AxIom::shared PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_axiom_include}")
+  if(WIN32)
+    set_target_properties(AxIom::shared PROPERTIES
+      IMPORTED_LOCATION "${_axiom_bin}/axiom.dll"
+      IMPORTED_IMPLIB "${_axiom_lib}/axiom.lib")
+  elseif(APPLE)
+    set_target_properties(AxIom::shared PROPERTIES
+      IMPORTED_LOCATION "${_axiom_lib}/libaxiom.dylib")
+  else()
+    set_target_properties(AxIom::shared PROPERTIES
+      IMPORTED_LOCATION "${_axiom_lib}/libaxiom.so.1"
+      IMPORTED_SONAME "libaxiom.so.1")
+  endif()
+endif()
+
+if(NOT TARGET AxIom::static)
+  add_library(AxIom::static STATIC IMPORTED)
+  set_target_properties(AxIom::static PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_axiom_include}"
+    INTERFACE_LINK_LIBRARIES "${_axiom_native_static_libs}")
+  if(WIN32)
+    set_target_properties(AxIom::static PROPERTIES
+      IMPORTED_LOCATION "${_axiom_lib}/axiom_static.lib")
+  else()
+    set_target_properties(AxIom::static PROPERTIES
+      IMPORTED_LOCATION "${_axiom_lib}/libaxiom.a")
+  endif()
+endif()
+
+if(NOT TARGET AxIom::cpp)
+  add_library(AxIom::cpp INTERFACE IMPORTED)
+  set_target_properties(AxIom::cpp PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_axiom_include}"
+    INTERFACE_LINK_LIBRARIES "AxIom::shared")
+endif()
+
+if(NOT TARGET AxIom::cpp_static)
+  add_library(AxIom::cpp_static INTERFACE IMPORTED)
+  set_target_properties(AxIom::cpp_static PROPERTIES
+    INTERFACE_INCLUDE_DIRECTORIES "${_axiom_include}"
+    INTERFACE_COMPILE_DEFINITIONS "AXIOM_STATIC"
+    INTERFACE_LINK_LIBRARIES "AxIom::static")
+endif()
+
+if("Qt" IN_LIST AxIom_FIND_COMPONENTS)
+  include(CMakeFindDependencyMacro)
+  find_dependency(Qt6 COMPONENTS Core)
+  if(NOT TARGET AxIom::qt)
+    add_library(AxIom::qt STATIC IMPORTED)
+    if(WIN32)
+      set(_axiom_qt_lib "${_axiom_lib}/axiom-qt.lib")
+    else()
+      set(_axiom_qt_lib "${_axiom_lib}/libaxiom-qt.a")
+    endif()
+    set_target_properties(AxIom::qt PROPERTIES
+      IMPORTED_LOCATION "${_axiom_qt_lib}"
+      INTERFACE_INCLUDE_DIRECTORIES "${_axiom_include}"
+      INTERFACE_LINK_LIBRARIES "AxIom::cpp;Qt6::Core")
+  endif()
+endif()
+
+check_required_components(AxIom)

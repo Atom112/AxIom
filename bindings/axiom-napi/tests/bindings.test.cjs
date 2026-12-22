@@ -1,0 +1,296 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { AgentRuntime } = require('../dist/index.js');
+
+const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const TERMINALS = new Set(['turn.completed', 'turn.failed', 'turn.cancelled']);
+
+const echoSpec = {
+  name: 'echo',
+  description: 'Echo',
+  parameters: {
+    type: 'object',
+    properties: { text: { type: 'string' } },
+    required: ['text'],
+    additionalProperties: false,
+  },
+};
+
+test('bridge and manual host tool flow preserves events and history', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  await rt.registerHostTool(echoSpec);
+  const session = await rt.createSession({
+    profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] },
+  });
+  assert.equal(session.id, 1);
+  const events = [];
+  let requests = 0;
+  let completed = false;
+  const turn = await session.submit({ text: '回显 AxIom' });
+  assert.equal(turn, 1);
+  for await (const event of session.events()) {
+    events.push(event);
+    if (event.type === 'provider.request') {
+      requests += 1;
+      const rid = event.data.request_id;
+      if (requests === 1) {
+        await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, id: 'call_1', name: 'echo', arguments_delta: '{"text":' });
+        await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, arguments_delta: '"AxIom"}' });
+        await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 3, output_tokens: 2 } });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await rt.providerComplete(rid);
+        await assert.rejects(() => rt.providerComplete(rid), (e) => e.code === 'not_found');
+      } else {
+        await rt.providerEmit(rid, { type: 'text_delta', delta: 'AxIom' });
+        await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 5, output_tokens: 1 } });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await rt.providerComplete(rid);
+      }
+    } else if (event.type === 'tool.invocation_requested') {
+      assert.equal(event.data.tool_call_id, 'call_1');
+      assert.equal(event.data.tool_name, 'echo');
+      assert.equal(event.data.arguments.text, 'AxIom');
+      await rt.completeTool(event.data.invocation_id, { is_error: false, result: 'AxIom' });
+      await assert.rejects(
+        () => rt.completeTool(event.data.invocation_id, { is_error: false, result: 'late' }),
+        (e) => e.code === 'not_found',
+      );
+    } else if (event.type === 'turn.completed') {
+      completed = true;
+      assert.equal(event.data.reason, 'complete');
+      assert.equal(event.data.final_message.content[0].text, 'AxIom');
+      assert.deepEqual(event.data.usage, { input_tokens: 8, output_tokens: 3 });
+      break;
+    }
+  }
+  assert.ok(completed);
+  assert.equal(requests, 2);
+  assert.deepEqual(
+    events.map((e) => e.type),
+    [
+      'session.created', 'turn.started', 'iteration.started', 'provider.request',
+      'message.completed', 'tool.invocation_requested', 'tool.completed', 'iteration.started',
+      'provider.request', 'text.delta', 'message.completed', 'turn.completed',
+    ],
+  );
+  const messages = await session.exportMessages();
+  assert.deepEqual(messages.map((m) => m.role), ['user', 'assistant', 'tool', 'assistant']);
+  assert.equal(messages[0].content[0].text, '回显 AxIom');
+  assert.equal(messages[3].content[0].text, 'AxIom');
+  assert.equal(messages[2].tool_call_id, 'call_1');
+  await rt.shutdown();
+});
+
+test('registerTool dispatches async handlers once, converts results and failures', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  const okSpec = { name: 'js_ok', description: 'ok', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } };
+  const badSpec = { name: 'js_bad', description: 'bad', parameters: { type: 'object' } };
+  const calls = { ok: 0, bad: 0 };
+  const contexts = [];
+  await rt.registerTool(okSpec, async (args, ctx) => {
+    calls.ok += 1;
+    contexts.push(ctx);
+    await sleep(5);
+    return args.text;
+  });
+  await rt.registerTool(badSpec, async () => {
+    calls.bad += 1;
+    throw new Error('secret stack detail should not leak');
+  });
+  const session = await rt.createSession({
+    profile: { provider_id: 'script', model: 'fixture', tools: ['js_ok', 'js_bad'] },
+  });
+  await session.submit({ text: 'go' });
+  const events = [];
+  let requests = 0;
+  const toolOutputs = [];
+  for await (const event of session.events()) {
+    events.push(event);
+    if (event.type === 'provider.request') {
+      requests += 1;
+      const rid = event.data.request_id;
+      if (requests === 1) {
+        await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, id: 'call_ok', name: 'js_ok', arguments_delta: '{"text":"handled"}' });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await rt.providerComplete(rid);
+      } else if (requests === 2) {
+        await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, id: 'call_bad', name: 'js_bad', arguments_delta: '{}' });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await rt.providerComplete(rid);
+      } else {
+        await rt.providerEmit(rid, { type: 'text_delta', delta: 'done' });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await rt.providerComplete(rid);
+      }
+    } else if (event.type === 'tool.completed') {
+      toolOutputs.push(event.data);
+    } else if (event.type === 'turn.completed') {
+      break;
+    }
+  }
+  assert.equal(calls.ok, 1);
+  assert.equal(calls.bad, 1);
+  assert.equal(toolOutputs.length, 2);
+  assert.equal(toolOutputs[0].is_error, false);
+  assert.equal(toolOutputs[0].result, 'handled');
+  assert.equal(toolOutputs[1].is_error, true);
+  assert.equal(toolOutputs[1].error.code, 'internal');
+  assert.ok(!toolOutputs[1].error.message.includes('secret'));
+  assert.ok(contexts[0].session_id >= 1);
+  assert.equal(contexts[0].turn_id, 1);
+  assert.equal(contexts[0].tool_call_id, 'call_ok');
+  assert.ok(contexts[0].invocation_id >= 1);
+  const messages = await session.exportMessages();
+  assert.equal(messages[messages.length - 1].content[0].text, 'done');
+  await rt.shutdown();
+});
+
+test('slow consumer backpressure preserves all events; early return releases cursor', async () => {
+  const rt = new AgentRuntime({ event_capacity: 4 });
+  await rt.registerProviderBridge({ id: 'script' });
+  const session = await rt.createSession({ profile: { provider_id: 'script', model: 'fixture', tools: [] } });
+  // Early return releases the single consumer cursor.
+  const firstIterator = session.events();
+  const first = await firstIterator.next();
+  assert.equal(first.done, false);
+  assert.equal(first.value.type, 'session.created');
+  await firstIterator.return();
+
+  await session.submit({ text: 'slow' });
+  const deltas = [];
+  const iterator = session.events();
+  const pendingSecond = iterator.next();
+  const concurrentSecond = iterator.next();
+  await assert.rejects(() => concurrentSecond, (e) => e.code === 'invalid_state');
+  let next = await pendingSecond;
+  let requests = 0;
+  let emitTask = null;
+  let sawQueueFull = false;
+  while (!next.done) {
+    const event = next.value;
+    await sleep(3); // slow consumer
+    if (event.type === 'text.delta') deltas.push(event.data.delta);
+    if (event.type === 'provider.request') {
+      requests += 1;
+      const rid = event.data.request_id;
+      emitTask = (async () => {
+        for (let i = 0; i < 12; i += 1) {
+          const chunk = { type: 'text_delta', delta: `d${i}` };
+          for (;;) {
+            try {
+              await rt.providerEmit(rid, chunk);
+              break;
+            } catch (err) {
+              if (err && err.message === 'provider_queue_full') {
+                sawQueueFull = true;
+                await sleep(2);
+                continue;
+              }
+              throw err;
+            }
+          }
+        }
+        for (;;) {
+          try {
+            await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+            break;
+          } catch (err) {
+            if (err && err.message === 'provider_queue_full') {
+              sawQueueFull = true;
+              await sleep(2);
+              continue;
+            }
+            throw err;
+          }
+        }
+        await rt.providerComplete(rid);
+      })();
+    }
+    if (TERMINALS.has(event.type)) break;
+    next = await iterator.next();
+  }
+  assert.equal(requests, 1);
+  if (emitTask) await emitTask;
+  assert.equal(sawQueueFull, true);
+  assert.deepEqual(deltas, Array.from({ length: 12 }, (_, i) => `d${i}`));
+  await iterator.return();
+  const messages = await session.exportMessages();
+  assert.equal(messages[messages.length - 1].content[0].text, Array.from({ length: 12 }, (_, i) => `d${i}`).join(''));
+  await rt.shutdown();
+});
+
+test('cancel, late fill rejection, and shutdown wake an active iterator', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  await rt.registerHostTool(echoSpec);
+  const session = await rt.createSession({ profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] } });
+  const turn = await session.submit({ text: 'cancel me' });
+  let invocation = null;
+  let sawCancelledTool = false;
+  let sawTurnCancelled = false;
+  for await (const event of session.events()) {
+    if (event.type === 'provider.request') {
+      const rid = event.data.request_id;
+      await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, id: 'call_1', name: 'echo', arguments_delta: '{"text":"x"}' });
+      await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+      await rt.providerComplete(rid);
+    } else if (event.type === 'tool.invocation_requested') {
+      invocation = event.data.invocation_id;
+      await session.cancel(turn);
+    } else if (event.type === 'tool.completed') {
+      assert.equal(event.data.is_error, true);
+      assert.equal(event.data.error.code, 'cancelled');
+      sawCancelledTool = true;
+    } else if (event.type === 'turn.cancelled') {
+      sawTurnCancelled = true;
+      break;
+    }
+  }
+  assert.ok(sawCancelledTool && sawTurnCancelled);
+  assert.ok(invocation !== null);
+  await assert.rejects(
+    () => rt.completeTool(invocation, { is_error: false, result: 'late' }),
+    (e) => e.code === 'not_found',
+  );
+  assert.deepEqual(await session.exportMessages(), []);
+
+  // Shutdown wakes an in-flight next with invalid_state (fresh session, no replay backlog).
+  const waitingSession = await rt.createSession({ profile: { provider_id: 'script', model: 'fixture', tools: [] } });
+  await waitingSession.submit({ text: 'waiting' });
+  const iterator = waitingSession.events();
+  let event = await iterator.next();
+  while (!event.done && event.value.type !== 'provider.request') {
+    event = await iterator.next();
+  }
+  assert.equal(event.value.type, 'provider.request');
+  await rt.shutdown();
+  await assert.rejects(() => iterator.next(), (e) => e.code === 'invalid_state');
+  await iterator.return();
+  await rt.shutdown(); // idempotent
+});
+
+test('ID and entry validation errors carry stable codes', async () => {
+  assert.throws(() => new AgentRuntime({ event_capacity: 0 }), (e) => e.code === 'invalid_argument');
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  await assert.rejects(() => rt.registerProviderBridge({ id: 'script' }), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => rt.registerHostTool({ name: '', description: 'x', parameters: { type: 'object' } }), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => rt.deleteSession(1.5), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => rt.deleteSession(2 ** 53), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => rt.deleteSession(0), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => rt.completeTool(1, { is_error: false, result: 1 }), (e) => e.code === 'not_found');
+  await assert.rejects(() => rt.providerEmit(0, { type: 'text_delta', delta: 'x' }), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => rt.providerEmit(1, { type: 'bogus' }), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => rt.providerComplete(1, { code: 'internal', message: 'x' }), (e) => e.code === 'invalid_argument');
+  const session = await rt.createSession({ profile: { provider_id: 'script', model: 'fixture', tools: [] } });
+  await assert.rejects(() => session.submit({ text: '   ' }), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => session.cancel(2 ** 53), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => session.cancel(99), (e) => e.code === 'not_found');
+  const phantom = rt.session(999);
+  await assert.rejects(() => phantom.submit({ text: 'x' }), (e) => e.code === 'not_found');
+  assert.throws(() => new AgentRuntime({ providers: [{ id: 'a', kind: 'gemini', api_key: 'k' }] }));
+  await rt.shutdown();
+});

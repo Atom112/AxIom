@@ -1,0 +1,210 @@
+mod support;
+
+use std::time::Duration;
+
+use axiom_core::{ErrorCode, ProviderError, TurnId, TurnInput};
+use axiom_runtime::{Runtime, MemorySessionStore};
+use serde_json::json;
+use support::*;
+use std::sync::Arc;
+
+async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {
+    let mut out = Vec::new();
+    loop {
+        let event = tokio::time::timeout(timeout, pump.next(timeout))
+            .await
+            .expect("collect timeout");
+        let done = is_terminal(&event);
+        out.push(event);
+        if done {
+            return out;
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn reject_policy_returns_session_busy_without_events() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push_delayed(150, text_items("first", 1, 1));
+    let _turn = session
+        .submit(TurnInput { text: "a".into() })
+        .unwrap();
+    let err = session
+        .submit(TurnInput { text: "b".into() })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::SessionBusy);
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert_eq!(provider.request_count(), 1);
+    let terminals = events.iter().filter(|e| is_terminal(e)).count();
+    assert_eq!(terminals, 1);
+    // Session is reusable immediately after its terminal event.
+    provider.push(text_items("second", 1, 1));
+    session.submit(TurnInput { text: "c".into() }).unwrap();
+    let events2 = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(events2.iter().any(|e| is_terminal(e)));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fifo_runs_in_order_and_skips_cancelled_queued_turn() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime
+        .create_session(session_config(fifo_profile("p")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push_delayed(250, text_items("A", 1, 1));
+    provider.push(text_items("C", 1, 1));
+    let t_a = session.submit(TurnInput { text: "A".into() }).unwrap();
+    let t_b = session.submit(TurnInput { text: "B".into() }).unwrap();
+    let t_c = session.submit(TurnInput { text: "C".into() }).unwrap();
+    assert_eq!(t_a.get(), 1);
+    assert_eq!(t_b.get(), 2);
+    assert_eq!(t_c.get(), 3);
+    session.cancel(t_b).unwrap();
+    session.cancel(t_b).unwrap(); // idempotent while still queued
+    assert_eq!(session.cancel(TurnId::new(999).unwrap()).unwrap_err().code, ErrorCode::NotFound);
+
+    let mut events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(events.iter().any(|e| matches!(e.kind, axiom_core::EventKind::TurnCompleted(_))));
+    // Next batch begins with B's single cancellation terminal, then C starts.
+    let mut saw_b_cancel = false;
+    let mut started_c = false;
+    let mut c_terminal = false;
+    let mut order = Vec::new();
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        order.push(event.clone());
+        match &event.kind {
+            axiom_core::EventKind::TurnCancelled(data) if data.turn_id == t_b => {
+                assert!(!saw_b_cancel);
+                saw_b_cancel = true;
+                assert_eq!(event.turn_id, Some(t_b));
+            }
+            axiom_core::EventKind::TurnStarted(data) if data.turn_id == t_c => {
+                assert!(saw_b_cancel, "C must not start before B's cancelled terminal");
+                started_c = true;
+            }
+            _ if is_terminal(&event) => {
+                if started_c {
+                    c_terminal = true;
+                    events.push(event);
+                    break;
+                }
+            }
+            _ => {}
+        }
+        events.push(event);
+    }
+    assert!(saw_b_cancel && started_c && c_terminal);
+    // B never reached the provider.
+    assert_eq!(provider.request_count(), 1 + 1);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    let text_of = |req: &axiom_core::ChatRequest| req.messages.last().unwrap().text();
+    assert_eq!(text_of(&requests[0]), "A");
+    assert_eq!(text_of(&requests[1]), "C");
+    // No turn.started event exists for B.
+    let b_started = events.iter().any(|e| {
+        matches!(&e.kind, axiom_core::EventKind::TurnStarted(d) if d.turn_id == t_b)
+    });
+    assert!(!b_started);
+    let cancelled_b = events.iter().filter(|e| {
+        matches!(&e.kind, axiom_core::EventKind::TurnCancelled(d) if d.turn_id == t_b)
+    }).count();
+    assert_eq!(cancelled_b, 1);
+    assert_eq!(session.export_messages().last().unwrap().text(), "C");
+    let _ = t_a;
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn sessions_are_independent_and_delete_rules_hold() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let s1 = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let s2 = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let h1 = runtime.session(s1).unwrap();
+    let h2 = runtime.session(s2).unwrap();
+    let mut p1 = Pump::new(h1.subscribe(0).unwrap());
+    let mut p2 = Pump::new(h2.subscribe(0).unwrap());
+    provider.push_delayed(200, text_items("s1", 1, 1));
+    provider.push(text_items("s2", 1, 1));
+    let t1 = h1.submit(TurnInput { text: "one".into() }).unwrap();
+    // Ensure s1 has claimed its scripted response before submitting the second session.
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while provider.request_count() < 1 && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert_eq!(provider.request_count(), 1);
+    // Different session runs while s1 is busy.
+    h2.submit(TurnInput { text: "two".into() }).unwrap();
+    let e2 = collect_terminal(&mut p2, Duration::from_secs(3)).await;
+    assert!(e2.iter().any(|e| matches!(e.kind, axiom_core::EventKind::TurnCompleted(_))));
+    assert_eq!(h2.export_messages().last().unwrap().text(), "s2");
+    // Deleting the active session is rejected.
+    assert_eq!(runtime.delete_session(s1).unwrap_err().code, ErrorCode::SessionBusy);
+    let _ = collect_terminal(&mut p1, Duration::from_secs(3)).await;
+    // Idle deletion succeeds and closes the stream; old handles reject submit.
+    let mut old_stream_events = 0;
+    let stream = h2.subscribe(0).unwrap_err();
+    assert_eq!(stream.code, ErrorCode::InvalidState); // p2 still owns consumer
+    drop(p2);
+    runtime.delete_session(s2).unwrap();
+    assert_eq!(runtime.session(s2).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(h2.submit(TurnInput { text: "x".into() }).unwrap_err().code, ErrorCode::InvalidState);
+    assert_eq!(h2.subscribe(0).unwrap_err().code, ErrorCode::InvalidState);
+    assert!(runtime.list_sessions() == vec![s1]);
+    drop(p1);
+    runtime.delete_session(s1).unwrap();
+    assert!(runtime.list_sessions().is_empty());
+    let _ = (t1, &mut old_stream_events, Arc::new(MemorySessionStore::new()));
+    // Busy delete must not remove the session.
+    let s3 = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let h3 = runtime.session(s3).unwrap();
+    let mut p3 = Pump::new(h3.subscribe(0).unwrap());
+    provider.push_delayed(100, text_items("s3", 1, 1));
+    let t3 = h3.submit(TurnInput { text: "three".into() }).unwrap();
+    assert_eq!(runtime.delete_session(s3).unwrap_err().code, ErrorCode::SessionBusy);
+    h3.cancel(t3).unwrap();
+    collect_terminal(&mut p3, Duration::from_secs(3)).await;
+    runtime.delete_session(s3).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn runtime_lifecycle_inside_host_tokio_and_no_consumer_shutdown() {
+    let mut cfg = turn_config();
+    cfg.event_capacity = 2;
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(cfg);
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let session = runtime.session(sid).unwrap();
+    provider.push(text_items("never-read", 1, 1));
+    session.submit(TurnInput { text: "no consumer".into() }).unwrap();
+    tokio::time::sleep(Duration::from_millis(80)).await;
+    let start = std::time::Instant::now();
+    runtime.shutdown().unwrap();
+    runtime.shutdown().unwrap(); // idempotent
+    assert!(start.elapsed() < Duration::from_secs(2));
+    assert!(runtime
+        .create_session(session_config(profile("p", "m")))
+        .is_err());
+    assert_eq!(
+        session.submit(TurnInput { text: "after".into() }).unwrap_err().code,
+        ErrorCode::InvalidState
+    );
+    // Dropping a runtime from inside a host Tokio runtime must not panic.
+    let rt2 = runtime_with(turn_config());
+    drop(rt2);
+    let _ = ProviderError::new("x");
+    let _ = json!({});
+}

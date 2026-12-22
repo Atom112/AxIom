@@ -1,0 +1,1152 @@
+{
+  "runtime": {},
+  "session": {
+    "profile": {
+      "provider_id": "script",
+      "model": "fixture",
+      "tools": [
+        "axiom_spawn_subagent",
+        "echo"
+      ]
+    }
+  },
+  "input": {
+    "text": "回显 AxIom"
+  },
+  "tools": [
+    {
+      "name": "echo",
+      "description": "Echo the provided text",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "steps": [
+    {
+      "on": {
+        "session": "root",
+        "type": "subagent.started",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "subscribe",
+          "value": "child"
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 0,
+            "id": "call_1",
+            "name": "axiom_spawn_subagent",
+            "arguments_delta": "{\"task\":"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 0,
+            "arguments_delta": "\"回显 AxIom\"}"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 3,
+              "output_tokens": 2
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "tool_calls"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "child",
+        "type": "provider.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 0,
+            "id": "call_1",
+            "name": "echo",
+            "arguments_delta": "{\"text\":"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 0,
+            "arguments_delta": "\"AxIom\"}"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 3,
+              "output_tokens": 2
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "tool_calls"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "child",
+        "type": "tool.invocation_requested",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "resolve",
+          "value": {
+            "is_error": false,
+            "result": "AxIom"
+          }
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "child",
+        "type": "provider.request",
+        "occurrence": 2
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "text_delta",
+            "delta": "AxIom"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 5,
+              "output_tokens": 1
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "stop"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 2
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "text_delta",
+            "delta": "AxIom"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 5,
+              "output_tokens": 1
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "stop"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    }
+  ],
+  "expected_events": {
+    "child": [
+      {
+        "data": {
+          "parent_session_id": 1,
+          "profile": {
+            "max_iterations": 16,
+            "model": "fixture",
+            "params": {},
+            "provider_id": "script",
+            "system_prompt": "",
+            "tool_concurrency": 1,
+            "tools": [
+              "axiom_spawn_subagent",
+              "echo"
+            ],
+            "turn_policy": "reject"
+          },
+          "session_id": 2
+        },
+        "schema_version": 1,
+        "seq": 1,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": null,
+        "type": "session.created"
+      },
+      {
+        "data": {
+          "turn_id": 2
+        },
+        "schema_version": 1,
+        "seq": 2,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "turn.started"
+      },
+      {
+        "data": {
+          "iteration": 1,
+          "turn_id": 2
+        },
+        "schema_version": 1,
+        "seq": 3,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "回显 AxIom",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Spawn a subagent that performs the given task in an isolated child session and returns its final answer.",
+                "name": "axiom_spawn_subagent",
+                "parameters": {
+                  "$defs": {
+                    "ProfileOverrides": {
+                      "additionalProperties": false,
+                      "description": "Allowed profile overrides when spawning a subagent.",
+                      "properties": {
+                        "model": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "system_prompt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tools": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": [
+                            "array",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "additionalProperties": false,
+                  "description": "Built-in `axiom_spawn_subagent` arguments.",
+                  "properties": {
+                    "profile_overrides": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ProfileOverrides"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "task": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "task"
+                  ],
+                  "title": "SpawnArgs",
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Echo the provided text",
+                "name": "echo",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 2
+        },
+        "schema_version": 1,
+        "seq": 4,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [],
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "arguments": {
+                  "text": "AxIom"
+                },
+                "id": "call_1",
+                "name": "echo"
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seq": 5,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "arguments": {
+            "text": "AxIom"
+          },
+          "invocation_id": 2,
+          "tool_call_id": "call_1",
+          "tool_name": "echo"
+        },
+        "schema_version": 1,
+        "seq": 6,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "tool.invocation_requested"
+      },
+      {
+        "data": {
+          "invocation_id": 2,
+          "is_error": false,
+          "result": "AxIom",
+          "tool_call_id": "call_1"
+        },
+        "schema_version": 1,
+        "seq": 7,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "tool.completed"
+      },
+      {
+        "data": {
+          "iteration": 2,
+          "turn_id": 2
+        },
+        "schema_version": 1,
+        "seq": 8,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "回显 AxIom",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              },
+              {
+                "content": [],
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "arguments": {
+                      "text": "AxIom"
+                    },
+                    "id": "call_1",
+                    "name": "echo"
+                  }
+                ]
+              },
+              {
+                "content": [
+                  {
+                    "text": "{\"is_error\":false,\"result\":\"AxIom\"}",
+                    "type": "text"
+                  }
+                ],
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Spawn a subagent that performs the given task in an isolated child session and returns its final answer.",
+                "name": "axiom_spawn_subagent",
+                "parameters": {
+                  "$defs": {
+                    "ProfileOverrides": {
+                      "additionalProperties": false,
+                      "description": "Allowed profile overrides when spawning a subagent.",
+                      "properties": {
+                        "model": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "system_prompt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tools": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": [
+                            "array",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "additionalProperties": false,
+                  "description": "Built-in `axiom_spawn_subagent` arguments.",
+                  "properties": {
+                    "profile_overrides": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ProfileOverrides"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "task": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "task"
+                  ],
+                  "title": "SpawnArgs",
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Echo the provided text",
+                "name": "echo",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 3
+        },
+        "schema_version": 1,
+        "seq": 9,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "delta": "AxIom"
+        },
+        "schema_version": 1,
+        "seq": 10,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "text.delta"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "AxIom",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          }
+        },
+        "schema_version": 1,
+        "seq": 11,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "final_message": {
+            "content": [
+              {
+                "text": "AxIom",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          },
+          "reason": "complete",
+          "usage": {
+            "input_tokens": 8,
+            "output_tokens": 3
+          }
+        },
+        "schema_version": 1,
+        "seq": 12,
+        "session_id": 2,
+        "ts_ms": 0,
+        "turn_id": 2,
+        "type": "turn.completed"
+      }
+    ],
+    "root": [
+      {
+        "data": {
+          "profile": {
+            "max_iterations": 16,
+            "model": "fixture",
+            "params": {},
+            "provider_id": "script",
+            "system_prompt": "",
+            "tool_concurrency": 1,
+            "tools": [
+              "axiom_spawn_subagent",
+              "echo"
+            ],
+            "turn_policy": "reject"
+          },
+          "session_id": 1
+        },
+        "schema_version": 1,
+        "seq": 1,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": null,
+        "type": "session.created"
+      },
+      {
+        "data": {
+          "turn_id": 1
+        },
+        "schema_version": 1,
+        "seq": 2,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.started"
+      },
+      {
+        "data": {
+          "iteration": 1,
+          "turn_id": 1
+        },
+        "schema_version": 1,
+        "seq": 3,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "回显 AxIom",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Spawn a subagent that performs the given task in an isolated child session and returns its final answer.",
+                "name": "axiom_spawn_subagent",
+                "parameters": {
+                  "$defs": {
+                    "ProfileOverrides": {
+                      "additionalProperties": false,
+                      "description": "Allowed profile overrides when spawning a subagent.",
+                      "properties": {
+                        "model": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "system_prompt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tools": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": [
+                            "array",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "additionalProperties": false,
+                  "description": "Built-in `axiom_spawn_subagent` arguments.",
+                  "properties": {
+                    "profile_overrides": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ProfileOverrides"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "task": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "task"
+                  ],
+                  "title": "SpawnArgs",
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Echo the provided text",
+                "name": "echo",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 1
+        },
+        "schema_version": 1,
+        "seq": 4,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [],
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "arguments": {
+                  "task": "回显 AxIom"
+                },
+                "id": "call_1",
+                "name": "axiom_spawn_subagent"
+              }
+            ]
+          }
+        },
+        "schema_version": 1,
+        "seq": 5,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "child_session_id": 2,
+          "invocation_id": 1,
+          "parent_session_id": 1,
+          "status": "running"
+        },
+        "schema_version": 1,
+        "seq": 6,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "subagent.started"
+      },
+      {
+        "data": {
+          "child_session_id": 2,
+          "invocation_id": 1,
+          "parent_session_id": 1,
+          "status": "completed"
+        },
+        "schema_version": 1,
+        "seq": 7,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "subagent.finished"
+      },
+      {
+        "data": {
+          "invocation_id": 1,
+          "is_error": false,
+          "result": "AxIom",
+          "tool_call_id": "call_1"
+        },
+        "schema_version": 1,
+        "seq": 8,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.completed"
+      },
+      {
+        "data": {
+          "iteration": 2,
+          "turn_id": 1
+        },
+        "schema_version": 1,
+        "seq": 9,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "回显 AxIom",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              },
+              {
+                "content": [],
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "arguments": {
+                      "task": "回显 AxIom"
+                    },
+                    "id": "call_1",
+                    "name": "axiom_spawn_subagent"
+                  }
+                ]
+              },
+              {
+                "content": [
+                  {
+                    "text": "{\"is_error\":false,\"result\":\"AxIom\"}",
+                    "type": "text"
+                  }
+                ],
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Spawn a subagent that performs the given task in an isolated child session and returns its final answer.",
+                "name": "axiom_spawn_subagent",
+                "parameters": {
+                  "$defs": {
+                    "ProfileOverrides": {
+                      "additionalProperties": false,
+                      "description": "Allowed profile overrides when spawning a subagent.",
+                      "properties": {
+                        "model": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "system_prompt": {
+                          "type": [
+                            "string",
+                            "null"
+                          ]
+                        },
+                        "tools": {
+                          "items": {
+                            "type": "string"
+                          },
+                          "type": [
+                            "array",
+                            "null"
+                          ]
+                        }
+                      },
+                      "type": "object"
+                    }
+                  },
+                  "$schema": "https://json-schema.org/draft/2020-12/schema",
+                  "additionalProperties": false,
+                  "description": "Built-in `axiom_spawn_subagent` arguments.",
+                  "properties": {
+                    "profile_overrides": {
+                      "anyOf": [
+                        {
+                          "$ref": "#/$defs/ProfileOverrides"
+                        },
+                        {
+                          "type": "null"
+                        }
+                      ]
+                    },
+                    "task": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "task"
+                  ],
+                  "title": "SpawnArgs",
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Echo the provided text",
+                "name": "echo",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 4
+        },
+        "schema_version": 1,
+        "seq": 10,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "delta": "AxIom"
+        },
+        "schema_version": 1,
+        "seq": 11,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "text.delta"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "AxIom",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          }
+        },
+        "schema_version": 1,
+        "seq": 12,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "final_message": {
+            "content": [
+              {
+                "text": "AxIom",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          },
+          "reason": "complete",
+          "usage": {
+            "input_tokens": 8,
+            "output_tokens": 3
+          }
+        },
+        "schema_version": 1,
+        "seq": 13,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.completed"
+      }
+    ]
+  },
+  "expected_messages": {
+    "child": [
+      {
+        "content": [
+          {
+            "text": "回显 AxIom",
+            "type": "text"
+          }
+        ],
+        "role": "user",
+        "tool_calls": []
+      },
+      {
+        "content": [],
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "arguments": {
+              "text": "AxIom"
+            },
+            "id": "call_1",
+            "name": "echo"
+          }
+        ]
+      },
+      {
+        "content": [
+          {
+            "text": "{\"is_error\":false,\"result\":\"AxIom\"}",
+            "type": "text"
+          }
+        ],
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "tool_calls": []
+      },
+      {
+        "content": [
+          {
+            "text": "AxIom",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "tool_calls": []
+      }
+    ],
+    "root": [
+      {
+        "content": [
+          {
+            "text": "回显 AxIom",
+            "type": "text"
+          }
+        ],
+        "role": "user",
+        "tool_calls": []
+      },
+      {
+        "content": [],
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "arguments": {
+              "task": "回显 AxIom"
+            },
+            "id": "call_1",
+            "name": "axiom_spawn_subagent"
+          }
+        ]
+      },
+      {
+        "content": [
+          {
+            "text": "{\"is_error\":false,\"result\":\"AxIom\"}",
+            "type": "text"
+          }
+        ],
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "tool_calls": []
+      },
+      {
+        "content": [
+          {
+            "text": "AxIom",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "tool_calls": []
+      }
+    ]
+  }
+}

@@ -1,0 +1,34 @@
+//! AxIom v1 core: frozen wire types, errors, configuration, events, and traits.
+//!
+//! This crate is the single source of truth for every language boundary. Bindings must reuse
+//! these types, defaults, and validation functions instead of duplicating policy.
+
+pub mod config;
+pub mod error;
+pub mod event;
+pub mod model;
+pub mod schema;
+pub mod telemetry;
+pub mod traits;
+
+pub use config::{
+    AgentProfile, BridgeConfig, ProfileOverrides, ProviderConfig, ProviderKind, RetryConfig,
+    RuntimeConfig, SessionConfig, SpawnArgs, TurnInput, TurnPolicy,
+};
+pub use error::{AxiomError, ErrorCode, ProviderError, Result, ToolError};
+pub use event::{Event, EventBatch, EventKind};
+pub use model::{
+    ChatRequest, ChunkStream, ContentPart, FinishReason, GenerationParams, InvocationId,
+    MAX_SAFE_ID, Message, RequestId, Role, SessionId, StreamChunk, ToolCall, ToolOutput, ToolSpec,
+    TurnId, Usage, check_wire_id,
+};
+pub use traits::{
+    IterationContext, PromptSource, Provider, SessionStore, Tool, ToolContext, ToolProvider,
+    TurnContext, TurnHook,
+};
+
+/// Event/config JSON schema version.
+pub const SCHEMA_VERSION: u32 = 1;
+
+/// Stable C ABI version.
+pub const ABI_VERSION: u32 = 1;
