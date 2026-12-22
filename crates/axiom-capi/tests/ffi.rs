@@ -144,7 +144,7 @@ fn version_and_error_surface() {
     assert_eq!(axiom_abi_version(), 1);
     let version = unsafe { CStr::from_ptr(axiom_version()) }.to_str().unwrap().to_owned();
     assert_eq!(version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(version, "0.1.0");
+    assert_eq!(version, "0.0.1");
 
     // Null runtime/config validation.
     let null_config = axiom_runtime_create(ptr::null());

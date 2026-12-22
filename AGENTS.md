@@ -6,7 +6,7 @@ This file defines the coding, verification, and collaboration standards for the 
 
 ### 1.1 Workspace and Artifacts
 
-- The root is a virtual Cargo workspace: Rust stable, edition 2024, resolver 3, `[workspace.package] version = "0.1.0"`, `license = "Apache-2.0"`, with `panic = "unwind"` for both dev and release.
+- The root is a virtual Cargo workspace: Rust stable, edition 2024, resolver 3, `[workspace.package] version = "0.0.1"`, `license = "Apache-2.0"`, with `panic = "unwind"` for both dev and release.
 - `crates/axiom-core` defines `pub const SCHEMA_VERSION: u32 = 1`, the error-code enum, and the numeric mapping. Keep the workspace free of empty crates and maintain `Cargo.lock` as members change.
 - Inter-package dependencies specify both relative `path` and version; dependency keys such as `axiom-core` use `package = "axiom-agent-core"`, imported as `axiom_core`, with explicit `[lib] name = "axiom_core"`. The C library is the exception: `[lib] name = "axiom"`.
 - **Single version source**: root `[workspace.package].version`. Cargo packages, npm main/platform packages/`optionalDependencies`, CMake config version, `axiom_version()`, and the release tag `v<semver>` must all match. `abi_version = 1` and the event JSON `schema_version = 1` evolve independently: compatible new fields do not bump versions; breaking ABI/JSON changes bump `abi_version`/`schema_version` respectively.

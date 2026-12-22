@@ -16,7 +16,7 @@
 
 int main() {
     CHECK(axiom_abi_version() == 1);
-    CHECK(std::string(axiom_version()) == "0.1.0");
+    CHECK(std::string(axiom_version()) == "0.0.1");
     auto rt = axiom::Runtime::create("{}");
     CHECK(rt.is_ok());
     CHECK(rt->provider_register_bridge("{\"id\":\"script\"}").is_ok());

@@ -117,6 +117,54 @@ jobs:
           node scripts/release.mjs --verify
           node scripts/parity.mjs --verify-only
 
+  github-release:
+    needs: [stage, verify]
+    if: >-
+      startsWith(github.ref, 'refs/tags/v') &&
+      vars.AXIOM_PUBLISH_AUTHORIZED != 'true'
+    runs-on: ubuntu-latest
+    permissions:
+      contents: write
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+      - uses: actions/download-artifact@v4
+        with:
+          pattern: stage-*
+          path: staged
+          merge-multiple: false
+      - name: Merge staged dist files and checksums
+        shell: bash
+        run: |
+          mkdir -p dist build/sdk/parity
+          : > build/all-sums.txt
+          for platform_dir in staged/stage-*; do
+            cp -R "$platform_dir/dist/." dist/
+            cat "$platform_dir/dist/SHA256SUMS" >> build/all-sums.txt
+            if [ -d "$platform_dir/build/sdk/parity" ]; then
+              cp -R "$platform_dir/build/sdk/parity/." build/sdk/parity/
+            fi
+          done
+          sort -u build/all-sums.txt > dist/SHA256SUMS
+      - name: Verify merged artifacts before GitHub release
+        shell: bash
+        run: |
+          node scripts/release.mjs --verify
+          node scripts/parity.mjs --verify-only
+      - name: Create GitHub Release with verified artifacts
+        shell: bash
+        env:
+          GH_TOKEN: ${{ secrets.GITHUB_TOKEN }}
+        run: |
+          mapfile -t assets < <(find dist -maxdepth 1 -type f | sort)
+          if gh release view "$GITHUB_REF_NAME" >/dev/null 2>&1; then
+            gh release upload "$GITHUB_REF_NAME" "${assets[@]}" --clobber
+          else
+            gh release create "$GITHUB_REF_NAME" "${assets[@]}" --verify-tag --generate-notes
+          fi
+
   publish:
     needs: [stage, verify]
     if: >-

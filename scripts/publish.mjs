@@ -18,7 +18,7 @@ function version() {
 }
 function sha256(file) { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
 async function fetchJson(url, headers = {}) {
-  const res = await fetch(url, { headers: { 'user-agent': 'axiom-release/0.1.0', ...headers } });
+  const res = await fetch(url, { headers: { 'user-agent': 'axiom-release/0.0.1', ...headers } });
   return { status: res.status, body: res.status === 404 ? null : await res.json().catch(() => null) };
 }
 const sleep = (ms) => new Promise((r) => setTimeout(r, ms));
