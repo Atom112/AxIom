@@ -3,17 +3,22 @@
 use std::os::raw::c_char;
 use std::sync::Mutex;
 use std::sync::atomic::AtomicBool;
+use std::sync::Arc;
 
 use axiom_runtime::{EventStream, Runtime};
 
 /// Opaque runtime handle.
 pub struct axiom_runtime_t {
     pub(crate) runtime: Runtime,
+    pub(crate) log_callback: Mutex<Option<Arc<crate::logging::CallbackState>>>,
 }
 
 impl axiom_runtime_t {
     pub(crate) fn new(runtime: Runtime) -> Self {
-        Self { runtime }
+        Self {
+            runtime,
+            log_callback: Mutex::new(None),
+        }
     }
 }
 

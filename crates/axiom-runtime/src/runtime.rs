@@ -799,11 +799,11 @@ fn spawn_manager(worker_threads: usize) -> Result<(Handle, std::sync::mpsc::Send
                 Ok(rt) => {
                     let handle = rt.handle().clone();
                     if init_tx.send(Ok(handle)).is_err() {
-                        rt.shutdown_background();
+                        drop(rt);
                         return;
                     }
                     let _ = shutdown_rx.recv();
-                    rt.shutdown_background();
+                    drop(rt);
                 }
                 Err(_) => {
                     let _ = init_tx.send(Err(()));

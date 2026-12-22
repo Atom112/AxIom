@@ -103,6 +103,7 @@ pub extern "C" fn axiom_runtime_free(runtime: *mut axiom_runtime_t) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: created by `axiom_runtime_create` and freed exactly once by the host.
         let boxed = unsafe { Box::from_raw(runtime) };
+        let _ = boxed.runtime.shutdown();
         drop(boxed);
     }));
 }
@@ -438,7 +439,7 @@ pub extern "C" fn axiom_set_log_callback(
     catch_code(|| {
         let handle = unsafe { runtime.as_ref() }
             .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
-        logging::set_log_callback(&handle.runtime, callback);
+        logging::set_log_callback(handle, callback);
         Ok(())
     })
 }

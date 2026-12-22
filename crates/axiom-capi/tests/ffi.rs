@@ -6,7 +6,7 @@ use std::collections::{HashMap, VecDeque};
 use std::ffi::{CStr, CString};
 use std::os::raw::c_char;
 use std::ptr;
-use std::sync::atomic::{AtomicUsize, Ordering};
+use std::sync::atomic::{AtomicBool, AtomicUsize, Ordering};
 use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
@@ -581,4 +581,78 @@ fn log_callback_lifecycle_and_disable() {
     assert_eq!(axiom_set_log_callback(ptr::null_mut(), None), -1);
     // Silence unused import warning on some cfgs.
     let _: Option<Arc<Mutex<Vec<()>>>> = None;
+}
+
+static INFLIGHT_ENTERED: AtomicBool = AtomicBool::new(false);
+static INFLIGHT_RELEASE: AtomicBool = AtomicBool::new(false);
+static INFLIGHT_UNREGISTERED: AtomicBool = AtomicBool::new(false);
+static INFLIGHT_COUNT: AtomicUsize = AtomicUsize::new(0);
+
+extern "C" fn blocking_log_callback(
+    _level: i32,
+    _target: *const c_char,
+    _message: *const c_char,
+    _fields_json: *const c_char,
+) {
+    INFLIGHT_COUNT.fetch_add(1, Ordering::SeqCst);
+    INFLIGHT_ENTERED.store(true, Ordering::SeqCst);
+    while !INFLIGHT_RELEASE.load(Ordering::SeqCst) {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+}
+
+#[test]
+fn unregister_log_callback_waits_for_in_flight_callback() {
+    INFLIGHT_ENTERED.store(false, Ordering::SeqCst);
+    INFLIGHT_RELEASE.store(false, Ordering::SeqCst);
+    INFLIGHT_UNREGISTERED.store(false, Ordering::SeqCst);
+    INFLIGHT_COUNT.store(0, Ordering::SeqCst);
+
+    let runtime = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+    assert_eq!(axiom_set_log_callback(runtime, Some(blocking_log_callback)), 0);
+
+    let runtime_addr = runtime as usize;
+    let creator = std::thread::spawn(move || {
+        let runtime = runtime_addr as *mut axiom_runtime_t;
+        create_session(runtime, &[])
+    });
+
+    let deadline = Instant::now() + Duration::from_secs(2);
+    while !INFLIGHT_ENTERED.load(Ordering::SeqCst) && Instant::now() < deadline {
+        std::thread::sleep(Duration::from_millis(1));
+    }
+    assert!(
+        INFLIGHT_ENTERED.load(Ordering::SeqCst),
+        "log callback must be entered by session creation"
+    );
+
+    let unregister = std::thread::spawn(move || {
+        let runtime = runtime_addr as *mut axiom_runtime_t;
+        let code = axiom_set_log_callback(runtime, None);
+        INFLIGHT_UNREGISTERED.store(true, Ordering::SeqCst);
+        code
+    });
+    std::thread::sleep(Duration::from_millis(50));
+    assert!(
+        !INFLIGHT_UNREGISTERED.load(Ordering::SeqCst),
+        "unregister must wait while callback is blocked"
+    );
+
+    INFLIGHT_RELEASE.store(true, Ordering::SeqCst);
+    let sid = creator.join().unwrap();
+    assert!(sid > 0);
+    assert_eq!(unregister.join().unwrap(), 0);
+    assert!(INFLIGHT_UNREGISTERED.load(Ordering::SeqCst));
+
+    let count_after_unregister = INFLIGHT_COUNT.load(Ordering::SeqCst);
+    let _ = create_session(runtime, &[]);
+    assert_eq!(
+        INFLIGHT_COUNT.load(Ordering::SeqCst),
+        count_after_unregister,
+        "no callback may run after unregister returns"
+    );
+    axiom_runtime_free(runtime);
 }

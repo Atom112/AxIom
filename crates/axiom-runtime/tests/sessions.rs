@@ -251,3 +251,79 @@ async fn runtime_lifecycle_inside_host_tokio_and_no_consumer_shutdown() {
     let _ = ProviderError::new("x");
     let _ = json!({});
 }
+
+struct PendingProvider {
+    started: Arc<std::sync::atomic::AtomicBool>,
+    dropped: Arc<std::sync::atomic::AtomicBool>,
+}
+
+#[async_trait::async_trait]
+impl axiom_core::Provider for PendingProvider {
+    fn id(&self) -> &str {
+        "pending"
+    }
+
+    async fn stream_chat(
+        &self,
+        _req: axiom_core::ChatRequest,
+        _cancel: tokio_util::sync::CancellationToken,
+    ) -> std::result::Result<axiom_core::ChunkStream, ProviderError> {
+        self.started
+            .store(true, std::sync::atomic::Ordering::SeqCst);
+        let dropped = self.dropped.clone();
+        let stream = async_stream::stream! {
+            struct DropFlag(Arc<std::sync::atomic::AtomicBool>);
+            impl Drop for DropFlag {
+                fn drop(&mut self) {
+                    self.0.store(true, std::sync::atomic::Ordering::SeqCst);
+                }
+            }
+            let _flag = DropFlag(dropped);
+            std::future::pending::<()>().await;
+            yield Ok(axiom_core::StreamChunk::TextDelta { delta: String::new() });
+        };
+        Ok(Box::pin(stream))
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shutdown_waits_for_active_runtime_work_to_drop() {
+    use std::sync::atomic::{AtomicBool, Ordering};
+
+    let started = Arc::new(AtomicBool::new(false));
+    let dropped = Arc::new(AtomicBool::new(false));
+    let provider = Arc::new(PendingProvider {
+        started: started.clone(),
+        dropped: dropped.clone(),
+    });
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("pending", "m")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    session
+        .submit(TurnInput {
+            text: "stay pending".into(),
+        })
+        .unwrap();
+
+    let deadline = std::time::Instant::now() + Duration::from_secs(2);
+    while !started.load(Ordering::SeqCst) && std::time::Instant::now() < deadline {
+        tokio::time::sleep(Duration::from_millis(2)).await;
+    }
+    assert!(
+        started.load(Ordering::SeqCst),
+        "provider stream_chat must start"
+    );
+    assert!(
+        !dropped.load(Ordering::SeqCst),
+        "pending stream must be alive before shutdown"
+    );
+
+    runtime.shutdown().unwrap();
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "runtime shutdown must reap active stream before returning"
+    );
+}
