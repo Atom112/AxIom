@@ -113,6 +113,7 @@ function copyTree(src, dst, skip = new Set()) {
     const from = path.join(src, entry.name);
     const to = path.join(dst, entry.name);
     if (entry.isDirectory()) copyTree(from, to, skip);
+    else if (entry.isSymbolicLink()) fs.symlinkSync(fs.readlinkSync(from), to);
     else if (entry.isFile()) fs.copyFileSync(from, to);
   }
 }
@@ -414,6 +415,14 @@ function verifyStagedTree() {
       const libEntry = manifest.platform.startsWith('darwin') ? 'lib/libaxiom.dylib' : `lib/libaxiom.so.${version}`;
       check(normalized.has(libEntry) || normalized.has('lib/libaxiom.so.1'), `${manifest.sdkArchive}: missing shared library`);
       check(normalized.has('lib/libaxiom.a'), `${manifest.sdkArchive}: missing static library`);
+      if (!manifest.platform.startsWith('darwin')) {
+        const sonameLink = normalized.get('lib/libaxiom.so.1');
+        const genericLink = normalized.get('lib/libaxiom.so');
+        check(Boolean(sonameLink && sonameLink.toString('utf8') === `symlink:libaxiom.so.${version}`),
+          `${manifest.sdkArchive}: lib/libaxiom.so.1 must be a symlink to libaxiom.so.${version}`);
+        check(Boolean(genericLink && genericLink.toString('utf8') === 'symlink:libaxiom.so.1'),
+          `${manifest.sdkArchive}: lib/libaxiom.so must be a symlink to libaxiom.so.1`);
+      }
     }
   }
 

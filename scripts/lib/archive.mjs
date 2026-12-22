@@ -128,6 +128,10 @@ export function readTarGz(buf) {
     if (type === '0' || type === '\0' || type === '5') {
       name = name.replace(/^\.\//, '');
       if (!name.endsWith('/')) map.set(name, Buffer.from(data));
+    } else if (type === '2') {
+      name = name.replace(/^\.\//, '');
+      const linkTarget = header.toString('utf8', 157, 257).replace(/\0.*$/, '');
+      map.set(name, Buffer.from(`symlink:${linkTarget}`, 'utf8'));
     }
   }
   return map;
