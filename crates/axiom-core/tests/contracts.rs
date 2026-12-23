@@ -372,6 +372,58 @@ fn history_validation_accepts_valid_and_rejects_invalid() {
     bad_args[1].tool_calls[0].arguments = json!("str");
     assert!(validate_history(&bad_args).is_err());
     assert!(validate_history(&valid[..3]).is_ok());
+
+    // Empty-content guards: user and assistant messages must carry text; an assistant
+    // message with only tool calls (empty text) remains valid (Case: valid[..3] above).
+    let empty_user = Message {
+        role: Role::User,
+        content: vec![],
+        tool_calls: vec![],
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+    let empty_assistant = Message {
+        role: Role::Assistant,
+        content: vec![],
+        tool_calls: vec![],
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+    let err = validate_history(&[empty_user, Message::assistant("a")]).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    let err = validate_history(&[Message::user("hi"), empty_assistant]).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    let tool_only_assistant = Message {
+        role: Role::Assistant,
+        content: vec![],
+        tool_calls: vec![ToolCall {
+            id: "call_9".into(),
+            name: "echo".into(),
+            arguments: json!({"text":"x"}),
+        }],
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+    assert!(
+        validate_history(&[
+            Message::user("hi"),
+            tool_only_assistant,
+            Message {
+                role: Role::Tool,
+                content: vec![ContentPart::text(
+                    serde_json::to_string(&ToolOutput::success("x")).unwrap()
+                )],
+                tool_calls: vec![],
+                tool_call_id: Some("call_9".into()),
+                name: None,
+                anthropic_blocks: None,
+            },
+        ])
+        .is_ok()
+    );
 }
 
 #[test]

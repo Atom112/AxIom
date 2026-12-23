@@ -811,6 +811,19 @@ pub fn validate_history(messages: &[Message]) -> Result<()> {
     let mut state = State::Start;
     for msg in messages {
         msg.validate_shape()?;
+        match msg.role {
+            Role::User if msg.content.is_empty() => {
+                return Err(AxiomError::invalid_argument(
+                    "user message must contain text",
+                ));
+            }
+            Role::Assistant if msg.content.is_empty() && msg.tool_calls.is_empty() => {
+                return Err(AxiomError::invalid_argument(
+                    "assistant message must contain text or tool calls",
+                ));
+            }
+            _ => {}
+        }
         match (state, msg.role) {
             (State::Start, Role::System) => {
                 if msg.content.is_empty() {
