@@ -362,10 +362,19 @@ impl NativeRuntime {
                     None,
                 ),
             };
-            let _ = tsfn.call(
+            match tsfn.call(
                 Ok((error_json, batch_json)),
                 ThreadsafeFunctionCallMode::NonBlocking,
-            );
+            ) {
+                napi::Status::Ok => {}
+                _ => {
+                    // Delivery failed (JS teardown or full queue). The batch is already
+                    // consumed; surface a visible terminal condition instead of dropping
+                    // it silently.
+                    stream.closed.store(true, Ordering::SeqCst);
+                    stream.cancel.cancel();
+                }
+            }
         });
         Ok(())
     }
