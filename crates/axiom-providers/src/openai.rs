@@ -1,6 +1,7 @@
 //! OpenAI Chat Completions streaming provider.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use async_stream::try_stream;
 use async_trait::async_trait;
@@ -33,10 +34,19 @@ pub struct OpenAiCompatible {
     base_url: String,
     headers: BTreeMap<String, String>,
     client: reqwest::Client,
+    idle_timeout: Duration,
 }
 
 impl OpenAiCompatible {
     pub fn new(config: ProviderConfig) -> Result<Self, AxiomError> {
+        Self::with_idle_timeout(config, http::STREAM_IDLE_TIMEOUT)
+    }
+
+    /// Like [`OpenAiCompatible::new`] with an explicit inter-chunk idle timeout (tests).
+    pub fn with_idle_timeout(
+        config: ProviderConfig,
+        idle_timeout: Duration,
+    ) -> Result<Self, AxiomError> {
         validate_provider_config(&config)?;
         let base_url =
             http::resolve_base_url(config.base_url.as_deref(), http::OPENAI_DEFAULT_BASE);
@@ -47,6 +57,7 @@ impl OpenAiCompatible {
             base_url,
             headers: config.headers,
             client,
+            idle_timeout,
         })
     }
 
@@ -332,6 +343,7 @@ impl Provider for OpenAiCompatible {
         if !status.is_success() {
             return Err(http::status_error(status, response.headers()));
         }
+        let idle_timeout = self.idle_timeout;
         let stream = try_stream! {
             let mut bytes_stream = response.bytes_stream();
             let mut decoder = SseDecoder::new();
@@ -341,9 +353,14 @@ impl Provider for OpenAiCompatible {
                 let next = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => Some(Err(http::cancelled_error())),
-                    next = bytes_stream.next() => next.map(|item| {
-                        item.map_err(|_| ProviderError::network("stream read failed"))
-                    }),
+                    next = tokio::time::timeout(idle_timeout, bytes_stream.next()) => {
+                        match next {
+                            Err(_elapsed) => Some(Err(ProviderError::network("stream idle timeout"))),
+                            Ok(item) => item.map(|i| {
+                                i.map_err(|_| ProviderError::network("stream read failed"))
+                            }),
+                        }
+                    }
                 };
                 match next {
                     None => {

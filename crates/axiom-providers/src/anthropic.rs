@@ -1,6 +1,7 @@
 //! Anthropic Messages streaming provider.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use async_stream::try_stream;
 use async_trait::async_trait;
@@ -34,10 +35,19 @@ pub struct Anthropic {
     headers: BTreeMap<String, String>,
     preserve_thinking: bool,
     client: reqwest::Client,
+    idle_timeout: Duration,
 }
 
 impl Anthropic {
     pub fn new(config: ProviderConfig) -> Result<Self, AxiomError> {
+        Self::with_idle_timeout(config, http::STREAM_IDLE_TIMEOUT)
+    }
+
+    /// Like [`Anthropic::new`] with an explicit inter-chunk idle timeout (tests).
+    pub fn with_idle_timeout(
+        config: ProviderConfig,
+        idle_timeout: Duration,
+    ) -> Result<Self, AxiomError> {
         validate_provider_config(&config)?;
         let base_url =
             http::resolve_base_url(config.base_url.as_deref(), http::ANTHROPIC_DEFAULT_BASE);
@@ -49,6 +59,7 @@ impl Anthropic {
             headers: config.headers,
             preserve_thinking: config.preserve_thinking.unwrap_or(false),
             client,
+            idle_timeout,
         })
     }
 
@@ -561,6 +572,7 @@ impl Provider for Anthropic {
             return Err(http::status_error(status, response.headers()));
         }
         let preserve_thinking = self.preserve_thinking;
+        let idle_timeout = self.idle_timeout;
         let stream = try_stream! {
             let mut bytes_stream = response.bytes_stream();
             let mut decoder = SseDecoder::new();
@@ -570,9 +582,14 @@ impl Provider for Anthropic {
                 let next = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => Some(Err(http::cancelled_error())),
-                    next = bytes_stream.next() => next.map(|item| {
-                        item.map_err(|_| ProviderError::network("stream read failed"))
-                    }),
+                    next = tokio::time::timeout(idle_timeout, bytes_stream.next()) => {
+                        match next {
+                            Err(_elapsed) => Some(Err(ProviderError::network("stream idle timeout"))),
+                            Ok(item) => item.map(|i| {
+                                i.map_err(|_| ProviderError::network("stream read failed"))
+                            }),
+                        }
+                    }
                 };
                 match next {
                     None => {

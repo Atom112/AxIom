@@ -105,6 +105,9 @@ their own retries.
 
 - Retryable failures: HTTP `429`, HTTP `5xx`, and network failures (`ProviderError::is_retryable`).
   Other HTTP statuses and protocol errors are not retried.
+- HTTP timeouts: connections time out after 30 seconds of connection establishment, and a stream that
+  produces no bytes for 5 minutes fails with a retryable network error (`stream idle timeout`).
+  There is no total-request timeout, so healthy long generations are never aborted by elapsed time.
 - Backoff for retry number `retry_no` (1-based):
   `floor(min(max_delay_ms, base_delay_ms * 2^(retry_no - 1)) * jitter)` with saturating arithmetic and
   uniform `jitter` in `[0, 1)`. If the response carries a valid numeric `Retry-After` header (seconds),
