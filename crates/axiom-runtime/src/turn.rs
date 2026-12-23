@@ -1,5 +1,7 @@
 //! Single-session serial turn driver: provider streaming, retries, tools, hooks, commit.
 
+//! Single-session serial turn driver: provider streaming, retries, tools, hooks, commit.
+
 use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
@@ -725,6 +727,29 @@ enum AttemptFailure {
     Cancelled,
 }
 
+/// Cleans up a failed provider attempt: drops its chunk stream (if one was started),
+/// removes its bridge registration, then classifies the outcome. An `error` of `None`
+/// means the attempt aborted without an error (cancellation) and always classifies as
+/// [`AttemptFailure::Cancelled`].
+fn fail_attempt(
+    state: &TurnState<'_>,
+    bridge_req_id: Option<RequestId>,
+    chunk_stream: Option<ChunkStream>,
+    error: Option<AxiomError>,
+) -> AttemptFailure {
+    drop(chunk_stream);
+    if let Some(id) = bridge_req_id {
+        bridge::remove_bridge_request(&state.inner.bridge, id);
+    }
+    match error {
+        Some(e) if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() => {
+            AttemptFailure::Cancelled
+        }
+        Some(e) => AttemptFailure::Failed(e),
+        None => AttemptFailure::Cancelled,
+    }
+}
+
 async fn run_provider_attempt(
     state: &TurnState<'_>,
     request: &ChatRequest,
@@ -741,10 +766,7 @@ async fn run_provider_attempt(
             ("session_id", Value::from(state.session.id.get())),
             ("turn_id", Value::from(state.turn_id.get())),
             ("iteration", Value::from(iteration)),
-            (
-                "provider_id",
-                Value::from(state.profile.provider_id.clone()),
-            ),
+            ("provider_id", Value::from(state.profile.provider_id.clone())),
             ("model", Value::from(state.profile.model.clone())),
             ("attempt", Value::from(attempt)),
         ],
@@ -783,17 +805,15 @@ async fn run_provider_attempt(
                 provider_id: state.profile.provider_id.clone(),
                 request: request.clone(),
             });
-            if let Err(e) =
-                emit_turn_event(state.session, state.turn_id, event, Some(state.cancel)).await
+            if let Err(e) = emit_turn_event(
+                state.session,
+                state.turn_id,
+                event,
+                Some(state.cancel),
+            )
+            .await
             {
-                bridge::remove_bridge_request(&state.inner.bridge, req_id);
-                return Err(
-                    if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
-                        AttemptFailure::Cancelled
-                    } else {
-                        AttemptFailure::Failed(e)
-                    },
-                );
+                return Err(fail_attempt(state, bridge_req_id, None, Some(e)));
             }
             Ok(bridge::bridge_chunk_stream(
                 data_rx,
@@ -814,101 +834,85 @@ async fn run_provider_attempt(
             let next = tokio::select! {
                 biased;
                 _ = state.cancel.cancelled() => {
-                    drop(chunk_stream);
-                    if let Some(id) = bridge_req_id {
-                        bridge::remove_bridge_request(&state.inner.bridge, id);
-                    }
-                    return Err(AttemptFailure::Cancelled);
+                    return Err(fail_attempt(state, bridge_req_id, Some(chunk_stream), None));
                 }
                 next = chunk_stream.next() => next,
             };
             match next {
                 None => {
                     if assembler.finish_reason.is_none() {
-                        attempt_error =
-                            Some(ProviderError::new("provider stream ended without finish"));
+                        attempt_error = Some(ProviderError::new(
+                            "provider stream ended without finish",
+                        ));
                     }
                     break;
                 }
-                Some(Ok(chunk)) => match chunk {
-                    StreamChunk::TextDelta { delta } => {
-                        emitted_any = true;
-                        assembler.text.push_str(&delta);
-                        let kind = make_text_delta(delta);
-                        match emit_turn_event(
-                            state.session,
-                            state.turn_id,
-                            kind,
-                            Some(state.cancel),
-                        )
-                        .await
-                        {
-                            Ok(_) => {}
-                            Err(e) => {
-                                drop(chunk_stream);
-                                if let Some(id) = bridge_req_id {
-                                    bridge::remove_bridge_request(&state.inner.bridge, id);
+                Some(Ok(chunk)) => {
+                    match chunk {
+                        StreamChunk::TextDelta { delta } => {
+                            emitted_any = true;
+                            assembler.text.push_str(&delta);
+                            let kind = make_text_delta(delta);
+                            match emit_turn_event(
+                                state.session,
+                                state.turn_id,
+                                kind,
+                                Some(state.cancel),
+                            )
+                            .await
+                            {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    return Err(fail_attempt(
+                                        state,
+                                        bridge_req_id,
+                                        Some(chunk_stream),
+                                        Some(e),
+                                    ));
                                 }
-                                return Err(
-                                    if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled()
-                                    {
-                                        AttemptFailure::Cancelled
-                                    } else {
-                                        AttemptFailure::Failed(e)
-                                    },
-                                );
                             }
                         }
-                    }
-                    StreamChunk::ReasoningDelta { delta } => {
-                        emitted_any = true;
-                        let kind = make_reasoning_delta(delta);
-                        match emit_turn_event(
-                            state.session,
-                            state.turn_id,
-                            kind,
-                            Some(state.cancel),
-                        )
-                        .await
-                        {
-                            Ok(_) => {}
-                            Err(e) => {
-                                drop(chunk_stream);
-                                if let Some(id) = bridge_req_id {
-                                    bridge::remove_bridge_request(&state.inner.bridge, id);
+                        StreamChunk::ReasoningDelta { delta } => {
+                            emitted_any = true;
+                            let kind = make_reasoning_delta(delta);
+                            match emit_turn_event(
+                                state.session,
+                                state.turn_id,
+                                kind,
+                                Some(state.cancel),
+                            )
+                            .await
+                            {
+                                Ok(_) => {}
+                                Err(e) => {
+                                    return Err(fail_attempt(
+                                        state,
+                                        bridge_req_id,
+                                        Some(chunk_stream),
+                                        Some(e),
+                                    ));
                                 }
-                                return Err(
-                                    if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled()
-                                    {
-                                        AttemptFailure::Cancelled
-                                    } else {
-                                        AttemptFailure::Failed(e)
-                                    },
-                                );
                             }
                         }
+                        StreamChunk::ToolCallDelta {
+                            index,
+                            id,
+                            name,
+                            arguments_delta,
+                        } => assembler.apply_tool_delta(index, id, name, arguments_delta),
+                        StreamChunk::Usage { usage } => assembler.usage = Some(usage),
+                        StreamChunk::Finish { reason } => {
+                            assembler.finish_reason = Some(reason);
+                            break;
+                        }
+                        StreamChunk::AnthropicBlocks(blocks) => {
+                            assembler.anthropic_blocks = Some(blocks);
+                        }
                     }
-                    StreamChunk::ToolCallDelta {
-                        index,
-                        id,
-                        name,
-                        arguments_delta,
-                    } => assembler.apply_tool_delta(index, id, name, arguments_delta),
-                    StreamChunk::Usage { usage } => assembler.usage = Some(usage),
-                    StreamChunk::Finish { reason } => {
-                        assembler.finish_reason = Some(reason);
-                        break;
-                    }
-                    StreamChunk::AnthropicBlocks(blocks) => {
-                        assembler.anthropic_blocks = Some(blocks);
-                    }
-                },
+                }
                 Some(Err(error)) => {
                     if state.cancel.is_cancelled() {
-                        if let Some(id) = bridge_req_id {
-                            bridge::remove_bridge_request(&state.inner.bridge, id);
-                        }
-                        return Err(AttemptFailure::Cancelled);
+                        return Err(fail_attempt(state, bridge_req_id, Some(chunk_stream), None));
                     }
                     attempt_error = Some(error);
                     break;
@@ -921,11 +925,15 @@ async fn run_provider_attempt(
     }
 
     if let Some(error) = attempt_error {
-        return Err(AttemptFailure::Retry { error, emitted_any });
+        return Err(AttemptFailure::Retry {
+            error,
+            emitted_any,
+        });
     }
     let usage = assembler.usage.unwrap_or_default();
     Ok((assembler, usage))
 }
+
 
 struct PreparedCall {
     pos: usize,
