@@ -411,7 +411,7 @@ async fn commit_phase_cancel_returns_invalid_state_and_completes_exactly_once() 
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     let mut terminals = 0;
     let mut last_seq = 0u64;
-    let mut completed = false;
+    let completed;
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
         assert_eq!(event.seq, last_seq + 1, "sequence must stay contiguous");

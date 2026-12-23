@@ -203,8 +203,7 @@ fn map_emit_err(cancel: &CancellationToken, error: AxiomError) -> TurnEnd {
     }
 }
 
-// `TurnEnd` is large but is the module's universal terminal carrier; boxing it would ripple
-// through every call site for no behavior gain.
+// Same rationale as `emit_checked`: `TurnEnd` is the module's terminal carrier.
 #[allow(clippy::result_large_err)]
 async fn emit_checked(state: &TurnState<'_>, kind: EventKind) -> Result<(), TurnEnd> {
     match emit_turn_event(state.session, state.turn_id, kind, Some(state.cancel)).await {
@@ -471,6 +470,8 @@ async fn run_iteration(
     };
 
     let core_iter_ctx = CoreIterationContext {
+        // Keep the explicit match: returning the hook's terminal unchanged reads clearer here.
+        #[allow(clippy::question_mark)]
         turn: state.turn_ctx.clone(),
         iteration,
     };
@@ -520,6 +521,7 @@ async fn run_iteration(
         .provider_entry(&state.profile.provider_id)
         .ok_or_else(|| TurnEnd::Failed(AxiomError::not_found("provider not found")))?;
 
+    let max_retries = state.inner.config.retry.max_retries;
     let mut retries_done: u32 = 0;
     let (assembler, iteration_usage) = loop {
         if state.cancel.is_cancelled() {
@@ -642,6 +644,7 @@ async fn run_iteration(
                         ("error_code", Value::from(ProviderError::CODE)),
                     ],
                 );
+                let _ = max_retries;
                 return Err(TurnEnd::Failed(AxiomError::from(error)));
             }
         }
@@ -827,82 +830,79 @@ async fn run_provider_attempt(
                     }
                     break;
                 }
-                Some(Ok(chunk)) => {
-                    emitted_any = true;
-                    match chunk {
-                        StreamChunk::TextDelta { delta } => {
-                            assembler.text.push_str(&delta);
-                            let kind = make_text_delta(delta);
-                            match emit_turn_event(
-                                state.session,
-                                state.turn_id,
-                                kind,
-                                Some(state.cancel),
-                            )
-                            .await
-                            {
-                                Ok(_) => {}
-                                Err(e) => {
-                                    drop(chunk_stream);
-                                    if let Some(id) = bridge_req_id {
-                                        bridge::remove_bridge_request(&state.inner.bridge, id);
-                                    }
-                                    return Err(
-                                        if e.code == ErrorCode::Cancelled
-                                            || state.cancel.is_cancelled()
-                                        {
-                                            AttemptFailure::Cancelled
-                                        } else {
-                                            AttemptFailure::Failed(e)
-                                        },
-                                    );
+                Some(Ok(chunk)) => match chunk {
+                    StreamChunk::TextDelta { delta } => {
+                        emitted_any = true;
+                        assembler.text.push_str(&delta);
+                        let kind = make_text_delta(delta);
+                        match emit_turn_event(
+                            state.session,
+                            state.turn_id,
+                            kind,
+                            Some(state.cancel),
+                        )
+                        .await
+                        {
+                            Ok(_) => {}
+                            Err(e) => {
+                                drop(chunk_stream);
+                                if let Some(id) = bridge_req_id {
+                                    bridge::remove_bridge_request(&state.inner.bridge, id);
                                 }
+                                return Err(
+                                    if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled()
+                                    {
+                                        AttemptFailure::Cancelled
+                                    } else {
+                                        AttemptFailure::Failed(e)
+                                    },
+                                );
                             }
-                        }
-                        StreamChunk::ReasoningDelta { delta } => {
-                            let kind = make_reasoning_delta(delta);
-                            match emit_turn_event(
-                                state.session,
-                                state.turn_id,
-                                kind,
-                                Some(state.cancel),
-                            )
-                            .await
-                            {
-                                Ok(_) => {}
-                                Err(e) => {
-                                    drop(chunk_stream);
-                                    if let Some(id) = bridge_req_id {
-                                        bridge::remove_bridge_request(&state.inner.bridge, id);
-                                    }
-                                    return Err(
-                                        if e.code == ErrorCode::Cancelled
-                                            || state.cancel.is_cancelled()
-                                        {
-                                            AttemptFailure::Cancelled
-                                        } else {
-                                            AttemptFailure::Failed(e)
-                                        },
-                                    );
-                                }
-                            }
-                        }
-                        StreamChunk::ToolCallDelta {
-                            index,
-                            id,
-                            name,
-                            arguments_delta,
-                        } => assembler.apply_tool_delta(index, id, name, arguments_delta),
-                        StreamChunk::Usage { usage } => assembler.usage = Some(usage),
-                        StreamChunk::Finish { reason } => {
-                            assembler.finish_reason = Some(reason);
-                            break;
-                        }
-                        StreamChunk::AnthropicBlocks(blocks) => {
-                            assembler.anthropic_blocks = Some(blocks);
                         }
                     }
-                }
+                    StreamChunk::ReasoningDelta { delta } => {
+                        emitted_any = true;
+                        let kind = make_reasoning_delta(delta);
+                        match emit_turn_event(
+                            state.session,
+                            state.turn_id,
+                            kind,
+                            Some(state.cancel),
+                        )
+                        .await
+                        {
+                            Ok(_) => {}
+                            Err(e) => {
+                                drop(chunk_stream);
+                                if let Some(id) = bridge_req_id {
+                                    bridge::remove_bridge_request(&state.inner.bridge, id);
+                                }
+                                return Err(
+                                    if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled()
+                                    {
+                                        AttemptFailure::Cancelled
+                                    } else {
+                                        AttemptFailure::Failed(e)
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    StreamChunk::ToolCallDelta {
+                        index,
+                        id,
+                        name,
+                        arguments_delta,
+                    } => assembler.apply_tool_delta(index, id, name, arguments_delta),
+                    StreamChunk::Usage { usage } => assembler.usage = Some(usage),
+                    StreamChunk::Finish { reason } => {
+                        assembler.finish_reason = Some(reason);
+                        break;
+                    }
+                    StreamChunk::AnthropicBlocks(blocks) => {
+                        assembler.anthropic_blocks = Some(blocks);
+                    }
+                },
                 Some(Err(error)) => {
                     if state.cancel.is_cancelled() {
                         if let Some(id) = bridge_req_id {
@@ -993,6 +993,8 @@ async fn run_tool_phase(
             .await?;
             continue;
         };
+        // Keep the explicit match: returning the hook's terminal unchanged reads clearer here.
+        #[allow(clippy::question_mark)]
         let mut short_circuit: Option<ToolOutput> = None;
         for hook in &state.hooks {
             let hook_result =

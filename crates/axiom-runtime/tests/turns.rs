@@ -276,6 +276,130 @@ async fn retries_before_first_chunk_and_exhaustion() {
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn usage_then_network_error_retries() {
+    let mut cfg = turn_config();
+    cfg.retry.max_retries = 3;
+    cfg.retry.base_delay_ms = 0;
+    cfg.retry.max_delay_ms = 0;
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(cfg);
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    // Attempt 1: Usage chunk (no host-visible event) then a retryable error.
+    provider.push(vec![
+        Ok(axiom_core::StreamChunk::Usage {
+            usage: axiom_core::Usage {
+                input_tokens: 100,
+                output_tokens: 50,
+            },
+        }),
+        Err(ProviderError::network("dropped")),
+    ]);
+    // Attempt 2: completes with distinct usage.
+    provider.push(text_items("ok", 4, 1));
+    session
+        .submit(TurnInput {
+            text: "retry".into(),
+        })
+        .unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert_eq!(provider.request_count(), 2);
+    let retries: Vec<&EventKind> = events
+        .iter()
+        .map(|e| &e.kind)
+        .filter(|k| matches!(k, EventKind::ProviderRetry(_)))
+        .collect();
+    assert_eq!(retries.len(), 1);
+    match &events.last().unwrap().kind {
+        EventKind::TurnCompleted(d) => {
+            assert_eq!(d.final_message.text(), "ok");
+            // Failed attempt's usage (100/50) was discarded with its assembler.
+            assert_eq!(d.usage.input_tokens, 4);
+            assert_eq!(d.usage.output_tokens, 1);
+        }
+        other => panic!("unexpected terminal {other:?}"),
+    }
+    // No host-visible text leaked from the failed attempt: every text
+    // delta belongs to the successful second attempt.
+    for e in &events {
+        if let EventKind::TextDelta(d) = &e.kind {
+            assert_eq!(d.delta, "ok");
+        }
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_call_delta_then_error_retries() {
+    let mut cfg = turn_config();
+    cfg.retry.max_retries = 3;
+    cfg.retry.base_delay_ms = 0;
+    cfg.retry.max_delay_ms = 0;
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(cfg);
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    // Attempt 1: buffered tool-call deltas (no host-visible event) then a
+    // retryable error.
+    provider.push(vec![
+        Ok(axiom_core::StreamChunk::ToolCallDelta {
+            index: 0,
+            id: Some("call_1".into()),
+            name: Some("echo".into()),
+            arguments_delta: "{\"text\":\"A\"}".into(),
+        }),
+        Ok(axiom_core::StreamChunk::Usage {
+            usage: axiom_core::Usage {
+                input_tokens: 100,
+                output_tokens: 50,
+            },
+        }),
+        Err(ProviderError::network("dropped")),
+    ]);
+    // Attempt 2: completes with plain text.
+    provider.push(text_items("ok", 4, 1));
+    session
+        .submit(TurnInput {
+            text: "retry".into(),
+        })
+        .unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert_eq!(provider.request_count(), 2);
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::ProviderRetry(_)))
+            .count(),
+        1
+    );
+    match &events.last().unwrap().kind {
+        EventKind::TurnCompleted(d) => {
+            assert_eq!(d.final_message.text(), "ok");
+            assert!(d.final_message.tool_calls.is_empty());
+            assert_eq!(d.usage.input_tokens, 4);
+            assert_eq!(d.usage.output_tokens, 1);
+        }
+        other => panic!("unexpected terminal {other:?}"),
+    }
+    // The buffered (never emitted) tool call from attempt 1 left no trace.
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+    );
+    let messages = session.export_messages();
+    let texts: Vec<_> = messages.iter().map(|m| m.text().to_owned()).collect();
+    assert_eq!(texts, vec!["retry", "ok"]);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
     let mut cfg = turn_config();
     cfg.retry.max_retries = 3;
@@ -295,6 +419,10 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
         }),
         Err(ProviderError::network("dropped")),
     ]);
+    // A second scripted response is queued: if the runtime wrongly retried
+    // after the emitted text delta, it would be consumed and request_count
+    // would grow past 1.
+    provider.push(text_items("should-not-run", 9, 9));
     session.submit(TurnInput { text: "x".into() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 1);
