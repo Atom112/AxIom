@@ -56,7 +56,8 @@ Codes are append-only.
 
 - Every entry resets legal out parameters (`0`/`NULL`) before validating required pointers, UTF-8, JSON,
   and schemas; unknown fields, malformed JSON, empty identifiers, non-positive capacities, invalid URLs,
-  or non-finite generation parameters fail with `invalid_argument` before any task starts.
+  non-finite generation parameters, turn input text over 4 MiB, or session context over 1 MiB fail with
+  `invalid_argument` before any task starts.
 - Every exported call runs under `catch_unwind`; panics set thread-local `internal` and return the
   corresponding negative code / `NULL`. The log callback is the only host function pointer.
 - Strings are UTF-8 and NUL-terminated. Output strings are allocated by Rust and must be released with

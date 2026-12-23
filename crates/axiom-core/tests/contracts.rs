@@ -209,6 +209,21 @@ fn profile_defaults_tools_semantics_and_spawn_schema() {
     assert!(SpawnArgs { task: "  ".into(), profile_overrides: None }.validate().is_err());
 }
 
+#[test]
+fn turn_input_rejects_text_above_max_size() {
+    let oversized = TurnInput {
+        text: "a".repeat(MAX_TURN_INPUT_BYTES + 1),
+    };
+    assert_eq!(
+        oversized.validate().unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    let at_limit = TurnInput {
+        text: "a".repeat(MAX_TURN_INPUT_BYTES),
+    };
+    assert_eq!(at_limit.validate(), Ok(()));
+}
+
 fn sample_history() -> Vec<Message> {
     let assistant = Message {
         role: Role::Assistant,

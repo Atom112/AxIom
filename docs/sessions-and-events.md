@@ -35,6 +35,9 @@ Each session runs one turn at a time through a serial driver:
 -> optional tool phase -> next `iteration.started` or a single terminal event.
 
 - The user input is staged once per turn. Temporary prompt fragments from extensions are not persisted.
+- Turn input text is limited to 4 MiB (4,194,304 bytes) and the session-level context to 1 MiB
+  (1,048,576 bytes), counted in bytes; inputs exceeding either limit are rejected at entry with
+  `invalid_argument`.
 - Each request is built from the session system prompt, extension fragments, committed history, and
   staged messages for the current turn.
 - Retryable provider failures emit `provider.retry` and perform a cancellable sleep without adding an

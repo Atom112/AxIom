@@ -2,7 +2,7 @@ mod support;
 
 use std::time::Duration;
 
-use axiom_core::{ErrorCode, ProviderError, TurnId, TurnInput};
+use axiom_core::{ErrorCode, MAX_SESSION_CONTEXT_BYTES, ProviderError, TurnId, TurnInput};
 use axiom_runtime::{Runtime, MemorySessionStore};
 use serde_json::json;
 use support::*;
@@ -284,6 +284,29 @@ impl axiom_core::Provider for PendingProvider {
         };
         Ok(Box::pin(stream))
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn set_context_rejects_oversized_context() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+
+    let oversized = "x".repeat(MAX_SESSION_CONTEXT_BYTES + 1);
+    assert_eq!(
+        session.set_context(Some(oversized)).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    // Blank oversized text still clears without error (blank check short-circuits).
+    let blank = " ".repeat(MAX_SESSION_CONTEXT_BYTES + 1);
+    session.set_context(Some(blank)).unwrap();
+    // A context exactly at the limit is accepted.
+    let at_limit = "x".repeat(MAX_SESSION_CONTEXT_BYTES);
+    session.set_context(Some(at_limit)).unwrap();
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
