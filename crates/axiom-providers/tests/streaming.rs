@@ -112,7 +112,10 @@ async fn start_server(responses: Vec<ResponseSpec>) -> Server {
                 break;
             };
             let requests = requests_clone.clone();
-            if handle_connection(&mut stream, spec, &requests).await.is_err() {
+            if handle_connection(&mut stream, spec, &requests)
+                .await
+                .is_err()
+            {
                 // Client cancellation or connection reset is expected in cancellation tests.
             }
             let _ = stream.shutdown().await;

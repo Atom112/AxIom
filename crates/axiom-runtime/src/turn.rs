@@ -766,7 +766,10 @@ async fn run_provider_attempt(
             ("session_id", Value::from(state.session.id.get())),
             ("turn_id", Value::from(state.turn_id.get())),
             ("iteration", Value::from(iteration)),
-            ("provider_id", Value::from(state.profile.provider_id.clone())),
+            (
+                "provider_id",
+                Value::from(state.profile.provider_id.clone()),
+            ),
             ("model", Value::from(state.profile.model.clone())),
             ("attempt", Value::from(attempt)),
         ],
@@ -805,13 +808,8 @@ async fn run_provider_attempt(
                 provider_id: state.profile.provider_id.clone(),
                 request: request.clone(),
             });
-            if let Err(e) = emit_turn_event(
-                state.session,
-                state.turn_id,
-                event,
-                Some(state.cancel),
-            )
-            .await
+            if let Err(e) =
+                emit_turn_event(state.session, state.turn_id, event, Some(state.cancel)).await
             {
                 return Err(fail_attempt(state, bridge_req_id, None, Some(e)));
             }
@@ -841,75 +839,72 @@ async fn run_provider_attempt(
             match next {
                 None => {
                     if assembler.finish_reason.is_none() {
-                        attempt_error = Some(ProviderError::new(
-                            "provider stream ended without finish",
-                        ));
+                        attempt_error =
+                            Some(ProviderError::new("provider stream ended without finish"));
                     }
                     break;
                 }
-                Some(Ok(chunk)) => {
-                    match chunk {
-                        StreamChunk::TextDelta { delta } => {
-                            emitted_any = true;
-                            assembler.text.push_str(&delta);
-                            let kind = make_text_delta(delta);
-                            match emit_turn_event(
-                                state.session,
-                                state.turn_id,
-                                kind,
-                                Some(state.cancel),
-                            )
-                            .await
-                            {
-                                Ok(_) => {}
-                                Err(e) => {
-                                    return Err(fail_attempt(
-                                        state,
-                                        bridge_req_id,
-                                        Some(chunk_stream),
-                                        Some(e),
-                                    ));
-                                }
+                Some(Ok(chunk)) => match chunk {
+                    StreamChunk::TextDelta { delta } => {
+                        emitted_any = true;
+                        assembler.text.push_str(&delta);
+                        let kind = make_text_delta(delta);
+                        match emit_turn_event(
+                            state.session,
+                            state.turn_id,
+                            kind,
+                            Some(state.cancel),
+                        )
+                        .await
+                        {
+                            Ok(_) => {}
+                            Err(e) => {
+                                return Err(fail_attempt(
+                                    state,
+                                    bridge_req_id,
+                                    Some(chunk_stream),
+                                    Some(e),
+                                ));
                             }
-                        }
-                        StreamChunk::ReasoningDelta { delta } => {
-                            emitted_any = true;
-                            let kind = make_reasoning_delta(delta);
-                            match emit_turn_event(
-                                state.session,
-                                state.turn_id,
-                                kind,
-                                Some(state.cancel),
-                            )
-                            .await
-                            {
-                                Ok(_) => {}
-                                Err(e) => {
-                                    return Err(fail_attempt(
-                                        state,
-                                        bridge_req_id,
-                                        Some(chunk_stream),
-                                        Some(e),
-                                    ));
-                                }
-                            }
-                        }
-                        StreamChunk::ToolCallDelta {
-                            index,
-                            id,
-                            name,
-                            arguments_delta,
-                        } => assembler.apply_tool_delta(index, id, name, arguments_delta),
-                        StreamChunk::Usage { usage } => assembler.usage = Some(usage),
-                        StreamChunk::Finish { reason } => {
-                            assembler.finish_reason = Some(reason);
-                            break;
-                        }
-                        StreamChunk::AnthropicBlocks(blocks) => {
-                            assembler.anthropic_blocks = Some(blocks);
                         }
                     }
-                }
+                    StreamChunk::ReasoningDelta { delta } => {
+                        emitted_any = true;
+                        let kind = make_reasoning_delta(delta);
+                        match emit_turn_event(
+                            state.session,
+                            state.turn_id,
+                            kind,
+                            Some(state.cancel),
+                        )
+                        .await
+                        {
+                            Ok(_) => {}
+                            Err(e) => {
+                                return Err(fail_attempt(
+                                    state,
+                                    bridge_req_id,
+                                    Some(chunk_stream),
+                                    Some(e),
+                                ));
+                            }
+                        }
+                    }
+                    StreamChunk::ToolCallDelta {
+                        index,
+                        id,
+                        name,
+                        arguments_delta,
+                    } => assembler.apply_tool_delta(index, id, name, arguments_delta),
+                    StreamChunk::Usage { usage } => assembler.usage = Some(usage),
+                    StreamChunk::Finish { reason } => {
+                        assembler.finish_reason = Some(reason);
+                        break;
+                    }
+                    StreamChunk::AnthropicBlocks(blocks) => {
+                        assembler.anthropic_blocks = Some(blocks);
+                    }
+                },
                 Some(Err(error)) => {
                     if state.cancel.is_cancelled() {
                         return Err(fail_attempt(state, bridge_req_id, Some(chunk_stream), None));
@@ -925,15 +920,11 @@ async fn run_provider_attempt(
     }
 
     if let Some(error) = attempt_error {
-        return Err(AttemptFailure::Retry {
-            error,
-            emitted_any,
-        });
+        return Err(AttemptFailure::Retry { error, emitted_any });
     }
     let usage = assembler.usage.unwrap_or_default();
     Ok((assembler, usage))
 }
-
 
 struct PreparedCall {
     pos: usize,
