@@ -392,3 +392,25 @@ async fn tool_registration_validation_and_unregister() {
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(events.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if d.output.is_error && d.output.error.as_ref().unwrap().code == ErrorCode::InvalidArgument)));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn remote_ref_schema_fails_registration() {
+    // Remote $ref URLs are not fetched (jsonschema network features are disabled), so a schema
+    // containing one must fail registration with invalid_argument.
+    let runtime = runtime_with(turn_config());
+    let remote_ref_spec = ToolSpec {
+        name: "remote".into(),
+        description: "remote ref".into(),
+        parameters: json!({
+            "type": "object",
+            "properties": {"x": {"$ref": "https://example.com/schema.json"}}
+        }),
+    };
+    assert_eq!(
+        runtime
+            .register_host_tool(remote_ref_spec)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+}
