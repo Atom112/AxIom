@@ -9,18 +9,18 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axiom_core::config::{BridgeConfig, RuntimeConfig, SessionConfig};
 use axiom_core::{
-    AxiomError, ErrorCode, InvocationId, ProviderError, RequestId, SessionId, StreamChunk, Tool,
-    ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput, MAX_SAFE_ID,
+    AxiomError, ErrorCode, InvocationId, MAX_SAFE_ID, ProviderError, RequestId, SessionId,
+    StreamChunk, Tool, ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use axiom_runtime::{EventStream, Runtime};
-use napi::bindgen_prelude::{spawn, JsFunction, Result as NapiResult};
+use napi::bindgen_prelude::{JsFunction, Result as NapiResult, spawn};
 use napi::threadsafe_function::{
     ThreadSafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
 use napi::{CallContext, Env, JsUnknown};
 use napi_derive::napi;
-use serde_json::{json, Value as JsonValue};
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use serde_json::{Value as JsonValue, json};
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio_util::sync::CancellationToken;
 
 type CoreResult<T> = std::result::Result<T, AxiomError>;
@@ -41,11 +41,7 @@ fn map_err<T>(env: &Env, result: CoreResult<T>) -> NapiResult<T> {
 }
 
 fn safe_id(value: f64, what: &str) -> CoreResult<u64> {
-    if !value.is_finite()
-        || value.fract() != 0.0
-        || value < 1.0
-        || value > MAX_SAFE_ID as f64
-    {
+    if !value.is_finite() || value.fract() != 0.0 || value < 1.0 || value > MAX_SAFE_ID as f64 {
         return Err(AxiomError::invalid_argument(format!(
             "{what} must be a safe positive integer number"
         )));
@@ -92,10 +88,7 @@ impl NativeStream {
         self.cancel.cancel();
         while self.in_flight.load(Ordering::SeqCst) {
             let guard = self.idle.0.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = self
-                .idle
-                .1
-                .wait_timeout(guard, Duration::from_millis(10));
+            let _ = self.idle.1.wait_timeout(guard, Duration::from_millis(10));
         }
         let mut guard = self.stream.blocking_lock();
         guard.take();
@@ -199,7 +192,6 @@ pub fn create_native_runtime(env: Env, config: JsonValue) -> NapiResult<NativeRu
 
 #[napi]
 impl NativeRuntime {
-
     #[napi]
     pub fn create_session(&self, env: Env, config: JsonValue) -> NapiResult<f64> {
         let config: SessionConfig = map_err(&env, parse_into(config, "session config"))?;
@@ -272,10 +264,16 @@ impl NativeRuntime {
         let after_seq = match after_seq {
             None => 0,
             Some(value) => {
-                if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > MAX_SAFE_ID as f64 {
+                if !value.is_finite()
+                    || value.fract() != 0.0
+                    || value < 0.0
+                    || value > MAX_SAFE_ID as f64
+                {
                     return Err(js_error(
                         &env,
-                        AxiomError::invalid_argument("after_seq must be a safe non-negative integer"),
+                        AxiomError::invalid_argument(
+                            "after_seq must be a safe non-negative integer",
+                        ),
                     ));
                 }
                 value as u64
@@ -388,12 +386,7 @@ impl NativeRuntime {
     }
 
     #[napi]
-    pub fn register_tool(
-        &self,
-        env: Env,
-        spec: JsonValue,
-        handler: JsFunction,
-    ) -> NapiResult<()> {
+    pub fn register_tool(&self, env: Env, spec: JsonValue, handler: JsFunction) -> NapiResult<()> {
         let spec: ToolSpec = map_err(&env, parse_into(spec, "tool spec"))?;
         let tool_name = spec.name.clone();
         let tsfn = env
@@ -473,18 +466,16 @@ impl NativeRuntime {
         let id = map_err(&env, RequestId::new(id))?;
         let error = match error {
             None | Some(JsonValue::Null) => None,
-            Some(value) => Some(map_err(&env, parse_into::<ProviderError>(value, "ProviderError"))?),
+            Some(value) => Some(map_err(
+                &env,
+                parse_into::<ProviderError>(value, "ProviderError"),
+            )?),
         };
         map_err(&env, self.runtime.provider_complete(id, error))
     }
 
     #[napi]
-    pub fn complete_tool(
-        &self,
-        env: Env,
-        invocation_id: f64,
-        output: JsonValue,
-    ) -> NapiResult<()> {
+    pub fn complete_tool(&self, env: Env, invocation_id: f64, output: JsonValue) -> NapiResult<()> {
         let id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
         let id = map_err(&env, InvocationId::new(id))?;
         let output: ToolOutput = map_err(&env, parse_into(output, "ToolOutput"))?;

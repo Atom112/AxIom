@@ -57,18 +57,18 @@ pub trait Provider: Send + Sync {
 pub trait Tool: Send + Sync {
     fn spec(&self) -> ToolSpec;
 
-    async fn call(&self, args: Value, ctx: ToolContext) -> std::result::Result<ToolOutput, ToolError>;
+    async fn call(
+        &self,
+        args: Value,
+        ctx: ToolContext,
+    ) -> std::result::Result<ToolOutput, ToolError>;
 }
 
 /// Persistent session store extension.
 #[async_trait]
 pub trait SessionStore: Send + Sync {
     async fn load(&self, id: SessionId) -> std::result::Result<Vec<Message>, AxiomError>;
-    async fn append(
-        &self,
-        id: SessionId,
-        msgs: &[Message],
-    ) -> std::result::Result<(), AxiomError>;
+    async fn append(&self, id: SessionId, msgs: &[Message]) -> std::result::Result<(), AxiomError>;
     async fn delete(&self, id: SessionId) -> std::result::Result<(), AxiomError>;
 }
 

@@ -1,8 +1,8 @@
 //! Shared HTTP helpers for built-in providers.
 
 use axiom_core::{AxiomError, ProviderConfig, ProviderError};
-use reqwest::header::HeaderMap;
 use reqwest::StatusCode;
+use reqwest::header::HeaderMap;
 use serde_json::{Map, Value};
 
 pub const OPENAI_DEFAULT_BASE: &str = "https://api.openai.com/v1";
@@ -21,7 +21,11 @@ pub fn resolve_base_url(configured: Option<&str>, default: &str) -> String {
 }
 
 pub fn join_url(base: &str, path: &str) -> String {
-    format!("{}/{}", base.trim_end_matches('/'), path.trim_start_matches('/'))
+    format!(
+        "{}/{}",
+        base.trim_end_matches('/'),
+        path.trim_start_matches('/')
+    )
 }
 
 pub fn apply_custom_headers(

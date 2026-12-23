@@ -50,7 +50,9 @@ pub(crate) enum TurnOutcome {
         final_message: Message,
         usage: Usage,
     },
-    Failed { error: AxiomError },
+    Failed {
+        error: AxiomError,
+    },
     Cancelled,
 }
 
@@ -125,7 +127,9 @@ pub struct Session {
 
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Session").field("id", &self.state.id).finish()
+        f.debug_struct("Session")
+            .field("id", &self.state.id)
+            .finish()
     }
 }
 
@@ -157,9 +161,7 @@ impl Session {
         if let Some(active) = st.active.as_ref() {
             if active.turn_id == turn_id {
                 if active.phase == TurnPhase::Committing {
-                    return Err(AxiomError::invalid_state(
-                        "turn commit has already started",
-                    ));
+                    return Err(AxiomError::invalid_state("turn commit has already started"));
                 }
                 active.cancel.cancel();
                 return Ok(());
@@ -235,7 +237,9 @@ fn submit_inner(
         }
         let busy = st.active.is_some() || !st.queue.is_empty();
         if busy && session.profile.turn_policy == TurnPolicy::Reject {
-            return Err(AxiomError::session_busy("session already has an active turn"));
+            return Err(AxiomError::session_busy(
+                "session already has an active turn",
+            ));
         }
         let raw = allocate_id(&runtime.next_turn_id)?;
         turn_id = TurnId::new(raw)?;
@@ -444,7 +448,9 @@ pub(crate) async fn emit_terminal_event(
     turn_id: TurnId,
     kind: EventKind,
 ) -> Result<()> {
-    emit_turn_event(session, turn_id, kind, None).await.map(|_| ())
+    emit_turn_event(session, turn_id, kind, None)
+        .await
+        .map(|_| ())
 }
 
 pub(crate) fn make_turn_started(turn_id: TurnId) -> EventKind {

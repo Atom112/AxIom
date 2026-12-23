@@ -3,11 +3,11 @@
 use std::collections::HashMap;
 use std::sync::Mutex;
 
+use async_stream::stream;
 use axiom_core::{
     AxiomError, ChunkStream, FinishReason, ProviderError, RequestId, Result, SessionId,
     StreamChunk, TurnId,
 };
-use async_stream::stream;
 use tokio::sync::{mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
@@ -27,7 +27,10 @@ pub(crate) fn register_bridge_request(
     session_id: SessionId,
     turn_id: TurnId,
     capacity: usize,
-) -> Result<(mpsc::Receiver<StreamChunk>, oneshot::Receiver<Option<ProviderError>>)> {
+) -> Result<(
+    mpsc::Receiver<StreamChunk>,
+    oneshot::Receiver<Option<ProviderError>>,
+)> {
     let (data_tx, data_rx) = mpsc::channel(capacity.max(1));
     let (completion_tx, completion_rx) = oneshot::channel();
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
@@ -47,11 +50,7 @@ pub(crate) fn register_bridge_request(
     Ok((data_rx, completion_rx))
 }
 
-pub(crate) fn emit_bridge_chunk(
-    map: &BridgeMap,
-    id: RequestId,
-    chunk: StreamChunk,
-) -> Result<()> {
+pub(crate) fn emit_bridge_chunk(map: &BridgeMap, id: RequestId, chunk: StreamChunk) -> Result<()> {
     if matches!(chunk, StreamChunk::AnthropicBlocks(_)) {
         return Err(AxiomError::invalid_argument(
             "anthropic_blocks is internal and cannot be emitted over a bridge",
@@ -62,7 +61,9 @@ pub(crate) fn emit_bridge_chunk(
         return Err(AxiomError::not_found("bridge request not found"));
     };
     if req.finished {
-        return Err(AxiomError::invalid_state("provider stream already finished"));
+        return Err(AxiomError::invalid_state(
+            "provider stream already finished",
+        ));
     }
     let is_finish = matches!(chunk, StreamChunk::Finish { .. });
     match req.data_tx.try_send(chunk) {
@@ -72,9 +73,9 @@ pub(crate) fn emit_bridge_chunk(
             }
             Ok(())
         }
-        Err(mpsc::error::TrySendError::Full(_)) => Err(AxiomError::invalid_state(
-            "provider_queue_full",
-        )),
+        Err(mpsc::error::TrySendError::Full(_)) => {
+            Err(AxiomError::invalid_state("provider_queue_full"))
+        }
         Err(mpsc::error::TrySendError::Closed(_)) => {
             Err(AxiomError::not_found("bridge request no longer active"))
         }
@@ -100,11 +101,7 @@ pub(crate) fn complete_bridge_request(
 }
 
 /// Removes all bridge requests belonging to a turn (cancellation/panic cleanup).
-pub(crate) fn remove_turn_bridge_requests(
-    map: &BridgeMap,
-    session_id: SessionId,
-    turn_id: TurnId,
-) {
+pub(crate) fn remove_turn_bridge_requests(map: &BridgeMap, session_id: SessionId, turn_id: TurnId) {
     let mut guard = map.lock().unwrap_or_else(|e| e.into_inner());
     guard.retain(|_, req| req.session_id != session_id || req.turn_id != turn_id);
 }

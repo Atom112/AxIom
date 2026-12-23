@@ -44,11 +44,7 @@ impl SessionStore for MemorySessionStore {
             .ok_or_else(|| AxiomError::not_found("session not found in store"))
     }
 
-    async fn append(
-        &self,
-        id: SessionId,
-        msgs: &[Message],
-    ) -> std::result::Result<(), AxiomError> {
+    async fn append(&self, id: SessionId, msgs: &[Message]) -> std::result::Result<(), AxiomError> {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())

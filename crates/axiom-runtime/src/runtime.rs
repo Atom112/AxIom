@@ -9,9 +9,9 @@ use axiom_core::config::validate_provider_config;
 use axiom_core::event::{DiagnosticLevel, EventKind};
 use axiom_core::{
     AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, PromptSource, Provider,
-    ProviderConfig, RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig, SessionId,
-    SessionStore, StreamChunk, Tool, ToolContext, ToolOutput, ToolProvider, ToolSpec, TurnHook,
-    TurnId, ProviderError,
+    ProviderConfig, ProviderError, RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig,
+    SessionId, SessionStore, StreamChunk, Tool, ToolContext, ToolOutput, ToolProvider, ToolSpec,
+    TurnHook, TurnId,
 };
 use axiom_providers::RetryPolicy;
 use serde_json::Value;
@@ -31,8 +31,13 @@ use crate::tool::{RegisteredTool, ToolKind};
 
 #[derive(Clone)]
 pub(crate) enum ProviderEntry {
-    Native { id: String, provider: Arc<dyn Provider> },
-    Bridge { id: String },
+    Native {
+        id: String,
+        provider: Arc<dyn Provider>,
+    },
+    Bridge {
+        id: String,
+    },
 }
 
 impl ProviderEntry {
@@ -111,10 +116,7 @@ impl RuntimeInner {
     }
 
     pub fn tools_snapshot(&self) -> Vec<Arc<RegisteredTool>> {
-        self.tools
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone()
+        self.tools.read().unwrap_or_else(|e| e.into_inner()).clone()
     }
 
     pub fn log(
@@ -308,10 +310,7 @@ impl Runtime {
         });
         let subagent = crate::subagent::SubagentTool::new(Arc::downgrade(&inner));
         let spec = subagent.spec();
-        let compiled = match RegisteredTool::compile(
-            spec,
-            ToolKind::Rust(Arc::new(subagent)),
-        ) {
+        let compiled = match RegisteredTool::compile(spec, ToolKind::Rust(Arc::new(subagent))) {
             Ok(t) => t,
             Err(e) => {
                 inner.begin_shutdown(false);
@@ -337,7 +336,9 @@ impl Runtime {
         }
         let id = provider.id().to_owned();
         if id.trim().is_empty() || id.trim() != id {
-            return Err(AxiomError::invalid_argument("provider id must not be empty"));
+            return Err(AxiomError::invalid_argument(
+                "provider id must not be empty",
+            ));
         }
         let mut providers = self
             .inner
@@ -398,11 +399,7 @@ impl Runtime {
     }
 
     fn push_tool(&self, compiled: Arc<RegisteredTool>, name: &str) -> Result<()> {
-        let mut tools = self
-            .inner
-            .tools
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut tools = self.inner.tools.write().unwrap_or_else(|e| e.into_inner());
         if tools.iter().any(|t| t.spec.name == name) {
             return Err(AxiomError::invalid_argument(format!(
                 "duplicate tool name {name:?}"
@@ -417,11 +414,7 @@ impl Runtime {
         if name.trim().is_empty() {
             return Err(AxiomError::invalid_argument("tool name must not be empty"));
         }
-        let mut tools = self
-            .inner
-            .tools
-            .write()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut tools = self.inner.tools.write().unwrap_or_else(|e| e.into_inner());
         let before = tools.len();
         tools.retain(|t| t.spec.name != name);
         if tools.len() == before {
@@ -436,7 +429,11 @@ impl Runtime {
             return Err(AxiomError::invalid_state("runtime is shut down"));
         }
         config.validate()?;
-        if self.inner.provider_entry(&config.profile.provider_id).is_none() {
+        if self
+            .inner
+            .provider_entry(&config.profile.provider_id)
+            .is_none()
+        {
             return Err(AxiomError::not_found(format!(
                 "provider {:?} not found",
                 config.profile.provider_id
@@ -508,7 +505,9 @@ impl Runtime {
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
             if !restoring.insert(id) {
-                return Err(AxiomError::invalid_state("session is already being restored"));
+                return Err(AxiomError::invalid_state(
+                    "session is already being restored",
+                ));
             }
         }
         let store = self.inner.store.clone();
@@ -570,7 +569,9 @@ impl Runtime {
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
-        self.inner.next_session_id.fetch_max(id.get(), Ordering::SeqCst);
+        self.inner
+            .next_session_id
+            .fetch_max(id.get(), Ordering::SeqCst);
         self.inner.log(
             DiagnosticLevel::Info,
             "axiom.session",
@@ -785,7 +786,9 @@ impl Drop for Runtime {
     }
 }
 
-fn spawn_manager(worker_threads: usize) -> Result<(Handle, std::sync::mpsc::Sender<()>, JoinHandle<()>)> {
+fn spawn_manager(
+    worker_threads: usize,
+) -> Result<(Handle, std::sync::mpsc::Sender<()>, JoinHandle<()>)> {
     let (init_tx, init_rx) = std::sync::mpsc::channel::<std::result::Result<Handle, ()>>();
     let (shutdown_tx, shutdown_rx) = std::sync::mpsc::channel::<()>();
     let join = std::thread::Builder::new()

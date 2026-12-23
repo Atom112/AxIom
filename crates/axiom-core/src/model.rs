@@ -201,10 +201,14 @@ pub struct ToolCall {
 impl ToolCall {
     pub fn validate(&self) -> Result<()> {
         if self.id.is_empty() {
-            return Err(AxiomError::invalid_argument("tool call id must not be empty"));
+            return Err(AxiomError::invalid_argument(
+                "tool call id must not be empty",
+            ));
         }
         if self.name.is_empty() {
-            return Err(AxiomError::invalid_argument("tool call name must not be empty"));
+            return Err(AxiomError::invalid_argument(
+                "tool call name must not be empty",
+            ));
         }
         if !self.arguments.is_object() {
             return Err(AxiomError::invalid_argument(
@@ -441,11 +445,15 @@ pub enum StreamChunk {
 
 impl StreamChunk {
     pub fn text(delta: impl Into<String>) -> Self {
-        StreamChunk::TextDelta { delta: delta.into() }
+        StreamChunk::TextDelta {
+            delta: delta.into(),
+        }
     }
 
     pub fn reasoning(delta: impl Into<String>) -> Self {
-        StreamChunk::ReasoningDelta { delta: delta.into() }
+        StreamChunk::ReasoningDelta {
+            delta: delta.into(),
+        }
     }
 
     pub fn usage(input_tokens: u64, output_tokens: u64) -> Self {
@@ -683,7 +691,10 @@ impl Serialize for ToolOutput {
         if self.is_error {
             map.serialize_entry("error", self.error.as_ref().expect("validated ToolOutput"))?;
         } else {
-            map.serialize_entry("result", self.result.as_ref().expect("validated ToolOutput"))?;
+            map.serialize_entry(
+                "result",
+                self.result.as_ref().expect("validated ToolOutput"),
+            )?;
         }
         map.end()
     }
@@ -704,7 +715,9 @@ impl<'de> Deserialize<'de> for ToolOutput {
         let has_error = map.contains_key("error");
         for key in map.keys() {
             if !matches!(key.as_str(), "is_error" | "result" | "error") {
-                return Err(D::Error::custom(format!("unknown ToolOutput field {key:?}")));
+                return Err(D::Error::custom(format!(
+                    "unknown ToolOutput field {key:?}"
+                )));
             }
         }
         if is_error {

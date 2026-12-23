@@ -216,7 +216,11 @@ impl SessionBus {
                     "cursor would skip unread events",
                 ));
             }
-            if after_seq == 0 { oldest } else { after_seq + 1 }
+            if after_seq == 0 {
+                oldest
+            } else {
+                after_seq + 1
+            }
         } else {
             // No events yet: initial cursor range is [0, initial high water = 0].
             if after_seq > st.high_water {
@@ -254,10 +258,7 @@ impl SessionBus {
     }
 
     pub fn is_closed(&self) -> bool {
-        self.state
-            .lock()
-            .unwrap_or_else(|e| e.into_inner())
-            .closed
+        self.state.lock().unwrap_or_else(|e| e.into_inner()).closed
     }
 }
 

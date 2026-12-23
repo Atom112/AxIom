@@ -8,7 +8,7 @@ pub mod state;
 #[cfg(feature = "tauri")]
 pub mod commands;
 
-pub use state::{invalid_argument, profile_with_provider, AgentState};
+pub use state::{AgentState, invalid_argument, profile_with_provider};
 
 #[cfg(feature = "tauri")]
 pub use commands::*;

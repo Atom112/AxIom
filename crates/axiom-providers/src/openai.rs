@@ -38,7 +38,8 @@ pub struct OpenAiCompatible {
 impl OpenAiCompatible {
     pub fn new(config: ProviderConfig) -> Result<Self, AxiomError> {
         validate_provider_config(&config)?;
-        let base_url = http::resolve_base_url(config.base_url.as_deref(), http::OPENAI_DEFAULT_BASE);
+        let base_url =
+            http::resolve_base_url(config.base_url.as_deref(), http::OPENAI_DEFAULT_BASE);
         let client = http::build_client()?;
         Ok(Self {
             id: config.id,
@@ -73,10 +74,7 @@ impl OpenAiCompatible {
             body.insert("tools".into(), Value::Array(tools));
         }
         body.insert("stream".into(), Value::Bool(true));
-        body.insert(
-            "stream_options".into(),
-            json!({ "include_usage": true }),
-        );
+        body.insert("stream_options".into(), json!({ "include_usage": true }));
         if let Some(temperature) = req.params.temperature {
             body.insert("temperature".into(), json!(temperature));
         }
@@ -187,7 +185,11 @@ impl OpenAiState {
                                 out.push(StreamChunk::TextDelta { delta: s.clone() });
                             }
                         }
-                        _ => return Err(ProviderError::new("provider delta content must be a string")),
+                        _ => {
+                            return Err(ProviderError::new(
+                                "provider delta content must be a string",
+                            ));
+                        }
                     }
                 }
                 if let Some(reasoning) = delta.get("reasoning_content") {
@@ -206,9 +208,9 @@ impl OpenAiState {
                     }
                 }
                 if let Some(calls) = delta.get("tool_calls") {
-                    let calls = calls
-                        .as_array()
-                        .ok_or_else(|| ProviderError::new("provider delta tool_calls must be an array"))?;
+                    let calls = calls.as_array().ok_or_else(|| {
+                        ProviderError::new("provider delta tool_calls must be an array")
+                    })?;
                     for call in calls {
                         let call = call.as_object().ok_or_else(|| {
                             ProviderError::new("provider tool_call delta must be an object")
@@ -217,7 +219,9 @@ impl OpenAiState {
                             .get("index")
                             .and_then(Value::as_u64)
                             .and_then(|n| u32::try_from(n).ok())
-                            .ok_or_else(|| ProviderError::new("provider tool_call index missing"))?;
+                            .ok_or_else(|| {
+                                ProviderError::new("provider tool_call index missing")
+                            })?;
                         let id = match call.get("id") {
                             None | Some(Value::Null) => None,
                             Some(Value::String(s)) => Some(s.clone()),
@@ -231,7 +235,9 @@ impl OpenAiState {
                             None | Some(Value::Null) => (None, String::new()),
                             Some(func) => {
                                 let func = func.as_object().ok_or_else(|| {
-                                    ProviderError::new("provider tool_call function must be an object")
+                                    ProviderError::new(
+                                        "provider tool_call function must be an object",
+                                    )
                                 })?;
                                 let name = match func.get("name") {
                                     None | Some(Value::Null) => None,
@@ -314,11 +320,7 @@ impl Provider for OpenAiCompatible {
         }
         let body = Self::build_body(&req)?;
         let url = http::join_url(&self.base_url, "chat/completions");
-        let builder = self
-            .client
-            .post(url)
-            .bearer_auth(&self.api_key)
-            .json(&body);
+        let builder = self.client.post(url).bearer_auth(&self.api_key).json(&body);
         let builder = http::apply_custom_headers(builder, &self.headers);
         let send = builder.send();
         let response = tokio::select! {

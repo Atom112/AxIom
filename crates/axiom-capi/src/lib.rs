@@ -346,10 +346,7 @@ pub extern "C" fn axiom_stream_close(stream: *mut axiom_stream_t) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: created by `axiom_session_subscribe` and closed exactly once by the host.
         let boxed = unsafe { Box::from_raw(stream) };
-        let mut guard = boxed
-            .stream
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = boxed.stream.lock().unwrap_or_else(|e| e.into_inner());
         let event_stream = guard.take();
         drop(guard);
         drop(event_stream);
@@ -373,10 +370,7 @@ pub extern "C" fn axiom_tool_register(
 
 /// Unregisters a tool by UTF-8 name.
 #[unsafe(no_mangle)]
-pub extern "C" fn axiom_tool_unregister(
-    runtime: *mut axiom_runtime_t,
-    name: *const c_char,
-) -> i32 {
+pub extern "C" fn axiom_tool_unregister(runtime: *mut axiom_runtime_t, name: *const c_char) -> i32 {
     catch_code(|| {
         let handle = unsafe { runtime.as_ref() }
             .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;

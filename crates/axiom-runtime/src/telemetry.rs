@@ -81,11 +81,7 @@ impl Telemetry {
                 tracing::error!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
             }
         }
-        let sink = self
-            .sink
-            .read()
-            .unwrap_or_else(|e| e.into_inner())
-            .clone();
+        let sink = self.sink.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(sink) = sink {
             // Never hold internal locks while invoking host code; isolate host panics.
             let _ = std::panic::catch_unwind(AssertUnwindSafe(|| sink(&record)));
@@ -122,12 +118,7 @@ pub(crate) fn turn_span(parent: &Span, session_id: u64, turn_id: u64) -> Span {
     )
 }
 
-pub(crate) fn iteration_span(
-    parent: &Span,
-    session_id: u64,
-    turn_id: u64,
-    iteration: u32,
-) -> Span {
+pub(crate) fn iteration_span(parent: &Span, session_id: u64, turn_id: u64, iteration: u32) -> Span {
     tracing::info_span!(
         target: TARGET,
         parent: parent,

@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
-use axiom_core::event::{EventKind, SubagentFinishedData, SubagentFinishedStatus, ToolCompletedData};
+use axiom_core::event::{
+    EventKind, SubagentFinishedData, SubagentFinishedStatus, ToolCompletedData,
+};
 use axiom_core::{AxiomError, ErrorCode, InvocationId, SessionId, ToolOutput, TurnId};
 
+use crate::runtime::SubagentLink;
 use crate::runtime::{ActiveInvocation, RuntimeInner};
 use crate::session::{Session, SessionState, emit_terminal_event};
-use crate::runtime::SubagentLink;
 
 pub(crate) fn register_active(
     inner: &RuntimeInner,

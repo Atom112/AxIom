@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axiom_core::{
     AgentProfile, AxiomError, ChatRequest, ChatRequest as Request, ChunkStream, Event, EventKind,
-    Provider, ProviderError, Result, RuntimeConfig, SessionConfig, StreamChunk,
-    Tool, ToolContext, ToolOutput, ToolSpec, TurnPolicy, Usage,
+    Provider, ProviderError, Result, RuntimeConfig, SessionConfig, StreamChunk, Tool, ToolContext,
+    ToolOutput, ToolSpec, TurnPolicy, Usage,
 };
 use axiom_runtime::{EventStream, Runtime};
 use serde_json::{Value, json};
@@ -136,9 +136,15 @@ impl Provider for ScriptedProvider {
             guard.pop_front()
         };
         let script = script.unwrap_or(Script::Items(vec![
-            Ok(StreamChunk::TextDelta { delta: "default".into() }),
-            Ok(StreamChunk::Usage { usage: Usage::default() }),
-            Ok(StreamChunk::Finish { reason: axiom_core::FinishReason::Stop }),
+            Ok(StreamChunk::TextDelta {
+                delta: "default".into(),
+            }),
+            Ok(StreamChunk::Usage {
+                usage: Usage::default(),
+            }),
+            Ok(StreamChunk::Finish {
+                reason: axiom_core::FinishReason::Stop,
+            }),
         ]));
         match script {
             Script::Panic => panic!("scripted provider panic"),
@@ -168,11 +174,18 @@ pub fn items_stream(items: Vec<Item>) -> ChunkStream {
 
 pub fn text_items(text: &str, input: u64, output: u64) -> Vec<Item> {
     vec![
-        Ok(StreamChunk::TextDelta { delta: text.to_owned() }),
-        Ok(StreamChunk::Usage {
-            usage: Usage { input_tokens: input, output_tokens: output },
+        Ok(StreamChunk::TextDelta {
+            delta: text.to_owned(),
         }),
-        Ok(StreamChunk::Finish { reason: axiom_core::FinishReason::Stop }),
+        Ok(StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: input,
+                output_tokens: output,
+            },
+        }),
+        Ok(StreamChunk::Finish {
+            reason: axiom_core::FinishReason::Stop,
+        }),
     ]
 }
 
@@ -192,9 +205,14 @@ pub fn tool_items(
             arguments_delta: args,
         }),
         Ok(StreamChunk::Usage {
-            usage: Usage { input_tokens: input, output_tokens: output },
+            usage: Usage {
+                input_tokens: input,
+                output_tokens: output,
+            },
         }),
-        Ok(StreamChunk::Finish { reason: axiom_core::FinishReason::ToolCalls }),
+        Ok(StreamChunk::Finish {
+            reason: axiom_core::FinishReason::ToolCalls,
+        }),
     ]
 }
 
@@ -241,7 +259,11 @@ impl Tool for SimpleTool {
         self.spec.clone()
     }
 
-    async fn call(&self, args: Value, _ctx: ToolContext) -> std::result::Result<ToolOutput, AxiomError> {
+    async fn call(
+        &self,
+        args: Value,
+        _ctx: ToolContext,
+    ) -> std::result::Result<ToolOutput, AxiomError> {
         self.calls.lock().unwrap().push(args);
         Ok(self.output.clone())
     }
@@ -305,7 +327,10 @@ impl Pump {
         let mut seen = Vec::new();
         loop {
             let remaining = deadline.saturating_duration_since(tokio::time::Instant::now());
-            assert!(!remaining.is_zero(), "timeout while waiting for matching event; seen={seen:?}");
+            assert!(
+                !remaining.is_zero(),
+                "timeout while waiting for matching event; seen={seen:?}"
+            );
             let event = self.next(remaining).await;
             let matched = pred(&event);
             let ty = event.kind.type_name().to_owned();

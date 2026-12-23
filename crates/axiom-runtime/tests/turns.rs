@@ -23,16 +23,33 @@ async fn pure_text_reasoning_not_in_history_and_usage() {
     let provider = ScriptedProvider::new("p");
     let runtime = runtime_with(turn_config());
     runtime.register_provider(provider.clone()).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(vec![
-        Ok(axiom_core::StreamChunk::ReasoningDelta { delta: "private-thought".into() }),
-        Ok(axiom_core::StreamChunk::TextDelta { delta: "answer".into() }),
-        Ok(axiom_core::StreamChunk::Usage { usage: axiom_core::Usage { input_tokens: 2, output_tokens: 3 } }),
-        Ok(axiom_core::StreamChunk::Finish { reason: axiom_core::FinishReason::Stop }),
+        Ok(axiom_core::StreamChunk::ReasoningDelta {
+            delta: "private-thought".into(),
+        }),
+        Ok(axiom_core::StreamChunk::TextDelta {
+            delta: "answer".into(),
+        }),
+        Ok(axiom_core::StreamChunk::Usage {
+            usage: axiom_core::Usage {
+                input_tokens: 2,
+                output_tokens: 3,
+            },
+        }),
+        Ok(axiom_core::StreamChunk::Finish {
+            reason: axiom_core::FinishReason::Stop,
+        }),
     ]);
-    session.submit(TurnInput { text: "hello".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "hello".into(),
+        })
+        .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let types: Vec<&str> = events.iter().map(|e| e.kind.type_name()).collect();
     assert_eq!(
@@ -63,7 +80,11 @@ async fn pure_text_reasoning_not_in_history_and_usage() {
     assert_eq!(messages[1].text(), "answer");
     let serialized = serde_json::to_string(&messages).unwrap();
     assert!(!serialized.contains("private-thought"));
-    assert!(events.iter().any(|e| e.kind.type_name() == "reasoning.delta"));
+    assert!(
+        events
+            .iter()
+            .any(|e| e.kind.type_name() == "reasoning.delta")
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -75,10 +96,18 @@ async fn two_iterations_aggregate_usage_and_max_iterations_stops() {
     runtime.register_host_tool(echo_spec()).unwrap();
     let mut prof = profile("p", "m");
     prof.tools = Some(vec!["echo".into()]);
-    let sid = runtime.create_session(session_config(prof.clone())).unwrap();
+    let sid = runtime
+        .create_session(session_config(prof.clone()))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    provider.push(tool_items("call_1", "echo", &serde_json::json!({"text":"A"}), 3, 2));
+    provider.push(tool_items(
+        "call_1",
+        "echo",
+        &serde_json::json!({"text":"A"}),
+        3,
+        2,
+    ));
     provider.push(text_items("done", 5, 1));
     session.submit(TurnInput { text: "go".into() }).unwrap();
     let mut events = Vec::new();
@@ -106,8 +135,7 @@ async fn two_iterations_aggregate_usage_and_max_iterations_stops() {
     let messages = session.export_messages();
     let roles: Vec<_> = messages.iter().map(|m| m.role.as_str()).collect();
     assert_eq!(roles, vec!["user", "assistant", "tool", "assistant"]);
-    let tool_out: axiom_core::ToolOutput =
-        serde_json::from_str(&messages[2].text()).unwrap();
+    let tool_out: axiom_core::ToolOutput = serde_json::from_str(&messages[2].text()).unwrap();
     assert_eq!(tool_out, axiom_core::ToolOutput::success("R"));
     // Second provider request included the paired tool result.
     let req2 = provider.requests()[1].clone();
@@ -126,7 +154,13 @@ async fn two_iterations_aggregate_usage_and_max_iterations_stops() {
     let sid2 = runtime2.create_session(session_config(prof2)).unwrap();
     let session2 = runtime2.session(sid2).unwrap();
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
-    provider2.push(tool_items("call_1", "echo", &serde_json::json!({"text":"A"}), 1, 1));
+    provider2.push(tool_items(
+        "call_1",
+        "echo",
+        &serde_json::json!({"text":"A"}),
+        1,
+        1,
+    ));
     session2.submit(TurnInput { text: "go".into() }).unwrap();
     let mut events2 = Vec::new();
     loop {
@@ -150,7 +184,11 @@ async fn two_iterations_aggregate_usage_and_max_iterations_stops() {
         other => panic!("unexpected terminal {other:?}"),
     }
     assert_eq!(provider2.request_count(), 1);
-    let roles2: Vec<_> = session2.export_messages().iter().map(|m| m.role.as_str()).collect();
+    let roles2: Vec<_> = session2
+        .export_messages()
+        .iter()
+        .map(|m| m.role.as_str())
+        .collect();
     assert_eq!(roles2, vec!["user", "assistant", "tool"]);
 }
 
@@ -163,14 +201,20 @@ async fn retries_before_first_chunk_and_exhaustion() {
     let provider = ScriptedProvider::new("p");
     let runtime = runtime_with(cfg);
     runtime.register_provider(provider.clone()).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(error_items(ProviderError::http(429, "slow")));
     provider.push(error_items(ProviderError::http(503, "busy")));
     provider.push(error_items(ProviderError::network("offline")));
     provider.push(text_items("ok", 4, 1));
-    session.submit(TurnInput { text: "retry".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "retry".into(),
+        })
+        .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 4);
     let retries: Vec<(u32, u64)> = events
@@ -181,7 +225,10 @@ async fn retries_before_first_chunk_and_exhaustion() {
         })
         .collect();
     assert_eq!(retries.len(), 3);
-    assert_eq!(retries.iter().map(|(a, _)| *a).collect::<Vec<_>>(), vec![1, 2, 3]);
+    assert_eq!(
+        retries.iter().map(|(a, _)| *a).collect::<Vec<_>>(),
+        vec![1, 2, 3]
+    );
     match &events.last().unwrap().kind {
         EventKind::TurnCompleted(d) => {
             assert_eq!(d.final_message.text(), "ok");
@@ -199,17 +246,26 @@ async fn retries_before_first_chunk_and_exhaustion() {
     cfg2.retry.max_delay_ms = 0;
     let runtime2 = runtime_with(cfg2);
     runtime2.register_provider(provider2.clone()).unwrap();
-    let sid2 = runtime2.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid2 = runtime2
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session2 = runtime2.session(sid2).unwrap();
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     for _ in 0..4 {
         provider2.push(error_items(ProviderError::http(500, "boom")));
     }
-    session2.submit(TurnInput { text: "fail".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "fail".into(),
+        })
+        .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert_eq!(provider2.request_count(), 4);
     assert_eq!(
-        events2.iter().filter(|e| matches!(e.kind, EventKind::ProviderRetry(_))).count(),
+        events2
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::ProviderRetry(_)))
+            .count(),
         3
     );
     match &events2.last().unwrap().kind {
@@ -228,18 +284,30 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
     let provider = ScriptedProvider::new("p");
     let runtime = runtime_with(cfg.clone());
     runtime.register_provider(provider.clone()).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(vec![
-        Ok(axiom_core::StreamChunk::TextDelta { delta: "partial".into() }),
+        Ok(axiom_core::StreamChunk::TextDelta {
+            delta: "partial".into(),
+        }),
         Err(ProviderError::network("dropped")),
     ]);
     session.submit(TurnInput { text: "x".into() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 1);
-    assert!(!events.iter().any(|e| matches!(e.kind, EventKind::ProviderRetry(_))));
-    assert!(events.iter().any(|e| matches!(&e.kind, EventKind::TextDelta(d) if d.delta == "partial")));
+    assert!(
+        !events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ProviderRetry(_)))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::TextDelta(d) if d.delta == "partial"))
+    );
     match &events.last().unwrap().kind {
         EventKind::TurnFailed(d) => assert_eq!(d.error.code, ErrorCode::ProviderError),
         other => panic!("unexpected terminal {other:?}"),
@@ -250,19 +318,31 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
     let provider2 = ScriptedProvider::new("p2");
     let runtime2 = runtime_with(cfg.clone());
     runtime2.register_provider(provider2.clone()).unwrap();
-    let sid2 = runtime2.create_session(session_config(profile("p2", "m"))).unwrap();
+    let sid2 = runtime2
+        .create_session(session_config(profile("p2", "m")))
+        .unwrap();
     let session2 = runtime2.session(sid2).unwrap();
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
-    provider2.push(vec![Ok(axiom_core::StreamChunk::TextDelta { delta: "cut".into() })]);
+    provider2.push(vec![Ok(axiom_core::StreamChunk::TextDelta {
+        delta: "cut".into(),
+    })]);
     session2.submit(TurnInput { text: "x".into() }).unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert_eq!(provider2.request_count(), 1);
-    assert!(!events2.iter().any(|e| matches!(e.kind, EventKind::MessageCompleted(_))));
-    assert!(matches!(&events2.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError));
+    assert!(
+        !events2
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::MessageCompleted(_)))
+    );
+    assert!(
+        matches!(&events2.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError)
+    );
 
     // Invalid tool call JSON and duplicate call IDs fail without executing anything.
     runtime2.register_host_tool(echo_spec()).unwrap();
-    let sid3 = runtime2.create_session(session_config(profile("p2", "m"))).unwrap();
+    let sid3 = runtime2
+        .create_session(session_config(profile("p2", "m")))
+        .unwrap();
     let session3 = runtime2.session(sid3).unwrap();
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
     provider2.push(vec![
@@ -272,17 +352,33 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
             name: Some("echo".into()),
             arguments_delta: "not-json".into(),
         }),
-        Ok(axiom_core::StreamChunk::Usage { usage: axiom_core::Usage::default() }),
-        Ok(axiom_core::StreamChunk::Finish { reason: axiom_core::FinishReason::ToolCalls }),
+        Ok(axiom_core::StreamChunk::Usage {
+            usage: axiom_core::Usage::default(),
+        }),
+        Ok(axiom_core::StreamChunk::Finish {
+            reason: axiom_core::FinishReason::ToolCalls,
+        }),
     ]);
     session3.submit(TurnInput { text: "bad".into() }).unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
-    assert!(matches!(&events3.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError));
-    assert!(!events3.iter().any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_))));
-    assert!(!events3.iter().any(|e| matches!(e.kind, EventKind::ToolCompleted(_))));
+    assert!(
+        matches!(&events3.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError)
+    );
+    assert!(
+        !events3
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+    );
+    assert!(
+        !events3
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ToolCompleted(_)))
+    );
     assert!(session3.export_messages().is_empty());
 
-    let sid4 = runtime2.create_session(session_config(profile("p2", "m"))).unwrap();
+    let sid4 = runtime2
+        .create_session(session_config(profile("p2", "m")))
+        .unwrap();
     let session4 = runtime2.session(sid4).unwrap();
     let mut pump4 = Pump::new(session4.subscribe(0).unwrap());
     provider2.push(vec![
@@ -298,12 +394,20 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
             name: Some("echo".into()),
             arguments_delta: "{\"text\":\"b\"}".into(),
         }),
-        Ok(axiom_core::StreamChunk::Finish { reason: axiom_core::FinishReason::ToolCalls }),
+        Ok(axiom_core::StreamChunk::Finish {
+            reason: axiom_core::FinishReason::ToolCalls,
+        }),
     ]);
     session4.submit(TurnInput { text: "dup".into() }).unwrap();
     let events4 = collect_terminal(&mut pump4, Duration::from_secs(3)).await;
-    assert!(matches!(&events4.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError));
-    assert!(!events4.iter().any(|e| matches!(e.kind, EventKind::ToolCompleted(_))));
+    assert!(
+        matches!(&events4.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError)
+    );
+    assert!(
+        !events4
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ToolCompleted(_)))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -315,13 +419,19 @@ async fn cancel_during_backoff_and_panic_recovery() {
     let provider = ScriptedProvider::new("p");
     let runtime = runtime_with(cfg);
     runtime.register_provider(provider.clone()).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     let mut err = ProviderError::http(429, "slow down");
     err.retry_after_ms = Some(10_000);
     provider.push(error_items(err));
-    let turn = session.submit(TurnInput { text: "backoff".into() }).unwrap();
+    let turn = session
+        .submit(TurnInput {
+            text: "backoff".into(),
+        })
+        .unwrap();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
         if matches!(event.kind, EventKind::ProviderRetry(_)) {
@@ -332,18 +442,27 @@ async fn cancel_during_backoff_and_panic_recovery() {
     session.cancel(turn).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(2)).await;
     assert!(started.elapsed() < Duration::from_secs(2));
-    assert!(matches!(events.last().unwrap().kind, EventKind::TurnCancelled(_)));
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCancelled(_)
+    ));
     assert_eq!(provider.request_count(), 1);
 
     // Panic in the provider task is turned into turn.failed/internal and does not leave busy.
     let provider2 = ScriptedProvider::new("p2");
     let runtime2 = runtime_with(turn_config());
     runtime2.register_provider(provider2.clone()).unwrap();
-    let sid2 = runtime2.create_session(session_config(profile("p2", "m"))).unwrap();
+    let sid2 = runtime2
+        .create_session(session_config(profile("p2", "m")))
+        .unwrap();
     let session2 = runtime2.session(sid2).unwrap();
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     provider2.push_panic();
-    session2.submit(TurnInput { text: "panic".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "panic".into(),
+        })
+        .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     match &events2.last().unwrap().kind {
         EventKind::TurnFailed(d) => assert_eq!(d.error.code, ErrorCode::Internal),
@@ -351,8 +470,18 @@ async fn cancel_during_backoff_and_panic_recovery() {
     }
     assert!(session2.export_messages().is_empty());
     provider2.push(text_items("recovered", 1, 1));
-    session2.submit(TurnInput { text: "again".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "again".into(),
+        })
+        .unwrap();
     let events3 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
-    assert!(matches!(events3.last().unwrap().kind, EventKind::TurnCompleted(_)));
-    assert_eq!(session2.export_messages().last().unwrap().text(), "recovered");
+    assert!(matches!(
+        events3.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+    assert_eq!(
+        session2.export_messages().last().unwrap().text(),
+        "recovered"
+    );
 }
