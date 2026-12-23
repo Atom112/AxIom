@@ -21,6 +21,8 @@ struct TestStore {
     appended: Mutex<Vec<(SessionId, Vec<Message>)>>,
     fail_append: AtomicBool,
     fail_delete: AtomicBool,
+    load_gate: Option<Gate>,
+    append_gate: Option<Gate>,
 }
 
 impl TestStore {
@@ -33,6 +35,9 @@ impl TestStore {
 impl SessionStore for TestStore {
     async fn load(&self, id: SessionId) -> Result<Vec<Message>> {
         self.load_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = &self.load_gate {
+            gate.wait().await;
+        }
         self.data
             .lock()
             .unwrap()
@@ -43,6 +48,9 @@ impl SessionStore for TestStore {
 
     async fn append(&self, id: SessionId, msgs: &[Message]) -> Result<()> {
         self.append_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = &self.append_gate {
+            gate.wait().await;
+        }
         if self.fail_append.load(Ordering::SeqCst) {
             return Err(AxiomError::internal("disk full"));
         }
@@ -271,4 +279,150 @@ async fn invalid_initial_messages_rejected_at_creation() {
         ErrorCode::NotFound
     );
     let _ = ToolOutput::success(1);
+}
+
+/// §2.4 cancel-vs-commit arbitration: `cancel` must reject with `invalid_state` once the turn
+/// has entered the Committing phase, and the turn must still complete exactly once.
+///
+/// `finish_commit` sets `phase = Committing` under the session lock *before* awaiting
+/// `store.append`, so parking inside `append` pins the phase at Committing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commit_phase_cancel_returns_invalid_state_and_completes_exactly_once() {
+    let gate = Gate::new();
+    let store = Arc::new(TestStore {
+        append_gate: Some(gate.clone()),
+        ..TestStore::default()
+    });
+    let provider = ScriptedProvider::new("p");
+    let runtime = Runtime::with_store(turn_config(), store.clone()).unwrap();
+    runtime.register_provider(provider.clone()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(Vec::new());
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+
+    provider.push(text_items("payload", 2, 3));
+    let turn = session
+        .submit(TurnInput {
+            text: "commit".into(),
+        })
+        .unwrap();
+
+    // Wait until the turn has reached the store append (phase is already Committing).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while store.append_calls.load(Ordering::SeqCst) < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "store.append was never called"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // The turn is inside `store.append` with phase == Committing: cancel must be rejected.
+    assert_eq!(
+        session.cancel(turn).unwrap_err().code,
+        ErrorCode::InvalidState,
+        "cancel must be rejected during the Committing phase"
+    );
+
+    // Release the append and verify the turn completes exactly once.
+    gate.release();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    let mut terminals = 0;
+    let mut last_seq = 0u64;
+    let mut completed = false;
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        assert_eq!(event.seq, last_seq + 1, "sequence must stay contiguous");
+        last_seq = event.seq;
+        if is_terminal(&event) {
+            terminals += 1;
+            completed = matches!(event.kind, EventKind::TurnCompleted(_));
+            break;
+        }
+    }
+    assert_eq!(terminals, 1, "exactly one terminal event");
+    assert!(completed, "terminal must be turn.completed");
+    assert_eq!(
+        store.append_calls.load(Ordering::SeqCst),
+        1,
+        "exactly one append"
+    );
+    assert_eq!(
+        session.export_messages().len(),
+        2,
+        "history grew by the turn"
+    );
+    assert_eq!(session.export_messages()[1].text(), "payload");
+
+    // A second cancel of the finished turn no longer reports the commit-phase rejection.
+    assert_eq!(session.cancel(turn).unwrap_err().code, ErrorCode::NotFound);
+}
+
+/// Two concurrent restores of the same session ID: exactly one wins; the loser gets
+/// `invalid_state` ("already being restored" or "already exists" — both acceptable).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_duplicate_restore_yields_single_session() {
+    let gate = Gate::new();
+    let store = Arc::new(TestStore {
+        load_gate: Some(gate.clone()),
+        ..TestStore::default()
+    });
+    let runtime = Runtime::with_store(turn_config(), store.clone()).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let prof = profile("p", "m");
+    let sid = SessionId::new(77).unwrap();
+    let history = vec![Message::user("old"), Message::assistant("old reply")];
+    store.put(sid, history.clone());
+
+    let (tx1, rx1) = std::sync::mpsc::channel::<axiom_core::Result<SessionId>>();
+    let (tx2, rx2) = std::sync::mpsc::channel::<axiom_core::Result<SessionId>>();
+    let rt1 = runtime.clone();
+    let prof1 = prof.clone();
+    let t1 = std::thread::spawn(move || {
+        let _ = tx1.send(rt1.restore_session(sid, prof1));
+    });
+    // Hold the first restore inside its gated store load; the restoring reservation is held.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while store.load_calls.load(Ordering::SeqCst) < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "first restore never reached the store load"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let rt2 = runtime.clone();
+    let prof2 = prof.clone();
+    let t2 = std::thread::spawn(move || {
+        let _ = tx2.send(rt2.restore_session(sid, prof2));
+    });
+
+    gate.release();
+    let r1 = rx1
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first restore thread hung");
+    let r2 = rx2
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second restore thread hung");
+    t1.join().unwrap();
+    t2.join().unwrap();
+
+    let ok_count = [&r1, &r2].iter().filter(|r| r.is_ok()).count();
+    assert_eq!(
+        ok_count, 1,
+        "exactly one restore wins; got {r1:?} and {r2:?}"
+    );
+    for r in [&r1, &r2] {
+        if let Err(e) = r {
+            assert_eq!(e.code, ErrorCode::InvalidState, "loser gets invalid_state");
+        }
+    }
+    assert_eq!(
+        runtime.session(sid).unwrap().export_messages(),
+        history,
+        "winner registered the restored session"
+    );
+    assert!(runtime.list_sessions().contains(&sid));
 }
