@@ -302,3 +302,146 @@ test('run resolves for the matching turn id', async () => {
   await session.close();
   await rt.shutdown();
 });
+
+test('controlled session pumps subagent child host actions', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  let childCalls = 0;
+  const childArgs = [];
+  await rt.registerAction({
+    name: 'echo-child',
+    risk: 'read',
+    description: 'Echo from the child',
+    parameters: {
+      type: 'object',
+      properties: { text: { type: 'string' } },
+      required: ['text'],
+      additionalProperties: false,
+    },
+    execute: async (args) => {
+      childCalls += 1;
+      childArgs.push(args);
+      return args.text;
+    },
+  });
+  const session = await rt.createControlledSession(
+    {
+      profile: {
+        provider_id: 'script',
+        model: 'fixture',
+        tools: ['axiom_spawn_subagent', 'echo-child'],
+      },
+    },
+    { autoAllow: ['read'] },
+  );
+  const events = [];
+  const seenChildSessions = new Set();
+  const toolDoneForSession = new Map();
+  const deferredFor = (sessionId) => {
+    let resolve;
+    const promise = new Promise((r) => { resolve = r; });
+    return { promise, resolve };
+  };
+  let childRequests = 0;
+  const emitText = async (rid, text) => {
+    await rt.providerEmit(rid, { type: 'text_delta', delta: text });
+    await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 1, output_tokens: 1 } });
+    await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+    await rt.providerComplete(rid);
+  };
+  const handleChild = async (rid, sessionId) => {
+    childRequests += 1;
+    if (childRequests === 1) {
+      const done = deferredFor(sessionId);
+      toolDoneForSession.set(sessionId, done);
+      await rt.providerEmit(rid, {
+        type: 'tool_call_delta',
+        index: 0,
+        id: 'call_child_echo',
+        name: 'echo-child',
+        arguments_delta: JSON.stringify({ text: 'from-child' }),
+      });
+      await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 1, output_tokens: 1 } });
+      await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+      await rt.providerComplete(rid);
+      // Complete the child only after the host action answered.
+      await done.promise;
+    } else {
+      await emitText(rid, 'child-answer');
+    }
+  };
+  const drive = (event) => {
+    if (event.type === 'provider.request') {
+      const rid = event.data.request_id;
+      if (event.session_id === session.id) {
+        void (async () => {
+          const request = event.data.request || {};
+          const hasToolResult = (request.messages || []).some((m) => m.role === 'tool');
+          if (!hasToolResult) {
+            await rt.providerEmit(rid, {
+              type: 'tool_call_delta',
+              index: 0,
+              id: 'call_spawn',
+              name: 'axiom_spawn_subagent',
+              arguments_delta: JSON.stringify({ task: 'do the child job' }),
+            });
+            await rt.providerEmit(rid, {
+              type: 'usage',
+              usage: { input_tokens: 2, output_tokens: 1 },
+            });
+            await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+            await rt.providerComplete(rid);
+          } else {
+            await emitText(rid, 'root-done');
+          }
+        })();
+      } else {
+        seenChildSessions.add(event.session_id);
+        void handleChild(rid, event.session_id);
+      }
+    } else if (
+      event.type === 'tool.completed'
+      && event.data.tool_call_id === 'call_child_echo'
+      && event.data.is_error === false
+    ) {
+      const done = toolDoneForSession.get(event.session_id);
+      if (done) done.resolve();
+    }
+  };
+  session.onEvent((event) => {
+    events.push(event);
+    drive(event);
+  });
+  let rejectRun;
+  const timeout = setTimeout(() => {
+    rejectRun(new Error('controlled subagent run timed out'));
+  }, 10000);
+  const runWithTimeout = Promise.race([
+    session.run({ text: 'go' }),
+    new Promise((_, reject) => {
+      rejectRun = reject;
+    }),
+  ]);
+  try {
+    const outcome = await runWithTimeout;
+    clearTimeout(timeout);
+    assert.equal(outcome.status, 'completed');
+    assert.equal(outcome.final_message.content[0].text, 'root-done');
+    assert.equal(childCalls, 1);
+    assert.deepEqual(childArgs, [{ text: 'from-child' }]);
+    assert.ok(seenChildSessions.size >= 1);
+    const types = events.map((e) => e.type);
+    assert.ok(types.includes('subagent.started'));
+    assert.ok(types.includes('subagent.finished'));
+    assert.ok(types[types.length - 1] === 'turn.completed');
+    const childEcho = events.find(
+      (e) => e.type === 'tool.completed' && e.data.tool_call_id === 'call_child_echo',
+    );
+    assert.ok(childEcho);
+    assert.equal(childEcho.data.is_error, false);
+    assert.equal(childEcho.data.result, 'from-child');
+  } finally {
+    await session.close();
+    await rt.shutdown();
+  }
+});
