@@ -86,7 +86,7 @@ Those concerns stay in the host application or integrate through tools, prompts,
 ## Getting started
 
 Prebuilt SDK archives with C/C++ headers, platform libraries, and CMake configuration are available on
-the [Releases](https://github.com/Atom112/AxIom/releases) page.
+the [Releases](https://github.com/axiom-native/AxIom/releases) page.
 
 C++ hosts can consume the SDK through CMake:
 
