@@ -266,6 +266,47 @@ with a bounded native-to-JS callback and throws `invalid_state` if a second `nex
 one is in flight. A second `providerEmit` on a full queue raises `provider_queue_full`; yield and resend
 the same chunk rather than dropping it.
 
+`createControlledSession(config, options)` wraps the session in a `ControlledSession` that pumps events
+internally and drives host actions and approvals:
+
+- Register actions with `registerAction({ name, title?, description, risk?, parameters, execute })`.
+  An omitted `risk` defaults to `'write'`. Actions run on the JS thread; a thrown error becomes a
+  failed `ToolOutput` (`internal`).
+- `options.approval` is an async `(request) => boolean` handler; `options.autoAllow` lists risks that
+  run without asking and defaults to `['read']`. A gated action with no handler, or whose handler
+  returns `false` (or throws), is never executed: the model receives a failed `ToolOutput`
+  (`permission_denied`) and can adjust, exactly like the Rust `ApprovalHook` denial described in
+  [tools-and-extensions.md](tools-and-extensions.md).
+- Submit work with `await session.run(input)`, which resolves to the turn outcome
+  (`completed`/`failed`/`cancelled`) instead of a turn ID; `submit` and `cancel` remain available for
+  fire-and-forget flows. Stream UI updates through `onEvent(listener)` (returns an unsubscribe
+  function). `setContext(text)` sets the temporary session context (see
+  [sessions-and-events.md](sessions-and-events.md)).
+- Subagent child sessions are pumped automatically: `subagent.started` on the parent stream triggers a
+  child pump, and child `tool.invocation_requested` events reach the same action registry and approval
+  handler. Call `close()` when done to stop pumps, settle pending `run` waits, and release the
+  consumer cursor.
+
+```js
+const runtime = new AgentRuntime({});
+await runtime.registerProviderBridge({ id: 'script' });
+await runtime.registerAction({
+  name: 'write_note',
+  title: 'Write note',
+  description: 'Persist a note',
+  risk: 'write',
+  parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
+  execute: async (args) => storeNote(args.text),
+});
+const session = await runtime.createControlledSession(
+  { profile: { provider_id: 'script', model: 'fixture', tools: ['write_note'] } },
+  { approval: async (request) => askUserInUi(request), autoAllow: ['read'] },
+);
+session.onEvent((event) => renderEvent(event)); // stream to the UI
+const outcome = await session.run({ text: 'save my note' });
+await session.close();
+```
+
 Electron rules:
 
 - Load `axiom-agent-node` only in the main process. Preload exposes only submit/cancel/subscribe

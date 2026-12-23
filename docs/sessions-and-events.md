@@ -57,6 +57,15 @@ Hand-written contract vectors in [`tests/contracts/`](../tests/contracts/) (`tex
 `tool-error.json`, `cancel.json`, `subagent.json`) show the exact event ordering, payloads, and history
 for each scenario.
 
+**Session context.** `Session::set_context(Option<String>)` installs a temporary system message that is
+injected into every request after the profile system prompt. It is effective for turns that start
+after the call (a running turn keeps the context it was built with) and is never persisted to committed
+history or `initial_messages` imports, so it does not appear in `export_messages`. Passing `None` or
+whitespace-only text clears it; no event is emitted for set or clear. Binding names: `set_context`
+(Rust `Session`, also `clear_context` in C++), `setContext` (Node `Session`/`ControlledSession` and
+Qt `AxiomClient`), `axiom_set_context` (Tauri command), and `axiom_session_set_context` (C ABI; see
+[`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md)).
+
 ## Event contract
 
 The event envelope is `{ schema_version: 1, seq, session_id, turn_id: u64 | null, ts_ms, type, data }`.
