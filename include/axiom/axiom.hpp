@@ -43,6 +43,7 @@ inline int32_t code_from_error_json(const std::string& json, int32_t fallback) {
     if (code == "cancelled") return AXIOM_ERROR_CANCELLED;
     if (code == "internal") return AXIOM_ERROR_INTERNAL;
     if (code == "abi_mismatch") return AXIOM_ERROR_ABI_MISMATCH;
+    if (code == "permission_denied") return AXIOM_ERROR_PERMISSION_DENIED;
     return fallback;
 }
 
