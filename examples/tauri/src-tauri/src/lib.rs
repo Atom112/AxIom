@@ -146,7 +146,7 @@ async fn drive_bridge(runtime: Runtime, data: ProviderRequestData) {
     let _ = runtime.provider_complete(id, None);
 }
 
-fn spawn_bridge_dispatch(observer_rt: Runtime, batch: &[Event]) {
+fn spawn_bridge_dispatch(observer_rt: Runtime, batch: &[std::sync::Arc<Event>]) {
     for event in batch {
         if let EventKind::ProviderRequest(data) = &event.kind {
             let runtime = observer_rt.clone();
@@ -193,7 +193,7 @@ pub fn run() {
 
     let state = AgentState::new(runtime);
     let observer_rt = state.runtime().clone();
-    state.set_event_observer(Some(Arc::new(move |batch: &[Event]| {
+    state.set_event_observer(Some(Arc::new(move |batch: &[std::sync::Arc<Event>]| {
         spawn_bridge_dispatch(observer_rt.clone(), batch);
     })));
 

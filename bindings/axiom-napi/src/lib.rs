@@ -339,8 +339,11 @@ impl NativeRuntime {
                     biased;
                     _ = stream.cancel.cancelled() => Err(AxiomError::invalid_state("event stream is closed")),
                     batch = event_stream.next_batch() => match batch {
-                        Ok(events) => serde_json::to_string(&events)
-                            .map_err(|_| AxiomError::internal("failed to serialize events")),
+                        Ok(events) => {
+                            let refs: Vec<&axiom_core::Event> = events.iter().map(|e| &**e).collect();
+                            serde_json::to_string(&refs)
+                                .map_err(|_| AxiomError::internal("failed to serialize events"))
+                        }
                         Err(e) => Err(e),
                     }
                 }

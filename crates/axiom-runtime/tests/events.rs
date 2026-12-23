@@ -1,5 +1,6 @@
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axiom_core::{BridgeConfig, ErrorCode, RequestId, StreamChunk, TurnId, TurnInput, Usage};
@@ -7,7 +8,7 @@ use axiom_core::FinishReason;
 use axiom_runtime::Runtime;
 use support::*;
 
-async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {
+async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<Arc<axiom_core::Event>> {
     let mut out = Vec::new();
     loop {
         let event = pump.next(timeout).await;
@@ -243,7 +244,7 @@ async fn subscribe_validation_resubscribe_and_eviction() {
                 break;
             }
         }
-        if events.iter().any(is_terminal) {
+        if events.iter().any(|e| is_terminal(e)) {
             break;
         }
     }
@@ -275,7 +276,7 @@ async fn subscribe_validation_resubscribe_and_eviction() {
     assert!(batch.iter().all(|e| e.seq > last_seq));
     assert_eq!(batch[0].seq, last_seq + 1);
     let last_seq2 = batch.last().unwrap().seq;
-    let terminal_seen = batch.iter().any(is_terminal);
+    let terminal_seen = batch.iter().any(|e| is_terminal(e));
     // Drop of consumer keeps unread events; resubscribe at the new high-water mark resumes.
     drop(stream2);
     if !terminal_seen {

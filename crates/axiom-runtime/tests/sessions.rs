@@ -8,7 +8,7 @@ use serde_json::json;
 use std::sync::Arc;
 use support::*;
 
-async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {
+async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<Arc<axiom_core::Event>> {
     let mut out = Vec::new();
     loop {
         let event = tokio::time::timeout(timeout, pump.next(timeout))

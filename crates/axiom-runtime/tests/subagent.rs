@@ -13,7 +13,7 @@ use axiom_core::{
 use serde_json::json;
 use support::*;
 
-async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {
+async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<Arc<axiom_core::Event>> {
     let mut out = Vec::new();
     loop {
         let event = pump.next(timeout).await;

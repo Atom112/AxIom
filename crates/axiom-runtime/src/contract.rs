@@ -4,6 +4,7 @@
 //! subscriptions, cancellation, and completions) from a JSON scenario vector.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axiom_core::{
@@ -176,7 +177,7 @@ impl Runner {
                     self.terminal_seen
                 ));
             }
-            let mut pending: Vec<(String, Event)> = Vec::new();
+            let mut pending: Vec<(String, Arc<Event>)> = Vec::new();
             let aliases: Vec<String> = self.alias_order.clone();
             for alias in &aliases {
                 if let Some(stream) = self.streams.get_mut(alias) {
@@ -232,8 +233,8 @@ impl Runner {
             .all(|alias| self.terminal_seen.contains(alias))
     }
 
-    fn handle_event(&mut self, alias: &str, event: Event) -> Result<(), String> {
-        let value = serde_json::to_value(&event).map_err(|e| e.to_string())?;
+    fn handle_event(&mut self, alias: &str, event: Arc<Event>) -> Result<(), String> {
+        let value = serde_json::to_value(&*event).map_err(|e| e.to_string())?;
         let event_type = value
             .get("type")
             .and_then(Value::as_str)

@@ -295,7 +295,7 @@ pub fn zero_retry_config() -> RuntimeConfig {
 /// Buffered event pump for interactive tests.
 pub struct Pump {
     pub stream: EventStream,
-    buf: VecDeque<Event>,
+    buf: VecDeque<Arc<Event>>,
 }
 
 impl Pump {
@@ -306,7 +306,7 @@ impl Pump {
         }
     }
 
-    pub async fn next(&mut self, timeout: Duration) -> Event {
+    pub async fn next(&mut self, timeout: Duration) -> Arc<Event> {
         if let Some(event) = self.buf.pop_front() {
             return event;
         }
@@ -322,7 +322,7 @@ impl Pump {
         &mut self,
         timeout: Duration,
         mut pred: impl FnMut(&Event) -> bool,
-    ) -> (Vec<Event>, Event) {
+    ) -> (Vec<Arc<Event>>, Arc<Event>) {
         let deadline = tokio::time::Instant::now() + timeout;
         let mut seen = Vec::new();
         loop {
@@ -343,7 +343,7 @@ impl Pump {
     }
 
     /// Non-blocking poll of buffered or bus events.
-    pub fn poll_now(&mut self) -> Option<Event> {
+    pub fn poll_now(&mut self) -> Option<Arc<Event>> {
         if let Some(event) = self.buf.pop_front() {
             return Some(event);
         }

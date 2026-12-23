@@ -21,6 +21,7 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axiom_core::event::Event;
 use axiom_core::{
     AxiomError, BridgeConfig, InvocationId, ProviderError, RequestId, Result,
     RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
@@ -327,7 +328,8 @@ pub extern "C" fn axiom_stream_poll(
         match batch {
             None => Ok(1),
             Some(events) => {
-                let json = to_json(&events)?;
+                let refs: Vec<&Event> = events.iter().map(|e| &**e).collect();
+                let json = to_json(&refs)?;
                 let ptr = to_c_string(json)?;
                 unsafe { *out_events_json = ptr };
                 Ok(0)

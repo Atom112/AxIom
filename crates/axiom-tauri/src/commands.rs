@@ -4,7 +4,7 @@ use std::sync::Arc;
 
 use axiom_core::event::Event;
 use axiom_core::{InvocationId, Result, SessionConfig, SessionId, ToolOutput, TurnId, TurnInput};
-use tauri::ipc::Channel;
+use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{State, Window};
 
 use crate::state::{AgentState, Sink};
@@ -40,10 +40,17 @@ pub async fn axiom_subscribe<R: tauri::Runtime>(
     window: Window<R>,
     session_id: u64,
     after_seq: u64,
-    on_event: Channel<Vec<Event>>,
+    on_event: Channel<InvokeResponseBody>,
 ) -> Result<()> {
     let sid = SessionId::new(session_id)?;
-    let sink: Sink = Arc::new(move |batch| on_event.send(batch).map_err(|_| ()));
+    // Serialize here (Arc batches are not `Serialize`) — byte-identical to sending the Vec directly.
+    let sink: Sink = Arc::new(move |batch| {
+        let refs: Vec<&Event> = batch.iter().map(|e| &**e).collect();
+        let json = serde_json::to_string(&refs).map_err(|_| ())?;
+        on_event
+            .send(InvokeResponseBody::Json(json))
+            .map_err(|_| ())
+    });
     state
         .subscribe_with_sink(window.label(), sid, after_seq, sink)
         .await

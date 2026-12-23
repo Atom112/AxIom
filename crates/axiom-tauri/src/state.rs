@@ -24,10 +24,10 @@ struct PendingInvocation {
 }
 
 /// Observer invoked synchronously while the single consumer task forwards a batch.
-pub type Observer = Arc<dyn Fn(&[Event]) + Send + Sync>;
+pub type Observer = Arc<dyn Fn(&[Arc<Event>]) + Send + Sync>;
 
 /// Event batch sink used by the Tauri `Channel` adapter (or test sinks).
-pub type Sink = Arc<dyn Fn(Vec<Event>) -> std::result::Result<(), ()> + Send + Sync>;
+pub type Sink = Arc<dyn Fn(Vec<Arc<Event>>) -> std::result::Result<(), ()> + Send + Sync>;
 
 #[derive(Default)]
 struct StateInner {
@@ -255,7 +255,7 @@ impl AgentState {
         drop(stream);
     }
 
-    fn observe_events(&self, window: &str, session_id: SessionId, batch: &[Event]) {
+    fn observe_events(&self, window: &str, session_id: SessionId, batch: &[Arc<Event>]) {
         let mut inner = self.lock();
         for event in batch {
             match &event.kind {

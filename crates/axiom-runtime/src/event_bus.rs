@@ -274,7 +274,7 @@ impl EventStream {
     const MAX_BATCH: usize = 64;
 
     /// Awaits the next available batch (1..=64 events) in `seq` order.
-    pub async fn next_batch(&mut self) -> Result<Vec<Event>> {
+    pub async fn next_batch(&mut self) -> Result<Vec<Arc<Event>>> {
         loop {
             let notified = self.bus.notify.notified();
             tokio::pin!(notified);
@@ -287,7 +287,7 @@ impl EventStream {
                 if let Some(batch) = st.take_batch(Self::MAX_BATCH) {
                     drop(st);
                     self.bus.notify_producers();
-                    return Ok(batch.into_iter().map(|e| (*e).clone()).collect());
+                    return Ok(batch);
                 }
             }
             notified.await;
@@ -295,7 +295,7 @@ impl EventStream {
     }
 
     /// Blocks up to `timeout` for the next batch. `timeout = 0` is non-blocking.
-    pub fn poll(&mut self, timeout: Duration) -> Result<Option<Vec<Event>>> {
+    pub fn poll(&mut self, timeout: Duration) -> Result<Option<Vec<Arc<Event>>>> {
         let deadline = Instant::now().checked_add(timeout);
         let mut st = self.bus.state.lock().unwrap_or_else(|e| e.into_inner());
         loop {
@@ -305,7 +305,7 @@ impl EventStream {
             if let Some(batch) = st.take_batch(Self::MAX_BATCH) {
                 drop(st);
                 self.bus.notify_producers();
-                return Ok(Some(batch.into_iter().map(|e| (*e).clone()).collect()));
+                return Ok(Some(batch));
             }
             if timeout.is_zero() {
                 return Ok(None);
@@ -331,7 +331,7 @@ impl EventStream {
                 if let Some(batch) = st.take_batch(Self::MAX_BATCH) {
                     drop(st);
                     self.bus.notify_producers();
-                    return Ok(Some(batch.into_iter().map(|e| (*e).clone()).collect()));
+                    return Ok(Some(batch));
                 }
                 return Ok(None);
             }
