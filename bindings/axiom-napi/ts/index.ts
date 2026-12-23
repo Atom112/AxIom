@@ -139,6 +139,7 @@ class EventIterator implements AsyncIterableIterator<AxiomEvent> {
   private streamKey: number | null = null;
   private buffer: AxiomEvent[] = [];
   private inFlight: Promise<AxiomEvent[]> | null = null;
+  private rejectInFlight: ((err: Error) => void) | null = null;
   private closed = false;
 
   constructor(private readonly native: any, private readonly sessionId: number, private readonly afterSeq: number) {}
@@ -155,8 +156,10 @@ class EventIterator implements AsyncIterableIterator<AxiomEvent> {
   private pull(): Promise<AxiomEvent[]> {
     const key = this.ensureStream();
     const promise = new Promise<AxiomEvent[]>((resolve, reject) => {
+      this.rejectInFlight = reject;
       try {
         callNative(() => this.native.nextStreamBatch(key, (_nativeErr: unknown, errorJson: string | null, batchJson: string | null) => {
+        if (this.rejectInFlight === reject) this.rejectInFlight = null;
         if (errorJson !== null && errorJson !== undefined) {
           reject(nativeError(errorJson));
           return;
@@ -173,6 +176,7 @@ class EventIterator implements AsyncIterableIterator<AxiomEvent> {
         }
         }));
       } catch (err) {
+        if (this.rejectInFlight === reject) this.rejectInFlight = null;
         reject(translateNativeError(err));
       }
     });
@@ -206,6 +210,13 @@ class EventIterator implements AsyncIterableIterator<AxiomEvent> {
   async return(): Promise<IteratorResult<AxiomEvent>> {
     this.closed = true;
     this.buffer = [];
+    const rejectInFlight = this.rejectInFlight;
+    this.rejectInFlight = null;
+    if (rejectInFlight !== null) {
+      // The native callback may never run (e.g. tsfn delivery failed); settle the
+      // in-flight pull so its promise cannot hang forever.
+      rejectInFlight(invalidState('event stream is closed'));
+    }
     if (this.streamKey !== null) {
       const key = this.streamKey;
       this.streamKey = null;
