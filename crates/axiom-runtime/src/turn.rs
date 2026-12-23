@@ -692,6 +692,29 @@ enum AttemptFailure {
     Cancelled,
 }
 
+/// Cleans up a failed provider attempt: drops its chunk stream (if one was started),
+/// removes its bridge registration, then classifies the outcome. An `error` of `None`
+/// means the attempt aborted without an error (cancellation) and always classifies as
+/// [`AttemptFailure::Cancelled`].
+fn fail_attempt(
+    state: &TurnState<'_>,
+    bridge_req_id: Option<RequestId>,
+    chunk_stream: Option<ChunkStream>,
+    error: Option<AxiomError>,
+) -> AttemptFailure {
+    drop(chunk_stream);
+    if let Some(id) = bridge_req_id {
+        bridge::remove_bridge_request(&state.inner.bridge, id);
+    }
+    match error {
+        Some(e) if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() => {
+            AttemptFailure::Cancelled
+        }
+        Some(e) => AttemptFailure::Failed(e),
+        None => AttemptFailure::Cancelled,
+    }
+}
+
 async fn run_provider_attempt(
     state: &TurnState<'_>,
     request: &ChatRequest,
@@ -755,12 +778,7 @@ async fn run_provider_attempt(
             )
             .await
             {
-                bridge::remove_bridge_request(&state.inner.bridge, req_id);
-                return Err(if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
-                    AttemptFailure::Cancelled
-                } else {
-                    AttemptFailure::Failed(e)
-                });
+                return Err(fail_attempt(state, bridge_req_id, None, Some(e)));
             }
             Ok(bridge::bridge_chunk_stream(
                 data_rx,
@@ -781,11 +799,7 @@ async fn run_provider_attempt(
             let next = tokio::select! {
                 biased;
                 _ = state.cancel.cancelled() => {
-                    drop(chunk_stream);
-                    if let Some(id) = bridge_req_id {
-                        bridge::remove_bridge_request(&state.inner.bridge, id);
-                    }
-                    return Err(AttemptFailure::Cancelled);
+                    return Err(fail_attempt(state, bridge_req_id, Some(chunk_stream), None));
                 }
                 next = chunk_stream.next() => next,
             };
@@ -814,17 +828,12 @@ async fn run_provider_attempt(
                             {
                                 Ok(_) => {}
                                 Err(e) => {
-                                    drop(chunk_stream);
-                                    if let Some(id) = bridge_req_id {
-                                        bridge::remove_bridge_request(&state.inner.bridge, id);
-                                    }
-                                    return Err(if e.code == ErrorCode::Cancelled
-                                        || state.cancel.is_cancelled()
-                                    {
-                                        AttemptFailure::Cancelled
-                                    } else {
-                                        AttemptFailure::Failed(e)
-                                    });
+                                    return Err(fail_attempt(
+                                        state,
+                                        bridge_req_id,
+                                        Some(chunk_stream),
+                                        Some(e),
+                                    ));
                                 }
                             }
                         }
@@ -840,17 +849,12 @@ async fn run_provider_attempt(
                             {
                                 Ok(_) => {}
                                 Err(e) => {
-                                    drop(chunk_stream);
-                                    if let Some(id) = bridge_req_id {
-                                        bridge::remove_bridge_request(&state.inner.bridge, id);
-                                    }
-                                    return Err(if e.code == ErrorCode::Cancelled
-                                        || state.cancel.is_cancelled()
-                                    {
-                                        AttemptFailure::Cancelled
-                                    } else {
-                                        AttemptFailure::Failed(e)
-                                    });
+                                    return Err(fail_attempt(
+                                        state,
+                                        bridge_req_id,
+                                        Some(chunk_stream),
+                                        Some(e),
+                                    ));
                                 }
                             }
                         }
@@ -872,10 +876,7 @@ async fn run_provider_attempt(
                 }
                 Some(Err(error)) => {
                     if state.cancel.is_cancelled() {
-                        if let Some(id) = bridge_req_id {
-                            bridge::remove_bridge_request(&state.inner.bridge, id);
-                        }
-                        return Err(AttemptFailure::Cancelled);
+                        return Err(fail_attempt(state, bridge_req_id, Some(chunk_stream), None));
                     }
                     attempt_error = Some(error);
                     break;
