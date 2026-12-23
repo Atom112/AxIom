@@ -923,3 +923,88 @@ async fn parent_panic_emits_subagent_finished_before_turn_failed() {
         1
     );
 }
+
+/// A child that keeps requesting tool calls past its iteration cap finishes with
+/// `MaxIterations`, which the parent observes as `subagent.finished(status=failed)` plus a
+/// `tool.completed` failure carrying `invalid_state` / `subagent_max_iterations`.
+///
+/// Profile sharing constraint: the child inherits the parent's `max_iterations` and overrides
+/// cannot change it, so the cap must be high enough for the parent to finish its own post-tool
+/// iteration. With `max_iterations = 2` the parent completes via "handled" on iteration 2,
+/// while the child — whose every provider round returns tool calls — hits the cap at the end
+/// of iteration 2 (2 >= 2) and never gets a third request.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn child_max_iterations_fails_with_subagent_max_iterations() {
+    let child_requests = Arc::new(AtomicUsize::new(0));
+    let counter = child_requests.clone();
+    let provider = Arc::new(RuleProvider {
+        id: "p".into(),
+        rules: Box::new(move |req| {
+            if req.model == "child" {
+                counter.fetch_add(1, Ordering::SeqCst);
+                // The child always wants another tool round; it can never finish.
+                tool_items("call_1", "echo", &json!({ "text": "again" }), 1, 1)
+            } else if has_tool_message(req) {
+                // Parent after the subagent tool result: reply with plain text and complete.
+                text_items("handled", 1, 1)
+            } else {
+                // Parent's first request: spawn the child.
+                spawn_call("endless", Some(json!({ "model": "child" })))
+            }
+        }),
+    });
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider).unwrap();
+    // "echo" must exist so the child's tool phase can execute its requested call.
+    runtime.register_tool(SimpleTool::echo_success()).unwrap();
+    let mut prof = profile("p", "parent");
+    prof.tools = Some(vec!["axiom_spawn_subagent".into(), "echo".into()]);
+    prof.max_iterations = 2;
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    session
+        .submit(TurnInput {
+            text: "delegate".into(),
+        })
+        .unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(5)).await;
+
+    let finished_index = events
+        .iter()
+        .position(|e| matches!(&e.kind, EventKind::SubagentFinished(d) if d.status == SubagentFinishedStatus::Failed))
+        .expect("subagent.finished(failed) on the parent stream");
+    let tool_error_index = events
+        .iter()
+        .position(|e| {
+            matches!(
+                &e.kind,
+                EventKind::ToolCompleted(d)
+                    if d.output.is_error
+                        && d.output.error.as_ref().unwrap().code == ErrorCode::InvalidState
+                        && d.output.error.as_ref().unwrap().message == "subagent_max_iterations"
+            )
+        })
+        .expect("tool.completed with subagent_max_iterations failure");
+    assert!(
+        finished_index < tool_error_index,
+        "subagent.finished(failed) precedes its tool.completed failure"
+    );
+    assert!(
+        matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
+        "parent turn still completes"
+    );
+    assert_eq!(
+        session.export_messages().last().unwrap().text(),
+        "handled",
+        "parent history ends with its own final reply"
+    );
+
+    // The child consumed exactly its two inherited iterations: both returned tool calls, and
+    // the cap check (2 >= 2) ended the turn without granting a third provider request.
+    assert_eq!(
+        child_requests.load(Ordering::SeqCst),
+        2,
+        "child stops at its inherited iteration cap"
+    );
+}

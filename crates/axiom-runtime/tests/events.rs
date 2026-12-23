@@ -290,3 +290,320 @@ async fn subscribe_validation_resubscribe_and_eviction() {
     assert!(runtime.list_sessions().is_empty());
     let _ = TurnId::new(1).unwrap();
 }
+
+/// FIFO activation under backpressure: with `event_capacity = 4` and no consumer yet, the
+/// first turn's production pauses when the queue fills; the queued second turn activates only
+/// after the first turn's terminal event released the active slot, and the merged stream stays
+/// contiguous.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn fifo_queue_activates_next_turn_only_after_terminal_and_keeps_seq_contiguous() {
+    let mut cfg = turn_config();
+    cfg.event_capacity = 4;
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(cfg);
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime
+        .create_session(session_config(fifo_profile("p")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    // One script per turn: the queue pops in FIFO activation order.
+    provider.push(text_items("first reply", 1, 1));
+    provider.push(text_items("second reply", 1, 1));
+    let t1 = session.submit(TurnInput { text: "one".into() }).unwrap();
+    let t2 = session.submit(TurnInput { text: "two".into() }).unwrap();
+    assert_eq!(t1.get(), 1);
+    assert_eq!(t2.get(), 2);
+
+    // Subscribe only after both submissions; draining unblocks the paused producer.
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    let mut events = Vec::new();
+    let mut terminals = 0;
+    while terminals < 2 {
+        let event = pump.next(Duration::from_secs(3)).await;
+        if is_terminal(&event) {
+            terminals += 1;
+        }
+        events.push(event);
+    }
+
+    let seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
+    let expected: Vec<u64> = (1..=seqs.len() as u64).collect();
+    assert_eq!(
+        seqs, expected,
+        "merged stream must be contiguous from seq 1"
+    );
+    assert_eq!(terminals, 2, "exactly two terminal events");
+    let terminal_events: Vec<&axiom_core::Event> =
+        events.iter().filter(|e| is_terminal(e)).collect();
+    for terminal in &terminal_events {
+        assert!(matches!(
+            terminal.kind,
+            axiom_core::EventKind::TurnCompleted(_)
+        ));
+    }
+    assert_eq!(
+        terminal_events[0].turn_id,
+        Some(t1),
+        "turn 1 terminal comes first"
+    );
+    assert_eq!(
+        terminal_events[1].turn_id,
+        Some(t2),
+        "turn 2 terminal comes second"
+    );
+    let t1_terminal_seq = terminal_events[0].seq;
+    let t2_started_seq = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            axiom_core::EventKind::TurnStarted(d) if d.turn_id == t2 => Some(e.seq),
+            _ => None,
+        })
+        .expect("turn 2 started");
+    assert!(
+        t2_started_seq > t1_terminal_seq,
+        "turn 2 activates only after turn 1's terminal (got started={} terminal={})",
+        t2_started_seq,
+        t1_terminal_seq
+    );
+    assert_eq!(
+        events
+            .iter()
+            .filter(|e| matches!(e.kind, axiom_core::EventKind::TurnStarted(_)))
+            .count(),
+        2
+    );
+    assert_eq!(provider.request_count(), 2, "both turns reach the provider");
+    let texts: Vec<String> = provider
+        .requests()
+        .iter()
+        .map(|r| r.messages.last().unwrap().text().to_owned())
+        .collect();
+    assert_eq!(
+        texts,
+        vec!["one".to_owned(), "two".to_owned()],
+        "FIFO request order"
+    );
+    assert_eq!(session.export_messages().len(), 4);
+    assert_eq!(session.export_messages()[3].text(), "second reply");
+}
+
+/// Eviction protection: a cursor parked on unread events pins them in the bounded queue; a
+/// producer that needs a slot stalls (§2.1 pause) and may evict only events the cursor has
+/// already consumed, so draining from the parked cursor never sees a seq gap.
+///
+/// Pinned from `event_bus.rs`: `evict` pops the front only while `front.seq < protect_seq`,
+/// where `protect_seq` is the active cursor's `next_seq`. The bridge's mpsc channel has the
+/// same capacity as the bus, so a full channel (rejected `provider_emit`) is the deterministic
+/// signal that the turn task is parked inside an emit.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn eviction_never_drops_events_an_unconsumed_cursor_still_needs() {
+    let mut cfg = turn_config();
+    cfg.event_capacity = 4;
+    let runtime = runtime_with(cfg);
+    runtime
+        .register_provider_bridge(BridgeConfig {
+            id: "script".into(),
+        })
+        .unwrap();
+    let mut prof = profile("script", "fixture");
+    prof.tools = Some(Vec::new());
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+
+    // Push a chunk, retrying until the request exists and the channel has room.
+    async fn push_chunk(runtime: &Runtime, id: RequestId, chunk: StreamChunk) {
+        let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+        loop {
+            match runtime.provider_emit(id, chunk.clone()) {
+                Ok(()) => return,
+                Err(e) if e.code == ErrorCode::NotFound || e.code == ErrorCode::InvalidState => {
+                    assert!(
+                        tokio::time::Instant::now() < deadline,
+                        "chunk push never accepted"
+                    );
+                    tokio::time::sleep(Duration::from_millis(2)).await;
+                }
+                Err(e) => panic!("emit failed: {e}"),
+            }
+        }
+    }
+
+    // Turn 1 with no consumer: the bus fills with session.created/turn.started/
+    // iteration.started/provider.request (seqs 1..=4) and the producer parks on the seq-5
+    // text delta emit; nothing is evictable (no consumer -> protect = high water + 1).
+    let _turn1 = session.submit(TurnInput { text: "one".into() }).unwrap();
+    let req1 = RequestId::new(1).unwrap();
+    for i in 0..4 {
+        push_chunk(
+            &runtime,
+            req1,
+            StreamChunk::TextDelta {
+                delta: format!("c{i}"),
+            },
+        )
+        .await;
+    }
+    push_chunk(
+        &runtime,
+        req1,
+        StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+        },
+    )
+    .await;
+    // The turn task has consumed only the first chunk and is parked inside the seq-5 emit, so
+    // the channel is full and the Finish chunk cannot be accepted yet.
+    assert_eq!(
+        runtime
+            .provider_emit(
+                req1,
+                StreamChunk::Finish {
+                    reason: FinishReason::Stop
+                }
+            )
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidState,
+        "producer must be parked: channel full while the bus holds only unread events"
+    );
+
+    // Subscribe at 0 and read exactly the first batch; the cursor now sits at seq 5 with the
+    // queue fully drained of 1..=4.
+    let mut stream = session.subscribe(0).unwrap();
+    let first = stream.next_batch().await.unwrap();
+    let seqs: Vec<u64> = first.iter().map(|e| e.seq).collect();
+    assert_eq!(
+        seqs,
+        vec![1, 2, 3, 4],
+        "first batch is exactly the capacity"
+    );
+    drop(first);
+
+    // Advancing the cursor unblocks the producer: 1..=4 become evictable, the four deltas and
+    // the usage chunk drain, and the finish chunk is finally accepted.
+    push_chunk(
+        &runtime,
+        req1,
+        StreamChunk::Finish {
+            reason: FinishReason::Stop,
+        },
+    )
+    .await;
+    runtime.provider_complete(req1, None).unwrap();
+    let mut last_seq = 4u64;
+    let mut turn1_terminal = None;
+    loop {
+        let batch = stream.next_batch().await.unwrap();
+        for event in batch {
+            assert_eq!(
+                event.seq,
+                last_seq + 1,
+                "event dropped that the cursor still needed"
+            );
+            last_seq = event.seq;
+            if is_terminal(&event) {
+                turn1_terminal = Some(event);
+            }
+        }
+        if turn1_terminal.is_some() {
+            break;
+        }
+    }
+    assert!(matches!(
+        turn1_terminal.unwrap().kind,
+        axiom_core::EventKind::TurnCompleted(_)
+    ));
+    assert_eq!(
+        session.export_messages()[1].text(),
+        "c0c1c2c3",
+        "all four deltas survived the park"
+    );
+
+    // Turn 2 with the cursor parked mid-stream: turn 2 fills the queue with its own first
+    // four events (turn.started/iteration.started/provider.request/delta), then its next
+    // emit stalls because every queued event is one the cursor still needs (seq >= 11).
+    session.submit(TurnInput { text: "two".into() }).unwrap();
+    let req2 = RequestId::new(2).unwrap();
+    for i in 0..4 {
+        push_chunk(
+            &runtime,
+            req2,
+            StreamChunk::TextDelta {
+                delta: format!("d{i}"),
+            },
+        )
+        .await;
+    }
+    push_chunk(
+        &runtime,
+        req2,
+        StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+        },
+    )
+    .await;
+    push_chunk(
+        &runtime,
+        req2,
+        StreamChunk::Finish {
+            reason: FinishReason::Stop,
+        },
+    )
+    .await;
+    runtime.provider_complete(req2, None).unwrap();
+    // The producer holds every chunk it needs, yet cannot commit while the cursor is parked:
+    // the stall is the contract's pause, not a drop.
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    assert_eq!(
+        session.export_messages().len(),
+        2,
+        "turn 2 must not commit while the cursor still needs queued events"
+    );
+
+    // Draining from the parked cursor delivers everything with no gaps: the producer resumes,
+    // evicting only the prefix the cursor has consumed.
+    let mut turn2_terminal = None;
+    loop {
+        let batch = stream.next_batch().await.unwrap();
+        for event in batch {
+            assert_eq!(
+                event.seq,
+                last_seq + 1,
+                "event dropped that the cursor still needed"
+            );
+            last_seq = event.seq;
+            if is_terminal(&event) {
+                turn2_terminal = Some(event);
+            }
+        }
+        if turn2_terminal.is_some() {
+            break;
+        }
+    }
+    assert!(matches!(
+        turn2_terminal.unwrap().kind,
+        axiom_core::EventKind::TurnCompleted(_)
+    ));
+    assert_eq!(
+        session.export_messages()[3].text(),
+        "d0d1d2d3",
+        "all four deltas survived the eviction pressure"
+    );
+    let final_seq = last_seq;
+
+    // The consumed prefix was evicted (cursor 0 is too old), but nothing the cursor needed:
+    // resubscribing at the high-water mark works and finds nothing pending.
+    drop(stream);
+    assert_eq!(
+        session.subscribe(0).unwrap_err().code,
+        ErrorCode::InvalidState
+    );
+    let mut replay = session.subscribe(final_seq).unwrap();
+    assert!(replay.poll(Duration::ZERO).unwrap().is_none());
+}
