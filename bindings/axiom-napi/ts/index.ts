@@ -4,76 +4,25 @@ declare const require: any;
 declare const __dirname: string;
 declare const process: any;
 
-export type JsonObject = { [key: string]: any };
+import type {
+  BridgeConfig,
+  Message,
+  ProviderError,
+  RuntimeConfig,
+  SessionConfig,
+  StreamChunk,
+  ToolHandler,
+  ToolOutput,
+  ToolSpec,
+  TurnInput,
+} from './types';
+import type { AxiomEvent } from './events';
+import { ActionRegistry, ControlledSession } from './control';
+import type { ActionDefinition, ControlOptions } from './control';
 
-export interface RuntimeConfig {
-  worker_threads?: number;
-  event_capacity?: number;
-  max_subagent_depth?: number;
-  max_concurrent_subagents?: number;
-  providers?: ProviderConfig[];
-  retry?: { max_retries?: number; base_delay_ms?: number; max_delay_ms?: number };
-  diagnostics?: boolean;
-}
-
-export interface ProviderConfig {
-  id: string;
-  kind: 'openai-compatible' | 'anthropic';
-  api_key: string;
-  base_url?: string;
-  headers?: Record<string, string>;
-  preserve_thinking?: boolean;
-}
-
-export interface BridgeConfig { id: string; }
-export interface TurnInput { text: string; }
-export interface ToolSpec { name: string; description: string; parameters: JsonObject; }
-export interface ToolContext {
-  session_id: number;
-  turn_id: number;
-  invocation_id: number;
-  tool_call_id: string;
-}
-export type ToolHandler = (args: any, ctx: ToolContext) => Promise<any> | any;
-export interface ToolOutputSuccess { is_error: false; result: any; }
-export interface ToolOutputFailure { is_error: true; error: { code: string; message: string }; }
-export type ToolOutput = ToolOutputSuccess | ToolOutputFailure;
-export type StreamChunk = JsonObject;
-export interface ProviderError {
-  code: 'provider_error';
-  message: string;
-  status?: number;
-  network?: boolean;
-  retry_after_ms?: number;
-}
-export interface Message {
-  role: 'system' | 'user' | 'assistant' | 'tool';
-  content: Array<{ type: 'text'; text: string }>;
-  tool_calls: Array<{ id: string; name: string; arguments: any }>;
-  tool_call_id?: string;
-  name?: string;
-  anthropic_blocks?: any[];
-}
-export interface AgentProfile {
-  provider_id: string;
-  model: string;
-  system_prompt?: string;
-  params?: JsonObject;
-  tools?: string[];
-  max_iterations?: number;
-  tool_concurrency?: number;
-  turn_policy?: 'reject' | 'fifo';
-}
-export interface SessionConfig { profile: AgentProfile; initial_messages?: Message[]; }
-export interface Event {
-  schema_version: 1;
-  seq: number;
-  session_id: number;
-  turn_id: number | null;
-  ts_ms: number;
-  type: string;
-  data: any;
-}
+export * from './types';
+export * from './events';
+export * from './control';
 
 function platformTriple(): string {
   const platform = process.platform as string;
@@ -180,10 +129,16 @@ function invalidState(message: string): Error {
   return err;
 }
 
-class EventIterator implements AsyncIterableIterator<Event> {
+function invalidArgument(message: string): Error {
+  const err: any = new Error(message);
+  err.code = 'invalid_argument';
+  return err;
+}
+
+class EventIterator implements AsyncIterableIterator<AxiomEvent> {
   private streamKey: number | null = null;
-  private buffer: Event[] = [];
-  private inFlight: Promise<Event[]> | null = null;
+  private buffer: AxiomEvent[] = [];
+  private inFlight: Promise<AxiomEvent[]> | null = null;
   private closed = false;
 
   constructor(private readonly native: any, private readonly sessionId: number, private readonly afterSeq: number) {}
@@ -197,9 +152,9 @@ class EventIterator implements AsyncIterableIterator<Event> {
     return key;
   }
 
-  private pull(): Promise<Event[]> {
+  private pull(): Promise<AxiomEvent[]> {
     const key = this.ensureStream();
-    const promise = new Promise<Event[]>((resolve, reject) => {
+    const promise = new Promise<AxiomEvent[]>((resolve, reject) => {
       try {
         callNative(() => this.native.nextStreamBatch(key, (_nativeErr: unknown, errorJson: string | null, batchJson: string | null) => {
         if (errorJson !== null && errorJson !== undefined) {
@@ -212,7 +167,7 @@ class EventIterator implements AsyncIterableIterator<Event> {
         }
         try {
           const parsed = JSON.parse(batchJson);
-          resolve(Array.isArray(parsed) ? parsed as Event[] : []);
+          resolve(Array.isArray(parsed) ? parsed as AxiomEvent[] : []);
         } catch {
           reject(invalidState('invalid event batch JSON'));
         }
@@ -226,11 +181,11 @@ class EventIterator implements AsyncIterableIterator<Event> {
     return promise;
   }
 
-  async next(): Promise<IteratorResult<Event>> {
+  async next(): Promise<IteratorResult<AxiomEvent>> {
     if (this.closed) return { done: true, value: undefined as any };
     if (this.inFlight !== null) throw invalidState('event iterator already has a next in flight');
     if (this.buffer.length > 0) {
-      return { done: false, value: this.buffer.shift() as Event };
+      return { done: false, value: this.buffer.shift() as AxiomEvent };
     }
     const pending = this.pull();
     this.inFlight = pending;
@@ -239,7 +194,7 @@ class EventIterator implements AsyncIterableIterator<Event> {
       if (this.closed) return { done: true, value: undefined as any };
       if (batch.length === 0) return { done: true, value: undefined as any };
       this.buffer = batch;
-      return { done: false, value: this.buffer.shift() as Event };
+      return { done: false, value: this.buffer.shift() as AxiomEvent };
     } catch (err) {
       if (this.closed) return { done: true, value: undefined as any };
       throw err;
@@ -248,7 +203,7 @@ class EventIterator implements AsyncIterableIterator<Event> {
     }
   }
 
-  async return(): Promise<IteratorResult<Event>> {
+  async return(): Promise<IteratorResult<AxiomEvent>> {
     this.closed = true;
     this.buffer = [];
     if (this.streamKey !== null) {
@@ -263,12 +218,12 @@ class EventIterator implements AsyncIterableIterator<Event> {
     return { done: true, value: undefined as any };
   }
 
-  async throw(err?: any): Promise<IteratorResult<Event>> {
+  async throw(err?: unknown): Promise<IteratorResult<AxiomEvent>> {
     await this.return();
     throw err;
   }
 
-  [Symbol.asyncIterator](): AsyncIterableIterator<Event> {
+  [Symbol.asyncIterator](): AsyncIterableIterator<AxiomEvent> {
     return this;
   }
 }
@@ -284,7 +239,11 @@ export class Session {
     return callNative(() => this.native.cancel(this.id, turnId));
   }
 
-  events(afterSeq: number = 0): AsyncIterableIterator<Event> {
+  async setContext(text: string | null): Promise<void> {
+    return callNative(() => this.native.setSessionContext(this.id, text));
+  }
+
+  events(afterSeq: number = 0): AsyncIterableIterator<AxiomEvent> {
     return new EventIterator(this.native, this.id, afterSeq);
   }
 
@@ -295,6 +254,7 @@ export class Session {
 
 export class AgentRuntime {
   private readonly native: any;
+  private readonly actions = new ActionRegistry();
 
   constructor(config: RuntimeConfig = {}) {
     const binding = loadNative();
@@ -304,6 +264,14 @@ export class AgentRuntime {
   async createSession(config: SessionConfig): Promise<Session> {
     const id = callNative(() => this.native.createSession(config));
     return new Session(this.native, id);
+  }
+
+  async createControlledSession(
+    config: SessionConfig,
+    options: ControlOptions = {},
+  ): Promise<ControlledSession> {
+    const session = await this.createSession(config);
+    return new ControlledSession(session, this.native, this.actions, options);
   }
 
   session(id: number): Session {
@@ -350,6 +318,30 @@ export class AgentRuntime {
 
   async unregisterTool(name: string): Promise<void> {
     callNative(() => this.native.unregisterTool(name));
+  }
+
+  async registerAction(action: ActionDefinition): Promise<void> {
+    if (typeof action.name !== 'string' || action.name.trim().length === 0) {
+      throw invalidArgument('action name must not be empty');
+    }
+    if (
+      typeof action.parameters !== 'object'
+      || action.parameters === null
+      || Array.isArray(action.parameters)
+    ) {
+      throw invalidArgument('action parameters must be a JSON object');
+    }
+    await this.registerHostTool({
+      name: action.name,
+      description: action.description,
+      parameters: action.parameters,
+    });
+    this.actions.set(action);
+  }
+
+  async unregisterAction(name: string): Promise<void> {
+    await this.unregisterTool(name);
+    this.actions.delete(name);
   }
 
   async registerProviderBridge(config: BridgeConfig): Promise<void> {

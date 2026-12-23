@@ -21,7 +21,7 @@ fn ref_schema(full: &Value, name: &str) -> Value {
 
 #[test]
 fn error_code_numeric_mapping_is_bijective() {
-    assert_eq!(ErrorCode::ALL.len(), 8);
+    assert_eq!(ErrorCode::ALL.len(), 9);
     let mut numeric = std::collections::HashSet::new();
     let mut names = std::collections::HashSet::new();
     for code in ErrorCode::ALL {
@@ -33,7 +33,7 @@ fn error_code_numeric_mapping_is_bijective() {
         assert_eq!(encoded, Value::String(code.as_str().to_owned()));
         assert_eq!(serde_json::from_value::<ErrorCode>(encoded).unwrap(), code);
     }
-    for unknown in [0, 1, -9, i32::MAX, i32::MIN] {
+    for unknown in [0, 1, -10, i32::MAX, i32::MIN] {
         assert_eq!(ErrorCode::from_i32(unknown), None);
     }
     assert_eq!(ErrorCode::from_code("unknown"), None);
@@ -46,6 +46,7 @@ fn error_code_numeric_mapping_is_bijective() {
     assert_eq!(ErrorCode::Cancelled.to_i32(), -6);
     assert_eq!(ErrorCode::Internal.to_i32(), -7);
     assert_eq!(ErrorCode::AbiMismatch.to_i32(), -8);
+    assert_eq!(ErrorCode::PermissionDenied.to_i32(), -9);
 }
 
 #[test]

@@ -253,6 +253,19 @@ impl NativeRuntime {
     }
 
     #[napi]
+    pub fn set_session_context(
+        &self,
+        env: Env,
+        session_id: f64,
+        context: Option<String>,
+    ) -> NapiResult<()> {
+        let raw = map_err(&env, safe_id(session_id, "session_id"))?;
+        let sid = map_err(&env, SessionId::new(raw))?;
+        let session = map_err(&env, self.runtime.session(sid))?;
+        map_err(&env, session.set_context(context))
+    }
+
+    #[napi]
     pub fn subscribe(&self, env: Env, session_id: f64, after_seq: Option<f64>) -> NapiResult<f64> {
         let session_id = map_err(&env, safe_id(session_id, "session_id"))?;
         let session_id = map_err(&env, SessionId::new(session_id))?;

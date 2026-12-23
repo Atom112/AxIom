@@ -8,6 +8,7 @@ pub mod contract;
 mod bridge;
 mod event_bus;
 mod extensions;
+pub mod host;
 mod invocation;
 mod iteration;
 mod runtime;

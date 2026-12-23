@@ -41,6 +41,12 @@ int main() {
     auto first = stream.poll(1000);
     CHECK(first.is_ok());
     CHECK(first->find("session.created") != std::string::npos);
+    // Session context can be set and cleared without starting a turn.
+    CHECK(session.set_context("APP-STATE").is_ok());
+    CHECK(session.clear_context().is_ok());
+    axiom::Session empty_session;
+    CHECK(empty_session.set_context("x").code == AXIOM_ERROR_INVALID_STATE);
+    CHECK(empty_session.clear_context().code == AXIOM_ERROR_INVALID_STATE);
     // Timeout: code 1, no value, empty error.
     auto timeout = stream.poll(0);
     CHECK(timeout.code == AXIOM_POLL_TIMEOUT);

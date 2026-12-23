@@ -63,6 +63,7 @@ pub(crate) struct SessionInner {
     pub deleting: bool,
     pub deleted: bool,
     pub outcomes: HashMap<TurnId, oneshot::Sender<TurnOutcome>>,
+    pub context: Option<String>,
 }
 
 pub(crate) struct SessionState {
@@ -105,6 +106,7 @@ impl SessionState {
                 deleting: false,
                 deleted: false,
                 outcomes: HashMap::new(),
+                context: None,
             }),
             runtime,
         })
@@ -171,6 +173,19 @@ impl Session {
             }
         }
         Err(AxiomError::not_found("turn not found"))
+    }
+
+    /// Sets or clears the temporary session-level system context.
+    ///
+    /// The context is injected into requests as a system message for turns that start after this
+    /// call and is never persisted to history. Whitespace-only text clears it; no event is emitted.
+    pub fn set_context(&self, context: Option<String>) -> Result<()> {
+        let mut st = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if st.deleted {
+            return Err(AxiomError::invalid_state("session was deleted"));
+        }
+        st.context = context.filter(|text| !text.trim().is_empty());
+        Ok(())
     }
 
     /// Subscribes the single event consumer starting after `after_seq` (0 = from the first retained event).

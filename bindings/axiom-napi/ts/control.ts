@@ -1,0 +1,273 @@
+// High-level action registry, approvals, and turn runner over a single internal event pump.
+
+import type { AxiomEvent } from './events';
+import type { JsonObject, Message, ToolContext, ToolOutput, TurnInput, Usage } from './types';
+import type { Session } from './index';
+
+export type ActionRisk = 'read' | 'write' | 'destructive';
+
+export interface ActionDefinition<Args = any> {
+  name: string;
+  title?: string;
+  description: string;
+  risk?: ActionRisk;
+  parameters: JsonObject;
+  execute(args: Args, ctx: ToolContext): Promise<unknown> | unknown;
+}
+
+export interface ApprovalRequest {
+  session_id: number;
+  turn_id: number;
+  invocation_id: number;
+  tool_call_id: string;
+  tool_name: string;
+  title: string;
+  risk: ActionRisk;
+  arguments: any;
+}
+
+export type ApprovalHandler = (request: ApprovalRequest) => Promise<boolean> | boolean;
+
+export interface ControlOptions {
+  approval?: ApprovalHandler;
+  autoAllow?: ActionRisk[];
+}
+
+export type TurnOutcome =
+  | { status: 'completed'; reason: string; final_message: Message; usage: Usage }
+  | { status: 'failed'; error: { code: string; message: string } }
+  | { status: 'cancelled' };
+
+export class ActionRegistry {
+  private readonly actions = new Map<string, ActionDefinition>();
+
+  set(action: ActionDefinition): void {
+    this.actions.set(action.name, action);
+  }
+
+  delete(name: string): void {
+    this.actions.delete(name);
+  }
+
+  get(name: string): ActionDefinition | undefined {
+    return this.actions.get(name);
+  }
+}
+
+interface NativeControlRuntime {
+  completeTool(invocationId: number, output: ToolOutput): Promise<void> | void;
+}
+
+export class ControlledSession {
+  readonly id: number;
+  private readonly listeners = new Set<(event: AxiomEvent) => void>();
+  private readonly outcomes = new Map<number, TurnOutcome>();
+  private readonly waiters = new Map<number, (outcome: TurnOutcome) => void>();
+  private iterator: AsyncIterator<AxiomEvent> | null = null;
+  private pumpStarted = false;
+  private pumpPromise: Promise<void> | null = null;
+  private closed = false;
+
+  constructor(
+    private readonly session: Session,
+    private readonly native: NativeControlRuntime,
+    private readonly actions: ActionRegistry,
+    private readonly options: ControlOptions = {},
+  ) {
+    this.id = session.id;
+  }
+
+  private ensurePump(): void {
+    if (this.pumpStarted || this.closed) return;
+    this.pumpStarted = true;
+    const iterator = this.session.events(0);
+    this.iterator = iterator;
+    this.pumpPromise = (async () => {
+      try {
+        for await (const event of iterator) {
+          if (this.closed) break;
+          this.dispatch(event);
+        }
+      } catch {
+        // The pump stops on stream errors; pending waits are settled by close().
+      }
+    })();
+  }
+
+  private dispatch(event: AxiomEvent): void {
+    for (const listener of Array.from(this.listeners)) {
+      try {
+        listener(event);
+      } catch {
+        // Listener failures never affect the pump or other listeners.
+      }
+    }
+    this.recordTerminal(event);
+    if (event.type === 'tool.invocation_requested') {
+      void this.handleToolInvocation(event);
+    }
+  }
+
+  private recordTerminal(event: AxiomEvent): void {
+    if (event.turn_id === null) return;
+    let outcome: TurnOutcome | undefined;
+    if (event.type === 'turn.completed') {
+      outcome = {
+        status: 'completed',
+        reason: event.data.reason,
+        final_message: event.data.final_message,
+        usage: event.data.usage,
+      };
+    } else if (event.type === 'turn.failed') {
+      outcome = { status: 'failed', error: event.data.error };
+    } else if (event.type === 'turn.cancelled') {
+      outcome = { status: 'cancelled' };
+    }
+    if (!outcome) return;
+    const turnId = event.turn_id;
+    this.outcomes.set(turnId, outcome);
+    const waiter = this.waiters.get(turnId);
+    if (waiter) {
+      this.waiters.delete(turnId);
+      waiter(outcome);
+    }
+  }
+
+  private async completeToolSafe(invocationId: number, output: ToolOutput): Promise<void> {
+    if (this.closed) return;
+    try {
+      await this.native.completeTool(invocationId, output);
+    } catch {
+      // Late/duplicate completions (not_found) and transport errors do not affect the pump.
+    }
+  }
+
+  private async handleToolInvocation(
+    event: Extract<AxiomEvent, { type: 'tool.invocation_requested' }>,
+  ): Promise<void> {
+    if (this.closed) return;
+    const data = event.data;
+    const action = this.actions.get(data.tool_name);
+    if (!action) {
+      await this.completeToolSafe(data.invocation_id, {
+        is_error: true,
+        error: { code: 'not_found', message: 'no action registered for tool' },
+      });
+      return;
+    }
+    const risk: ActionRisk = action.risk ?? 'write';
+    const autoAllow = this.options.autoAllow ?? ['read'];
+    if (!autoAllow.includes(risk)) {
+      const approval = this.options.approval;
+      if (!approval) {
+        await this.completeToolSafe(data.invocation_id, {
+          is_error: true,
+          error: { code: 'permission_denied', message: 'approval required' },
+        });
+        return;
+      }
+      let allowed = false;
+      try {
+        allowed = await approval({
+          session_id: event.session_id,
+          turn_id: event.turn_id ?? 0,
+          invocation_id: data.invocation_id,
+          tool_call_id: data.tool_call_id,
+          tool_name: data.tool_name,
+          title: action.title ?? action.name,
+          risk,
+          arguments: data.arguments,
+        });
+      } catch {
+        allowed = false;
+      }
+      if (this.closed) return;
+      if (!allowed) {
+        await this.completeToolSafe(data.invocation_id, {
+          is_error: true,
+          error: { code: 'permission_denied', message: 'denied by user' },
+        });
+        return;
+      }
+    }
+    let result: unknown;
+    try {
+      result = await action.execute(data.arguments, {
+        session_id: event.session_id,
+        turn_id: event.turn_id ?? 0,
+        invocation_id: data.invocation_id,
+        tool_call_id: data.tool_call_id,
+      });
+    } catch {
+      await this.completeToolSafe(data.invocation_id, {
+        is_error: true,
+        error: { code: 'internal', message: 'action handler failed' },
+      });
+      return;
+    }
+    await this.completeToolSafe(data.invocation_id, {
+      is_error: false,
+      result: result === undefined ? null : result,
+    });
+  }
+
+  onEvent(listener: (event: AxiomEvent) => void): () => void {
+    this.ensurePump();
+    this.listeners.add(listener);
+    return () => {
+      this.listeners.delete(listener);
+    };
+  }
+
+  async submit(input: TurnInput): Promise<number> {
+    this.ensurePump();
+    return this.session.submit(input);
+  }
+
+  async cancel(turnId: number): Promise<void> {
+    return this.session.cancel(turnId);
+  }
+
+  async run(input: TurnInput): Promise<TurnOutcome> {
+    this.ensurePump();
+    const turnId = await this.session.submit(input);
+    const existing = this.outcomes.get(turnId);
+    if (existing) {
+      this.outcomes.delete(turnId);
+      return existing;
+    }
+    return new Promise<TurnOutcome>((resolve) => {
+      this.waiters.set(turnId, (outcome) => {
+        this.outcomes.delete(turnId);
+        resolve(outcome);
+      });
+    });
+  }
+
+  async setContext(text: string | null): Promise<void> {
+    return this.session.setContext(text);
+  }
+
+  async exportMessages(): Promise<Message[]> {
+    return this.session.exportMessages();
+  }
+
+  async close(): Promise<void> {
+    if (this.closed) return;
+    this.closed = true;
+    this.listeners.clear();
+    for (const [turnId, waiter] of this.waiters) {
+      this.waiters.delete(turnId);
+      waiter({ status: 'cancelled' });
+    }
+    this.outcomes.clear();
+    const iterator = this.iterator;
+    if (iterator && typeof iterator.return === 'function') {
+      try {
+        await iterator.return();
+      } catch {
+        // ignore close errors during teardown
+      }
+    }
+  }
+}

@@ -73,6 +73,18 @@ pub async fn axiom_cancel<R: tauri::Runtime>(
     state.cancel_for(window.label(), sid, tid)
 }
 
+/// Sets or clears the temporary system context for a window-owned session.
+#[tauri::command]
+pub async fn axiom_set_context<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+    context: Option<String>,
+) -> Result<()> {
+    let sid = SessionId::new(session_id)?;
+    state.set_context_for(window.label(), sid, context)
+}
+
 /// Completes a host-tool invocation only when it belongs to the calling window.
 #[tauri::command]
 pub async fn axiom_complete_tool<R: tauri::Runtime>(

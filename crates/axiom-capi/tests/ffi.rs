@@ -15,7 +15,8 @@ use axiom::{
     axiom_provider_emit, axiom_provider_register_bridge, axiom_runtime_create,
     axiom_runtime_free, axiom_runtime_shutdown, axiom_session_cancel, axiom_session_create,
     axiom_session_delete, axiom_session_export_messages, axiom_session_list,
-    axiom_session_subscribe, axiom_session_submit, axiom_set_log_callback, axiom_stream_close,
+    axiom_session_set_context, axiom_session_subscribe, axiom_session_submit,
+    axiom_set_log_callback, axiom_stream_close,
     axiom_stream_poll, axiom_string_free, axiom_tool_complete, axiom_tool_register,
     axiom_tool_unregister, axiom_version, axiom_log_callback_t, axiom_runtime_t,
     axiom_stream_t,
@@ -352,6 +353,25 @@ fn run_full_flow() {
 #[test]
 fn full_bridge_and_tool_flow_over_c_abi() {
     run_full_flow();
+}
+
+#[test]
+fn session_set_context_over_c_abi() {
+    let runtime = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime.is_null());
+    let context = cs("APP-STATE");
+    // Null runtime.
+    assert_eq!(axiom_session_set_context(ptr::null_mut(), 1, context.as_ptr()), -1);
+    // Unknown session.
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+    assert_eq!(axiom_session_set_context(runtime, 999, context.as_ptr()), -3);
+    assert_eq!(last_error_code(), "not_found");
+    // Valid set and clear.
+    let sid = create_session(runtime, &[]);
+    assert_eq!(axiom_session_set_context(runtime, sid, context.as_ptr()), 0);
+    assert_eq!(axiom_session_set_context(runtime, sid, ptr::null()), 0);
+    axiom_runtime_free(runtime);
 }
 
 #[test]

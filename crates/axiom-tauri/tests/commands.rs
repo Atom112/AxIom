@@ -41,11 +41,17 @@ struct ScriptedProvider {
     id: String,
     scripts: Mutex<VecDeque<Items>>,
     calls: AtomicUsize,
+    requests: Mutex<Vec<ChatRequest>>,
 }
 
 impl ScriptedProvider {
     fn new(id: &str) -> Arc<Self> {
-        Arc::new(Self { id: id.to_owned(), scripts: Mutex::new(VecDeque::new()), calls: AtomicUsize::new(0) })
+        Arc::new(Self {
+            id: id.to_owned(),
+            scripts: Mutex::new(VecDeque::new()),
+            calls: AtomicUsize::new(0),
+            requests: Mutex::new(Vec::new()),
+        })
     }
 
     fn push(&self, items: Items) {
@@ -55,6 +61,10 @@ impl ScriptedProvider {
     fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
+
+    fn requests(&self) -> Vec<ChatRequest> {
+        self.requests.lock().unwrap().clone()
+    }
 }
 
 #[async_trait]
@@ -63,10 +73,11 @@ impl Provider for ScriptedProvider {
 
     async fn stream_chat(
         &self,
-        _request: ChatRequest,
+        request: ChatRequest,
         _cancel: tokio_util::sync::CancellationToken,
     ) -> CoreResult<ChunkStream, ProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
+        self.requests.lock().unwrap().push(request);
         let items = self.scripts.lock().unwrap().pop_front().unwrap_or_else(|| text_items("empty", 0, 0));
         Ok(futures::stream::iter(items).boxed())
     }
@@ -164,6 +175,63 @@ async fn window_ownership_and_lifecycle() {
     assert_eq!(messages.last().unwrap().text(), "hello");
     state.delete_for("win-a", sid).await.unwrap();
     assert_eq!(state.submit_for("win-a", sid, TurnInput { text: "x".into() }).err().unwrap().code, ErrorCode::NotFound);
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_context_is_window_owned_and_injected() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state.create_for("win-a", config("p", "m", Some(vec![]))).unwrap();
+    state.set_context_for("win-a", sid, Some("APP-STATE".into())).unwrap();
+    assert_eq!(
+        state
+            .set_context_for("win-b", sid, Some("X".into()))
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    let (seen, sink) = collect_sink();
+    state.subscribe_with_sink("win-a", sid, 0, sink).await.unwrap();
+    provider.push(text_items("one", 1, 1));
+    state.submit_for("win-a", sid, TurnInput { text: "go".into() }).unwrap();
+    assert!(wait_for(Duration::from_secs(3), || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+            .count()
+            == 1
+    })
+    .await);
+    {
+        let requests = provider.requests();
+        let system: Vec<String> = requests[0]
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::System)
+            .map(|m| m.text())
+            .collect();
+        assert_eq!(system, vec!["APP-STATE".to_owned()]);
+    }
+    state.set_context_for("win-a", sid, None).unwrap();
+    provider.push(text_items("two", 1, 1));
+    state.submit_for("win-a", sid, TurnInput { text: "again".into() }).unwrap();
+    assert!(wait_for(Duration::from_secs(3), || {
+        seen.lock()
+            .unwrap()
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+            .count()
+            == 2
+    })
+    .await);
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.iter().all(|m| m.role != Role::System));
     state.shutdown().await.unwrap();
 }
 

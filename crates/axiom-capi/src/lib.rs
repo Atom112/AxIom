@@ -45,6 +45,8 @@ pub const AXIOM_ERROR_CANCELLED: i32 = -6;
 pub const AXIOM_ERROR_INTERNAL: i32 = -7;
 /// Error code: ABI mismatch.
 pub const AXIOM_ERROR_ABI_MISMATCH: i32 = -8;
+/// Error code: permission denied.
+pub const AXIOM_ERROR_PERMISSION_DENIED: i32 = -9;
 
 const ABI_VERSION: u32 = 1;
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
@@ -225,6 +227,30 @@ pub extern "C" fn axiom_session_cancel(
         let sid = SessionId::new(session_id)?;
         let tid = TurnId::new(turn_id)?;
         handle.runtime.session(sid)?.cancel(tid)
+    })
+}
+
+/// Sets or clears the temporary session-level system context; `context = NULL` clears it.
+/// Effective from the next turn that starts and never persisted to history.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_set_context(
+    runtime: *mut axiom_runtime_t,
+    session_id: u64,
+    context: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        // SAFETY: the host passes a live handle created by `axiom_runtime_create` (or NULL) and
+        // serializes free against all calls on the same pointer.
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let sid = SessionId::new(session_id)?;
+        let session = handle.runtime.session(sid)?;
+        if context.is_null() {
+            session.set_context(None)
+        } else {
+            let text = cstr(context, "context")?;
+            session.set_context(Some(text.to_owned()))
+        }
     })
 }
 

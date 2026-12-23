@@ -125,6 +125,17 @@ impl AgentState {
         self.runtime.session(session_id)?.cancel(turn_id)
     }
 
+    /// Sets or clears the temporary session context for a window-owned session.
+    pub fn set_context_for(
+        &self,
+        window: &str,
+        session_id: SessionId,
+        context: Option<String>,
+    ) -> Result<()> {
+        self.ensure_owner(window, session_id)?;
+        self.runtime.session(session_id)?.set_context(context)
+    }
+
     /// Exports committed messages of a window-owned session.
     pub fn export_for(&self, window: &str, session_id: SessionId) -> Result<Vec<Message>> {
         self.ensure_owner(window, session_id)?;

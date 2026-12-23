@@ -265,12 +265,10 @@ async fn run_turn_inner(
         .unwrap_or_else(|e| e.into_inner())
         .clone();
     let static_tools = inner.tools_snapshot();
-    let committed = session
-        .inner
-        .lock()
-        .unwrap_or_else(|e| e.into_inner())
-        .history
-        .clone();
+    let (committed, session_context) = {
+        let st = session.inner.lock().unwrap_or_else(|e| e.into_inner());
+        (st.history.clone(), st.context.clone())
+    };
 
     let turn_ctx = TurnContext {
         session_id: session.id,
@@ -309,6 +307,9 @@ async fn run_turn_inner(
     let mut system_msgs: Vec<Message> = Vec::new();
     if !session.profile.system_prompt.is_empty() {
         system_msgs.push(Message::system(session.profile.system_prompt.clone()));
+    }
+    if let Some(context) = session_context {
+        system_msgs.push(Message::system(context));
     }
     system_msgs.extend(system_frags);
 

@@ -218,6 +218,8 @@ public:
 
     Result<uint64_t> submit(const std::string& input_json) const;
     Result<void> cancel(uint64_t turn_id) const;
+    Result<void> set_context(const std::string& context) const;
+    Result<void> clear_context() const;
     Result<EventStream> subscribe(uint64_t after_seq = 0) const;
     Result<std::string> export_messages() const;
 
@@ -448,6 +450,16 @@ inline Result<uint64_t> Session::submit(const std::string& input_json) const {
 inline Result<void> Session::cancel(uint64_t turn_id) const {
     if (!runtime_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "session is empty");
     return detail::status_result(axiom_session_cancel(runtime_->ptr, id_, turn_id));
+}
+
+inline Result<void> Session::set_context(const std::string& context) const {
+    if (!runtime_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "session is empty");
+    return detail::status_result(axiom_session_set_context(runtime_->ptr, id_, context.c_str()));
+}
+
+inline Result<void> Session::clear_context() const {
+    if (!runtime_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "session is empty");
+    return detail::status_result(axiom_session_set_context(runtime_->ptr, id_, nullptr));
 }
 
 inline Result<EventStream> Session::subscribe(uint64_t after_seq) const {

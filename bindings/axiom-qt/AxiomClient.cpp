@@ -9,6 +9,39 @@
 #include <chrono>
 #include <exception>
 
+static QJsonObject permissionDeniedOutput(const QString& message) {
+    QJsonObject error;
+    error.insert(QStringLiteral("code"), QStringLiteral("permission_denied"));
+    error.insert(QStringLiteral("message"), message);
+    QJsonObject output;
+    output.insert(QStringLiteral("is_error"), true);
+    output.insert(QStringLiteral("error"), error);
+    return output;
+}
+
+static QJsonObject invokeHandlerOutput(const std::function<QJsonValue(const QJsonObject&)>& handler,
+                                       const QJsonObject& args) {
+    QJsonObject output;
+    try {
+        const QJsonValue result = handler(args);
+        output.insert(QStringLiteral("is_error"), false);
+        output.insert(QStringLiteral("result"), result);
+    } catch (const std::exception&) {
+        QJsonObject error;
+        error.insert(QStringLiteral("code"), QStringLiteral("internal"));
+        error.insert(QStringLiteral("message"), QStringLiteral("tool handler failed"));
+        output.insert(QStringLiteral("is_error"), true);
+        output.insert(QStringLiteral("error"), error);
+    } catch (...) {
+        QJsonObject error;
+        error.insert(QStringLiteral("code"), QStringLiteral("internal"));
+        error.insert(QStringLiteral("message"), QStringLiteral("tool handler failed"));
+        output.insert(QStringLiteral("is_error"), true);
+        output.insert(QStringLiteral("error"), error);
+    }
+    return output;
+}
+
 class StreamWorker : public QThread {
 public:
     StreamWorker(QPointer<AxiomClient> client, quint64 session_id,
@@ -70,6 +103,7 @@ AxiomClient::AxiomClient(std::unique_ptr<axiom::Runtime> runtime, QObject* paren
 
 AxiomClient::~AxiomClient() {
     // Final teardown: request all workers to stop, join background shutdown, then release.
+    denyAllApprovals();
     if (shutdown_thread_.joinable()) {
         shutdown_thread_.join();
     }
@@ -117,6 +151,112 @@ axiom::Result<void> AxiomClient::registerHostTool(const std::string& tool_spec_j
     return runtime_->tool_register(tool_spec_json);
 }
 
+axiom::Result<void> AxiomClient::registerAction(
+    const std::string& tool_spec_json,
+    ActionRisk risk,
+    const QString& title,
+    std::function<QJsonValue(const QJsonObject&)> handler) {
+    const QJsonDocument doc = QJsonDocument::fromJson(QByteArray::fromStdString(tool_spec_json));
+    if (!doc.isObject()) {
+        return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_ARGUMENT,
+                                         "tool spec must be a JSON object");
+    }
+    const QJsonObject spec = doc.object();
+    const QJsonValue name_value = spec.value(QStringLiteral("name"));
+    if (!name_value.isString() || name_value.toString().trimmed().isEmpty()) {
+        return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_ARGUMENT,
+                                         "tool spec name must be a non-empty string");
+    }
+    if (!handler) {
+        return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_ARGUMENT, "action handler is required");
+    }
+    auto registered = registerHostTool(tool_spec_json);
+    if (!registered.is_ok()) return registered;
+    const QString name = name_value.toString();
+    std::lock_guard<std::mutex> lock(handlers_mutex_);
+    actions_[name] = ActionEntry{title, risk, std::move(handler)};
+    return axiom::Result<void>::ok();
+}
+
+void AxiomClient::setInteractiveApproval(bool enabled) {
+    std::lock_guard<std::mutex> lock(approvals_mutex_);
+    interactive_approval_ = enabled;
+}
+
+void AxiomClient::resolveApproval(quint64 invocation_id, bool allow) {
+    resolvePendingApproval(invocation_id, allow);
+}
+
+void AxiomClient::resolvePendingApproval(quint64 invocation_id, bool allow) {
+    std::shared_ptr<PendingApproval> pending;
+    {
+        std::lock_guard<std::mutex> lock(approvals_mutex_);
+        auto it = pending_approvals_.find(invocation_id);
+        if (it == pending_approvals_.end()) return;
+        pending = it->second;
+        pending_approvals_.erase(it);
+    }
+    {
+        std::lock_guard<std::mutex> lock(pending->m);
+        pending->decided = true;
+        pending->allow = allow;
+    }
+    pending->cv.notify_all();
+}
+
+void AxiomClient::denyApprovalsForSession(quint64 session_id, std::optional<quint64> turn_id) {
+    std::vector<std::shared_ptr<PendingApproval>> targets;
+    {
+        std::lock_guard<std::mutex> lock(approvals_mutex_);
+        for (auto it = pending_approvals_.begin(); it != pending_approvals_.end();) {
+            const auto& pending = it->second;
+            const bool matches_session = pending->session_id == session_id;
+            const bool matches_turn = !turn_id.has_value() || pending->turn_id == *turn_id;
+            if (matches_session && matches_turn) {
+                targets.push_back(pending);
+                it = pending_approvals_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    for (auto& pending : targets) {
+        {
+            std::lock_guard<std::mutex> lock(pending->m);
+            pending->decided = true;
+            pending->allow = false;
+        }
+        pending->cv.notify_all();
+    }
+}
+
+void AxiomClient::denyAllApprovals() {
+    std::vector<std::shared_ptr<PendingApproval>> targets;
+    {
+        std::lock_guard<std::mutex> lock(approvals_mutex_);
+        for (auto& kv : pending_approvals_) targets.push_back(kv.second);
+        pending_approvals_.clear();
+    }
+    for (auto& pending : targets) {
+        {
+            std::lock_guard<std::mutex> lock(pending->m);
+            pending->decided = true;
+            pending->allow = false;
+        }
+        pending->cv.notify_all();
+    }
+}
+
+axiom::Result<void> AxiomClient::setContext(quint64 session_id, const QString& text) {
+    if (!runtime_) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    auto session = runtime_->session(static_cast<uint64_t>(session_id));
+    if (!session.is_ok()) return axiom::Result<void>::fail(session.code, session.error);
+    if (text.isEmpty()) {
+        return session->clear_context();
+    }
+    return session->set_context(text.toStdString());
+}
+
 axiom::Result<void> AxiomClient::createSession(const std::string& session_config_json,
                                                quint64* out_session_id) {
     if (!runtime_) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
@@ -152,8 +292,12 @@ axiom::Result<void> AxiomClient::submit(quint64 session_id, const std::string& i
 
 axiom::Result<void> AxiomClient::cancel(quint64 session_id, quint64 turn_id) {
     if (!runtime_) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
-    return runtime_->session_cancel(static_cast<uint64_t>(session_id),
-                                    static_cast<uint64_t>(turn_id));
+    auto result = runtime_->session_cancel(static_cast<uint64_t>(session_id),
+                                           static_cast<uint64_t>(turn_id));
+    if (result.is_ok()) {
+        denyApprovalsForSession(session_id, static_cast<quint64>(turn_id));
+    }
+    return result;
 }
 
 axiom::Result<std::string> AxiomClient::exportMessages(quint64 session_id) {
@@ -219,6 +363,7 @@ void AxiomClient::subscribe(quint64 session_id, quint64 after_seq) {
 }
 
 void AxiomClient::unsubscribe(quint64 session_id) {
+    denyApprovalsForSession(session_id, std::nullopt);
     auto it = streams_.find(session_id);
     if (it == streams_.end()) return;
     auto worker = it->second.worker;
@@ -244,41 +389,102 @@ void AxiomClient::onWorkerFinished(quint64 session_id, StreamWorker* worker) {
     }
 }
 
-void AxiomClient::handleToolInvocation(quint64 invocation, const QString& name,
-                                       const QJsonObject& args) {
+void AxiomClient::handleToolInvocation(quint64 session_id, quint64 turn_id, quint64 invocation,
+                                       const QString& name, const QJsonObject& args) {
     std::function<QJsonValue(const QJsonObject&)> handler;
+    bool is_action = false;
+    ActionRisk risk = ActionRisk::Write;
+    QString title;
     {
         std::lock_guard<std::mutex> lock(handlers_mutex_);
-        auto it = handlers_.find(name);
-        if (it != handlers_.end()) handler = it->second;
+        auto action_it = actions_.find(name);
+        if (action_it != actions_.end()) {
+            is_action = true;
+            handler = action_it->second.handler;
+            risk = action_it->second.risk;
+            title = action_it->second.title;
+        } else {
+            auto it = handlers_.find(name);
+            if (it != handlers_.end()) handler = it->second;
+        }
+    }
+    if (!is_action) {
+        if (!handler) {
+            emit toolRequested(invocation, name, args);
+            return;
+        }
+        QPointer<AxiomClient> self(this);
+        handler_pool_.start([self, invocation, handler, args]() {
+            AxiomClient* client = self.data();
+            if (client) {
+                client->completeToolFromPool(invocation, invokeHandlerOutput(handler, args));
+            }
+        });
+        return;
     }
     if (!handler) {
-        emit toolRequested(invocation, name, args);
+        completeToolFromPool(invocation, permissionDeniedOutput(QStringLiteral("denied by user")));
+        return;
+    }
+    if (risk != ActionRisk::Read) {
+        bool interactive = false;
+        {
+            std::lock_guard<std::mutex> lock(approvals_mutex_);
+            interactive = interactive_approval_;
+        }
+        if (!interactive) {
+            completeToolFromPool(invocation,
+                                 permissionDeniedOutput(QStringLiteral("approval required")));
+            return;
+        }
+        auto pending = std::make_shared<PendingApproval>();
+        pending->session_id = session_id;
+        pending->turn_id = turn_id;
+        {
+            std::lock_guard<std::mutex> lock(approvals_mutex_);
+            pending_approvals_[invocation] = pending;
+        }
+        const QString display_title = title.isEmpty() ? name : title;
+        const QString risk_text = risk == ActionRisk::Destructive
+                                      ? QStringLiteral("destructive")
+                                      : QStringLiteral("write");
+        QPointer<AxiomClient> self(this);
+        handler_pool_.start([self, session_id, invocation, name, display_title, risk_text, args,
+                             handler, pending]() {
+            AxiomClient* client = self.data();
+            if (!client) return;
+            QMetaObject::invokeMethod(
+                client,
+                [client, session_id, invocation, name, display_title, risk_text, args]() {
+                    emit client->approvalRequested(session_id, invocation, name, display_title,
+                                                   risk_text, args);
+                },
+                Qt::QueuedConnection);
+            std::unique_lock<std::mutex> lock(pending->m);
+            pending->cv.wait(lock, [&]() { return pending->decided; });
+            const bool allow = pending->allow;
+            lock.unlock();
+            {
+                std::lock_guard<std::mutex> guard(client->approvals_mutex_);
+                auto it = client->pending_approvals_.find(invocation);
+                if (it != client->pending_approvals_.end() && it->second == pending) {
+                    client->pending_approvals_.erase(it);
+                }
+            }
+            if (!allow) {
+                client->completeToolFromPool(
+                    invocation, permissionDeniedOutput(QStringLiteral("denied by user")));
+                return;
+            }
+            client->completeToolFromPool(invocation, invokeHandlerOutput(handler, args));
+        });
         return;
     }
     QPointer<AxiomClient> self(this);
     handler_pool_.start([self, invocation, handler, args]() {
-        QJsonObject output;
-        try {
-            const QJsonValue result = handler(args);
-            output.insert(QStringLiteral("is_error"), false);
-            output.insert(QStringLiteral("result"), result);
-        } catch (const std::exception&) {
-            QJsonObject error;
-            error.insert(QStringLiteral("code"), QStringLiteral("internal"));
-            error.insert(QStringLiteral("message"), QStringLiteral("tool handler failed"));
-            output.insert(QStringLiteral("is_error"), true);
-            output.insert(QStringLiteral("error"), error);
-        } catch (...) {
-            QJsonObject error;
-            error.insert(QStringLiteral("code"), QStringLiteral("internal"));
-            error.insert(QStringLiteral("message"), QStringLiteral("tool handler failed"));
-            output.insert(QStringLiteral("is_error"), true);
-            output.insert(QStringLiteral("error"), error);
-        }
         AxiomClient* client = self.data();
         if (client) {
-            client->completeToolFromPool(invocation, output);
+            client->completeToolFromPool(invocation, invokeHandlerOutput(handler, args));
         }
     });
 }
@@ -296,7 +502,11 @@ void AxiomClient::onBatch(quint64 session_id, const QString& batch_json, StreamW
                 static_cast<quint64>(data.value(QStringLiteral("invocation_id")).toDouble());
             const QString name = data.value(QStringLiteral("tool_name")).toString();
             const QJsonObject args = data.value(QStringLiteral("arguments")).toObject();
-            handleToolInvocation(invocation, name, args);
+            const quint64 event_session_id =
+                static_cast<quint64>(event_obj.value(QStringLiteral("session_id")).toDouble());
+            const quint64 event_turn_id =
+                static_cast<quint64>(event_obj.value(QStringLiteral("turn_id")).toDouble(0));
+            handleToolInvocation(event_session_id, event_turn_id, invocation, name, args);
         }
     }
     if (worker) worker->ack();
@@ -305,6 +515,7 @@ void AxiomClient::onBatch(quint64 session_id, const QString& batch_json, StreamW
 void AxiomClient::shutdown() {
     if (shutting_down_) return;
     shutting_down_ = true;
+    denyAllApprovals();
     for (auto& kv : streams_) {
         if (kv.second.worker) {
             shutting_workers_.push_back(kv.second.worker);
