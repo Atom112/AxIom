@@ -3,9 +3,12 @@
 ## Tool registration and validation
 
 `ToolSpec = { name, description, parameters }`. A tool name must be non-empty, and `parameters` must be
-a valid JSON Schema object that declares `"type": "object"`. Registration compiles the argument schema;
-invalid schemas or duplicate tool names return `invalid_argument`. `unregister_tool` removes a tool by
-name; an absent name returns `not_found` and an empty name returns `invalid_argument`.
+a valid JSON Schema object that declares `"type": "object"`. Tool parameter schemas must be
+self-contained: `$ref` URLs pointing at remote resources (e.g. `https://…`) are not fetched or
+resolved, and a schema containing one fails registration with `invalid_argument`. Registration
+compiles the argument schema; invalid schemas or duplicate tool names return `invalid_argument`.
+`unregister_tool` removes a tool by name; an absent name returns `not_found` and an empty name
+returns `invalid_argument`.
 
 The runtime registers the built-in `axiom_spawn_subagent` Rust tool automatically. Like any registry
 entry it can be removed with `unregister_tool` and replaced by another registration of the same name.
