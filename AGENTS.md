@@ -338,7 +338,7 @@ git push -u origin dev
 - **Feature branches**: cut from the latest `dev` (create and push `dev` from `master` first if it does not exist), named `dev-<type>-<topic>` (e.g. `dev-feat-core-types`, `dev-fix-sse-parser`). Git cannot create a `dev/<name>` namespace while branch `dev` exists, so hyphens are required. `<type>` matches commit types: `feat` / `fix` / `docs` / `chore` / `refactor` / `perf` / `style` / `test` / `revert`.
 - **One branch, one concern**: each branch does one thing and can be independently reviewed and reverted.
 - **Stay in sync**: regularly merge `dev` into feature branches; do not rebase already pushed branches.
-- **External contributors**: branch in a fork and PR back to `Atom112/AxIom:dev`.
+- **External contributors**: branch in a fork and PR back to `axiom-native/AxIom:dev`.
 - **Two checkable constraints**:
   1. **Never commit directly to `master` or `dev`**; all work happens on feature branches and merges into `dev` via PR.
   2. **`dev` must contain everything in `master`**: `git rev-list --count origin/dev..master` must be `0`. If `master` is ahead, fix it with a `master` → `dev` sync PR, not force-push, cherry-pick, or "merge later".

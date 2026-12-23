@@ -85,7 +85,7 @@ AxIom 有意不内置 UI、沙箱、RAG 管线、数据库、MCP 实现或本地
 ## 快速开始
 
 包含 C/C++ 头文件、平台库与 CMake 配置的预构建 SDK 压缩包可从
-[Releases](https://github.com/Atom112/AxIom/releases) 页面获取。
+[Releases](https://github.com/axiom-native/AxIom/releases) 页面获取。
 
 C++ 宿主可通过 CMake 直接接入：
 
