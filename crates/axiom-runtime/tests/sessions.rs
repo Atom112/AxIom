@@ -3,7 +3,7 @@ mod support;
 use std::time::Duration;
 
 use axiom_core::{ErrorCode, MAX_SESSION_CONTEXT_BYTES, ProviderError, TurnId, TurnInput};
-use axiom_runtime::{MemorySessionStore, Runtime};
+use axiom_runtime::MemorySessionStore;
 use serde_json::json;
 use std::sync::Arc;
 use support::*;
@@ -44,7 +44,7 @@ async fn reject_policy_returns_session_busy_without_events() {
     provider.push(text_items("second", 1, 1));
     session.submit(TurnInput { text: "c".into() }).unwrap();
     let events2 = collect_terminal(&mut pump, Duration::from_secs(3)).await;
-    assert!(events2.iter().any(is_terminal));
+    assert!(events2.iter().any(|e| is_terminal(e)));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

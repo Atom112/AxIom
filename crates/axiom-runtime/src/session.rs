@@ -188,13 +188,13 @@ impl Session {
         if st.deleted {
             return Err(AxiomError::invalid_state("session was deleted"));
         }
-        if let Some(text) = context.as_deref() {
-            if !text.trim().is_empty() && text.len() > axiom_core::config::MAX_SESSION_CONTEXT_BYTES
-            {
-                return Err(AxiomError::invalid_argument(
-                    "session context exceeds maximum size",
-                ));
-            }
+        if let Some(text) = context.as_deref()
+            && !text.trim().is_empty()
+            && text.len() > axiom_core::config::MAX_SESSION_CONTEXT_BYTES
+        {
+            return Err(AxiomError::invalid_argument(
+                "session context exceeds maximum size",
+            ));
         }
         st.context = context.filter(|text| !text.trim().is_empty());
         Ok(())

@@ -335,8 +335,11 @@ async fn fifo_queue_activates_next_turn_only_after_terminal_and_keeps_seq_contig
         "merged stream must be contiguous from seq 1"
     );
     assert_eq!(terminals, 2, "exactly two terminal events");
-    let terminal_events: Vec<&axiom_core::Event> =
-        events.iter().filter(|e| is_terminal(e)).collect();
+    let terminal_events: Vec<&axiom_core::Event> = events
+        .iter()
+        .filter(|e| is_terminal(e))
+        .map(|e| &**e)
+        .collect();
     for terminal in &terminal_events {
         assert!(matches!(
             terminal.kind,
