@@ -6,18 +6,16 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axiom_core::event::{DiagnosticLevel, EventKind};
-use axiom_core::{
-    AxiomError, Message, PromptSource, Result, ToolOutput, TurnContext, TurnInput,
-};
-use axiom_runtime::{LogRecord, Runtime};
+use axiom_core::{AxiomError, Message, PromptSource, Result, ToolOutput, TurnContext, TurnInput};
+use axiom_runtime::LogRecord;
 use serde_json::{Value, json};
 use support::*;
 use tracing::field::{Field, Visit};
 use tracing::span::{Attributes, Id};
 use tracing::{Metadata, Subscriber};
 use tracing_subscriber::layer::{Context, Layer};
-use tracing_subscriber::registry::LookupSpan;
 use tracing_subscriber::prelude::*;
+use tracing_subscriber::registry::LookupSpan;
 
 #[derive(Debug, Clone)]
 struct SpanInfo {
@@ -55,8 +53,7 @@ impl Visit for FieldVisitor {
         self.0.insert(field.name().to_owned(), value.to_string());
     }
     fn record_debug(&mut self, field: &Field, value: &dyn std::fmt::Debug) {
-        self.0
-            .insert(field.name().to_owned(), format!("{value:?}"));
+        self.0.insert(field.name().to_owned(), format!("{value:?}"));
     }
 }
 
@@ -112,7 +109,8 @@ fn spans_for_provider(capture: &Capture, provider_id: &str) -> (Option<SpanInfo>
     let session = list
         .iter()
         .find(|s| {
-            s.name == "axiom.session" && s.fields.get("provider_id").map(String::as_str) == Some(provider_id)
+            s.name == "axiom.session"
+                && s.fields.get("provider_id").map(String::as_str) == Some(provider_id)
         })
         .cloned();
     let Some(session) = session.clone() else {
@@ -123,10 +121,10 @@ fn spans_for_provider(capture: &Capture, provider_id: &str) -> (Option<SpanInfo>
     loop {
         let before = ids.len();
         for span in &list {
-            if let Some(parent) = span.parent {
-                if ids.contains(&parent) {
-                    ids.insert(span.id);
-                }
+            if let Some(parent) = span.parent
+                && ids.contains(&parent)
+            {
+                ids.insert(span.id);
             }
         }
         if ids.len() == before {
@@ -176,7 +174,9 @@ async fn span_hierarchy_retry_attempts_and_tool_ids() {
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
         if let EventKind::ToolInvocationRequested(d) = &event.kind {
-            runtime.complete_tool(d.invocation_id, ToolOutput::success("ok")).unwrap();
+            runtime
+                .complete_tool(d.invocation_id, ToolOutput::success("ok"))
+                .unwrap();
         }
         if is_terminal(&event) {
             break;
@@ -185,36 +185,83 @@ async fn span_hierarchy_retry_attempts_and_tool_ids() {
     let (session_span, descendants) = spans_for_provider(&capture, "p-tele1");
     let session_span = session_span.expect("session span captured");
     assert_eq!(session_span.name, "axiom.session");
-    assert_eq!(session_span.fields.get("model").map(String::as_str), Some("model-tele1"));
+    assert_eq!(
+        session_span.fields.get("model").map(String::as_str),
+        Some("model-tele1")
+    );
     assert_eq!(session_span.target, "axiom");
 
-    let turns: Vec<&SpanInfo> = descendants.iter().filter(|s| s.name == "axiom.turn").collect();
+    let turns: Vec<&SpanInfo> = descendants
+        .iter()
+        .filter(|s| s.name == "axiom.turn")
+        .collect();
     assert!(!turns.is_empty(), "turn spans captured");
     for turn in &turns {
         assert_eq!(turn.parent, Some(session_span.id));
-        assert_eq!(turn.fields.get("session_id").map(String::as_str), Some(session_span.fields["session_id"].as_str()));
+        assert_eq!(
+            turn.fields.get("session_id").map(String::as_str),
+            Some(session_span.fields["session_id"].as_str())
+        );
     }
-    let iterations: Vec<&SpanInfo> = descendants.iter().filter(|s| s.name == "axiom.iteration").collect();
+    let iterations: Vec<&SpanInfo> = descendants
+        .iter()
+        .filter(|s| s.name == "axiom.iteration")
+        .collect();
     assert_eq!(iterations.len(), 2, "two iterations");
     for iter in &iterations {
-        let parent = turns.iter().find(|t| Some(t.id) == iter.parent).expect("iteration parent is turn");
+        let parent = turns
+            .iter()
+            .find(|t| Some(t.id) == iter.parent)
+            .expect("iteration parent is turn");
         assert!(parent.fields.contains_key("turn_id"));
         assert!(iter.fields.contains_key("iteration"));
     }
-    let providers: Vec<&SpanInfo> = descendants.iter().filter(|s| s.name == "axiom.provider").collect();
-    assert!(providers.iter().any(|p| p.fields.get("attempt").map(String::as_str) == Some("1")));
-    assert!(providers.iter().any(|p| p.fields.get("attempt").map(String::as_str) == Some("2")));
+    let providers: Vec<&SpanInfo> = descendants
+        .iter()
+        .filter(|s| s.name == "axiom.provider")
+        .collect();
+    assert!(
+        providers
+            .iter()
+            .any(|p| p.fields.get("attempt").map(String::as_str) == Some("1"))
+    );
+    assert!(
+        providers
+            .iter()
+            .any(|p| p.fields.get("attempt").map(String::as_str) == Some("2"))
+    );
     for p in &providers {
-        assert!(iterations.iter().any(|i| Some(i.id) == p.parent), "provider parent is iteration");
-        assert_eq!(p.fields.get("provider_id").map(String::as_str), Some("p-tele1"));
-        assert_eq!(p.fields.get("model").map(String::as_str), Some("model-tele1"));
+        assert!(
+            iterations.iter().any(|i| Some(i.id) == p.parent),
+            "provider parent is iteration"
+        );
+        assert_eq!(
+            p.fields.get("provider_id").map(String::as_str),
+            Some("p-tele1")
+        );
+        assert_eq!(
+            p.fields.get("model").map(String::as_str),
+            Some("model-tele1")
+        );
     }
-    let tools: Vec<&SpanInfo> = descendants.iter().filter(|s| s.name == "axiom.tool").collect();
+    let tools: Vec<&SpanInfo> = descendants
+        .iter()
+        .filter(|s| s.name == "axiom.tool")
+        .collect();
     assert_eq!(tools.len(), 1);
     let tool = tools[0];
-    assert!(iterations.iter().any(|i| Some(i.id) == tool.parent), "tool parent is iteration");
-    assert_eq!(tool.fields.get("invocation_id").map(String::as_str), Some("1"));
-    assert_eq!(tool.fields.get("tool_name").map(String::as_str), Some("echo"));
+    assert!(
+        iterations.iter().any(|i| Some(i.id) == tool.parent),
+        "tool parent is iteration"
+    );
+    assert_eq!(
+        tool.fields.get("invocation_id").map(String::as_str),
+        Some("1")
+    );
+    assert_eq!(
+        tool.fields.get("tool_name").map(String::as_str),
+        Some("echo")
+    );
     // No secret content fields in any span metadata.
     for span in &descendants {
         for (k, v) in &span.fields {
@@ -254,31 +301,57 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
         records_clone.lock().unwrap().push(record.clone());
     })));
     runtime
-        .register_prompt_source(Arc::new(SentinelPrompt { sentinel: sentinel.into() }))
+        .register_prompt_source(Arc::new(SentinelPrompt {
+            sentinel: sentinel.into(),
+        }))
         .unwrap();
     let mut prof = profile("p-tele2", "model-tele2");
     prof.system_prompt = format!("sys {sentinel}");
     prof.tools = Some(vec!["echo".into()]);
-    let sid = runtime.create_session(session_config(prof.clone())).unwrap();
+    let sid = runtime
+        .create_session(session_config(prof.clone()))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     // Retry on 503 (error message contains the sentinel) then tool call with sentinel args.
     let mut err = axiom_core::ProviderError::http(503, format!("boom {sentinel}"));
     err.retry_after_ms = None;
     provider.push(error_items(err));
-    provider.push(tool_items("call_1", "echo", &json!({"text": sentinel}), 1, 1));
+    provider.push(tool_items(
+        "call_1",
+        "echo",
+        &json!({"text": sentinel}),
+        1,
+        1,
+    ));
     provider.push(vec![
-        Ok(axiom_core::StreamChunk::TextDelta { delta: format!("reply {sentinel}") }),
-        Ok(axiom_core::StreamChunk::Usage { usage: axiom_core::Usage { input_tokens: 1, output_tokens: 1 } }),
-        Ok(axiom_core::StreamChunk::Finish { reason: axiom_core::FinishReason::Stop }),
+        Ok(axiom_core::StreamChunk::TextDelta {
+            delta: format!("reply {sentinel}"),
+        }),
+        Ok(axiom_core::StreamChunk::Usage {
+            usage: axiom_core::Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+        }),
+        Ok(axiom_core::StreamChunk::Finish {
+            reason: axiom_core::FinishReason::Stop,
+        }),
     ]);
-    session.submit(TurnInput { text: format!("input {sentinel}") }).unwrap();
+    session
+        .submit(TurnInput {
+            text: format!("input {sentinel}"),
+        })
+        .unwrap();
     let mut events = Vec::new();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
         if let EventKind::ToolInvocationRequested(d) = &event.kind {
             runtime
-                .complete_tool(d.invocation_id, ToolOutput::success(format!("tool {sentinel}")))
+                .complete_tool(
+                    d.invocation_id,
+                    ToolOutput::success(format!("tool {sentinel}")),
+                )
                 .unwrap();
         }
         let done = is_terminal(&event);
@@ -287,8 +360,12 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
             break;
         }
     }
-    assert!(events.iter().any(|e| matches!(e.kind, EventKind::TurnCompleted(_))));
-    let events_without_diag: Vec<Value> = events
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+    );
+    let _events_without_diag: Vec<Value> = events
         .iter()
         .filter(|e| !matches!(e.kind, EventKind::Diagnostic(_)))
         .map(|e| {
@@ -299,20 +376,40 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
         })
         .collect();
     assert_eq!(
-        events.iter().filter(|e| matches!(e.kind, EventKind::Diagnostic(_))).count(),
+        events
+            .iter()
+            .filter(|e| matches!(e.kind, EventKind::Diagnostic(_)))
+            .count(),
         0,
         "diagnostics disabled by default"
     );
 
     let captured = records.lock().unwrap().clone();
     assert!(!captured.is_empty(), "sink receives lifecycle records");
-    let targets: std::collections::HashSet<String> = captured.iter().map(|r| r.target.clone()).collect();
-    for expected in ["axiom.session", "axiom.turn", "axiom.provider", "axiom.tool"] {
-        assert!(targets.contains(expected), "missing target {expected}: {targets:?}");
+    let targets: std::collections::HashSet<String> =
+        captured.iter().map(|r| r.target.clone()).collect();
+    for expected in [
+        "axiom.session",
+        "axiom.turn",
+        "axiom.provider",
+        "axiom.tool",
+    ] {
+        assert!(
+            targets.contains(expected),
+            "missing target {expected}: {targets:?}"
+        );
     }
     for record in &captured {
-        let joined = format!("{} {} {}", record.target, record.message, serde_json::to_string(&record.fields).unwrap());
-        assert!(!joined.contains(sentinel), "log record leaked sentinel: {joined}");
+        let joined = format!(
+            "{} {} {}",
+            record.target,
+            record.message,
+            serde_json::to_string(&record.fields).unwrap()
+        );
+        assert!(
+            !joined.contains(sentinel),
+            "log record leaked sentinel: {joined}"
+        );
         for key in record.fields.keys() {
             assert!(
                 axiom_core::telemetry::is_allowed_field(key),
@@ -324,7 +421,11 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
     runtime.set_log_sink(None);
     let count_after_disable = records.lock().unwrap().len();
     provider.push_or_default_text("after");
-    session.submit(TurnInput { text: "second".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "second".into(),
+        })
+        .unwrap();
     let _ = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(records.lock().unwrap().len(), count_after_disable);
 
@@ -339,10 +440,15 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
     runtime2.register_provider(provider2.clone()).unwrap();
     let mut prof2 = profile("p-tele3", "model-tele3");
     prof2.tools = Some(Vec::new());
-    let sid2 = runtime2.create_session(session_config(prof2.clone())).unwrap();
+    let sid2 = runtime2
+        .create_session(session_config(prof2.clone()))
+        .unwrap();
     let session2 = runtime2.session(sid2).unwrap();
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
-    provider2.push(error_items(axiom_core::ProviderError::http(503, format!("err {sentinel}"))));
+    provider2.push(error_items(axiom_core::ProviderError::http(
+        503,
+        format!("err {sentinel}"),
+    )));
     provider2.push(text_items("ok", 1, 1));
     session2.submit(TurnInput { text: "go".into() }).unwrap();
     let events2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
@@ -356,7 +462,10 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
     assert_eq!(diag.level, DiagnosticLevel::Warn);
     assert_eq!(diag.target, "axiom.provider");
     assert_eq!(diag.fields.get("attempt").and_then(Value::as_u64), Some(1));
-    assert_eq!(diag.fields.get("error_code").and_then(Value::as_str), Some("provider_error"));
+    assert_eq!(
+        diag.fields.get("error_code").and_then(Value::as_str),
+        Some("provider_error")
+    );
     let diag_json = serde_json::to_string(&diag).unwrap();
     assert!(!diag_json.contains(sentinel));
     // Removing diagnostics yields the same non-diagnostic event sequence.

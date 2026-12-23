@@ -89,7 +89,12 @@ impl AgentState {
     }
 
     /// Submits a turn on a window-owned session.
-    pub fn submit_for(&self, window: &str, session_id: SessionId, input: TurnInput) -> Result<TurnId> {
+    pub fn submit_for(
+        &self,
+        window: &str,
+        session_id: SessionId,
+        input: TurnInput,
+    ) -> Result<TurnId> {
         self.ensure_owner(window, session_id)?;
         let session = self.runtime.session(session_id)?;
         let turn_id = session.submit(input)?;
@@ -109,10 +114,10 @@ impl AgentState {
             owned
         };
         if !owned {
-            if let Err(err) = session.cancel(turn_id) {
-                if !matches!(err.code, ErrorCode::NotFound | ErrorCode::InvalidState) {
-                    return Err(err);
-                }
+            if let Err(err) = session.cancel(turn_id)
+                && !matches!(err.code, ErrorCode::NotFound | ErrorCode::InvalidState)
+            {
+                return Err(err);
             }
             return Err(AxiomError::not_found("session not found for this window"));
         }
@@ -152,14 +157,19 @@ impl AgentState {
         output.validate()?;
         let info = {
             let inner = self.lock();
-            inner.pending.get(&invocation_id).map(|p| PendingInvocation {
-                session_id: p.session_id,
-                window: p.window.clone(),
-            })
+            inner
+                .pending
+                .get(&invocation_id)
+                .map(|p| PendingInvocation {
+                    session_id: p.session_id,
+                    window: p.window.clone(),
+                })
         };
         let info = info.ok_or_else(|| AxiomError::not_found("invocation not found"))?;
         if info.window != window {
-            return Err(AxiomError::not_found("invocation not found for this window"));
+            return Err(AxiomError::not_found(
+                "invocation not found for this window",
+            ));
         }
         let result = self.runtime.complete_tool(invocation_id, output);
         self.lock().pending.remove(&invocation_id);
@@ -211,13 +221,9 @@ impl AgentState {
                 .await;
         });
         let mut inner = self.lock();
-        inner.subscriptions.insert(
-            session_id,
-            Subscription {
-                cancel,
-                join,
-            },
-        );
+        inner
+            .subscriptions
+            .insert(session_id, Subscription { cancel, join });
         Ok(())
     }
 
@@ -266,7 +272,9 @@ impl AgentState {
                             .insert(turn_id);
                     }
                 }
-                EventKind::TurnCompleted(_) | EventKind::TurnFailed(_) | EventKind::TurnCancelled(_) => {
+                EventKind::TurnCompleted(_)
+                | EventKind::TurnFailed(_)
+                | EventKind::TurnCancelled(_) => {
                     match event.turn_id {
                         Some(turn_id) => {
                             if let Some(turns) = inner.active_turns.get_mut(&session_id) {
@@ -386,7 +394,13 @@ impl AgentState {
 }
 
 #[allow(dead_code)]
-fn _type_checks(_: SubagentStartedData, _: ToolInvocationRequestedData, _: ToolCompletedData, _: Value) {}
+fn _type_checks(
+    _: SubagentStartedData,
+    _: ToolInvocationRequestedData,
+    _: ToolCompletedData,
+    _: Value,
+) {
+}
 
 /// Error helper used by adapters that need a stable code.
 pub fn invalid_argument(message: impl Into<String>) -> AxiomError {
@@ -394,6 +408,9 @@ pub fn invalid_argument(message: impl Into<String>) -> AxiomError {
 }
 
 /// Re-exported helper for host setup.
-pub fn profile_with_provider(provider_id: impl Into<String>, model: impl Into<String>) -> AgentProfile {
+pub fn profile_with_provider(
+    provider_id: impl Into<String>,
+    model: impl Into<String>,
+) -> AgentProfile {
     AgentProfile::new(provider_id, model)
 }

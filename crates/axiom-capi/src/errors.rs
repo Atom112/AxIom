@@ -31,9 +31,7 @@ pub(crate) fn last_error_ptr() -> *const c_char {
 }
 
 /// Runs an FFI closure with panic isolation, mapping panics to `internal`.
-pub(crate) fn catch_result<T>(
-    f: impl FnOnce() -> Result<T>,
-) -> std::result::Result<T, i32> {
+pub(crate) fn catch_result<T>(f: impl FnOnce() -> Result<T>) -> std::result::Result<T, i32> {
     match catch_unwind(AssertUnwindSafe(f)) {
         Ok(Ok(value)) => Ok(value),
         Ok(Err(error)) => {

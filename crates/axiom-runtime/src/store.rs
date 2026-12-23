@@ -24,6 +24,8 @@ impl MemorySessionStore {
             .remove(&id);
     }
 
+    // Retained pending the dead-code audit (plan 012); do not remove here.
+    #[allow(dead_code)]
     pub(crate) fn snapshot(&self, id: SessionId) -> Option<Vec<Message>> {
         self.sessions
             .lock()
@@ -44,11 +46,7 @@ impl SessionStore for MemorySessionStore {
             .ok_or_else(|| AxiomError::not_found("session not found in store"))
     }
 
-    async fn append(
-        &self,
-        id: SessionId,
-        msgs: &[Message],
-    ) -> std::result::Result<(), AxiomError> {
+    async fn append(&self, id: SessionId, msgs: &[Message]) -> std::result::Result<(), AxiomError> {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())

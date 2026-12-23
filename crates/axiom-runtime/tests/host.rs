@@ -8,9 +8,7 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axiom_core::event::EventKind;
-use axiom_core::{
-    ErrorCode, Result, Role, ToolOutput, TurnContext, TurnInput,
-};
+use axiom_core::{ErrorCode, Result, Role, ToolOutput, TurnContext, TurnInput};
 use axiom_runtime::host::{
     ActionRisk, AppContext, ApprovalDecision, ApprovalHandler, ApprovalPolicy, ApprovalRequest,
     ContextSource,
@@ -62,11 +60,18 @@ async fn session_context_is_injected_and_not_persisted() {
         ]
     );
     let exported = serde_json::to_string(&session.export_messages()).unwrap();
-    assert!(!exported.contains("APP-STATE"), "context must not enter history");
+    assert!(
+        !exported.contains("APP-STATE"),
+        "context must not enter history"
+    );
 
     session.set_context(None).unwrap();
     provider.push(text_items("two", 1, 1));
-    session.submit(TurnInput { text: "again".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "again".into(),
+        })
+        .unwrap();
     let _ = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);
@@ -82,8 +87,12 @@ async fn session_context_is_injected_and_not_persisted() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn session_context_rejects_deleted_session() {
     let runtime = runtime_with(turn_config());
-    runtime.register_provider(ScriptedProvider::new("p")).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     runtime.delete_session(sid).unwrap();
     let err = session.set_context(Some("APP-STATE".into())).unwrap_err();
@@ -137,9 +146,11 @@ async fn approval_denies_host_tool_and_reports_permission_denied() {
     session.submit(TurnInput { text: "go".into() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
 
-    assert!(events
-        .iter()
-        .all(|e| !matches!(e.kind, EventKind::ToolInvocationRequested(_))));
+    assert!(
+        events
+            .iter()
+            .all(|e| !matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+    );
     let completed: Vec<_> = events
         .iter()
         .filter_map(|e| match &e.kind {
@@ -150,13 +161,19 @@ async fn approval_denies_host_tool_and_reports_permission_denied() {
     assert_eq!(completed.len(), 1);
     let output = &completed[0];
     assert!(output.is_error);
-    assert_eq!(output.error.as_ref().unwrap().code, ErrorCode::PermissionDenied);
+    assert_eq!(
+        output.error.as_ref().unwrap().code,
+        ErrorCode::PermissionDenied
+    );
     assert!(
         serde_json::to_string(output)
             .unwrap()
             .contains("\"permission_denied\"")
     );
-    assert!(matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)));
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
 
     let requests = requests.lock().unwrap();
     assert_eq!(requests.len(), 1);
@@ -221,12 +238,16 @@ async fn approval_auto_allows_read() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     let events = run_host_tool_turn(&runtime, &session, &mut pump, &provider).await;
     assert!(requests.lock().unwrap().is_empty());
-    assert!(events
-        .iter()
-        .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_))));
-    assert!(events.iter().any(
-        |e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error)
-    ));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -254,12 +275,16 @@ async fn approval_allows_write_when_handler_allows() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     let events = run_host_tool_turn(&runtime, &session, &mut pump, &provider).await;
     assert_eq!(requests.lock().unwrap().len(), 1);
-    assert!(events
-        .iter()
-        .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_))));
-    assert!(events.iter().any(
-        |e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error)
-    ));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -285,12 +310,16 @@ async fn unregistered_tool_bypasses_approval_hook() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     let events = run_host_tool_turn(&runtime, &session, &mut pump, &provider).await;
     assert!(requests.lock().unwrap().is_empty());
-    assert!(events
-        .iter()
-        .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_))));
-    assert!(events.iter().any(
-        |e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error)
-    ));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+    );
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error))
+    );
 }
 
 struct DropFlag(Arc<AtomicBool>);
@@ -350,8 +379,14 @@ async fn approval_wait_is_cancelled() {
         .expect("approval handler should start");
     session.cancel(turn_id).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
-    assert!(matches!(events.last().unwrap().kind, EventKind::TurnCancelled(_)));
-    assert!(dropped.load(Ordering::SeqCst), "approval wait future must be dropped");
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCancelled(_)
+    ));
+    assert!(
+        dropped.load(Ordering::SeqCst),
+        "approval wait future must be dropped"
+    );
 }
 
 struct SharedContext {
@@ -379,7 +414,9 @@ async fn context_source_truncates_and_skips_empty() {
     }
     let source = ContextSource::new(context.clone(), "APP", 100).unwrap();
     runtime.register_prompt_source(Arc::new(source)).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
 
@@ -399,7 +436,11 @@ async fn context_source_truncates_and_skips_empty() {
 
     *context.text.lock().unwrap() = "   \n  ".into();
     provider.push(text_items("ok2", 1, 1));
-    session.submit(TurnInput { text: "again".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "again".into(),
+        })
+        .unwrap();
     let _ = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let requests = provider.requests();
     assert_eq!(requests.len(), 2);

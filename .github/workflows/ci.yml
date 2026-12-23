@@ -34,9 +34,19 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: 22
+          cache: 'npm'
+          cache-dependency-path: |
+            bindings/axiom-napi/package-lock.json
+            examples/electron/package-lock.json
+            examples/tauri/package-lock.json
       - uses: dtolnay/rust-toolchain@stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            examples/tauri/src-tauri
       - name: Configure MSVC developer environment
         if: runner.os == 'Windows'
         uses: ilammy/msvc-dev-cmd@v1
@@ -56,10 +66,19 @@ jobs:
           sudo apt-get install -y cmake ninja-build qt6-base-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus-x11 libgl1-mesa-dri
       - name: Install cbindgen
         run: cargo install cbindgen --locked
+      - name: Format and lint
+        shell: bash
+        run: |
+          . scripts/ci/git_bash_env.sh
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
       - name: Rust contracts and unit/integration tests
         shell: bash
         run: |
           . scripts/ci/git_bash_env.sh
+          cargo metadata --no-deps --format-version 1 > /dev/null
+          node scripts/names.mjs --check
+          cargo test -p axiom-agent-core --lib
           cargo test -p axiom-agent-core --lib --test contracts
           cargo run -p axiom-agent-core --example export_schema -- --check
           cargo test -p axiom-agent-providers --test retry --test streaming

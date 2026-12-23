@@ -2,9 +2,8 @@ mod support;
 
 use std::time::Duration;
 
-use axiom_core::{BridgeConfig, ErrorCode, RequestId, StreamChunk, TurnId, TurnInput, Usage};
 use axiom_core::FinishReason;
-use axiom_runtime::Runtime;
+use axiom_core::{BridgeConfig, ErrorCode, RequestId, StreamChunk, TurnId, TurnInput, Usage};
 use support::*;
 
 async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {
@@ -26,13 +25,23 @@ async fn backpressure_pauses_producer_at_capacity_and_preserves_sequence() {
     let provider = ScriptedProvider::new("p");
     let runtime = runtime_with(cfg);
     runtime.register_provider(provider.clone()).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     provider.push(text_items("hi", 1, 1));
-    session.submit(TurnInput { text: "hello".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "hello".into(),
+        })
+        .unwrap();
     // session.created (1) and turn.started (2) fill capacity 2; iteration.started blocks.
     tokio::time::sleep(Duration::from_millis(100)).await;
-    assert_eq!(provider.request_count(), 0, "producer must pause when queue is full");
+    assert_eq!(
+        provider.request_count(),
+        0,
+        "producer must pause when queue is full"
+    );
 
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     let mut events = Vec::new();
@@ -50,7 +59,11 @@ async fn backpressure_pauses_producer_at_capacity_and_preserves_sequence() {
     assert_eq!(provider.request_count(), 1);
     let terminal_count = events.iter().filter(|e| is_terminal(e)).count();
     assert_eq!(terminal_count, 1);
-    assert!(events.iter().any(|e| matches!(e.kind, axiom_core::EventKind::TurnCompleted(_))));
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.kind, axiom_core::EventKind::TurnCompleted(_)))
+    );
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -60,27 +73,44 @@ async fn cancel_reaches_blocked_turn_and_delivers_single_cancelled_terminal() {
     let provider = ScriptedProvider::new("p");
     let runtime = runtime_with(cfg);
     runtime.register_provider(provider.clone()).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     provider.push(text_items("x", 1, 1));
-    let turn = session.submit(TurnInput { text: "blocked".into() }).unwrap();
+    let turn = session
+        .submit(TurnInput {
+            text: "blocked".into(),
+        })
+        .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(provider.request_count(), 0);
     session.cancel(turn).unwrap();
     tokio::time::sleep(Duration::from_millis(50)).await;
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
-    assert_eq!(provider.request_count(), 0, "cancelled before provider request");
+    assert_eq!(
+        provider.request_count(),
+        0,
+        "cancelled before provider request"
+    );
     let seqs: Vec<u64> = events.iter().map(|e| e.seq).collect();
     assert_eq!(seqs, vec![1, 2, 3]);
-    assert!(matches!(events[2].kind, axiom_core::EventKind::TurnCancelled(_)));
+    assert!(matches!(
+        events[2].kind,
+        axiom_core::EventKind::TurnCancelled(_)
+    ));
     assert!(session.export_messages().is_empty());
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn batches_split_65_events_into_64_plus_1_and_poll_zero_times_out() {
     let runtime = runtime_with(turn_config());
-    runtime.register_provider_bridge(BridgeConfig { id: "script".into() }).unwrap();
+    runtime
+        .register_provider_bridge(BridgeConfig {
+            id: "script".into(),
+        })
+        .unwrap();
     let mut prof = profile("script", "fixture");
     prof.tools = Some(Vec::new());
     let sid = runtime.create_session(session_config(prof)).unwrap();
@@ -100,20 +130,41 @@ async fn batches_split_65_events_into_64_plus_1_and_poll_zero_times_out() {
     }
     for i in 1..59 {
         runtime
-            .provider_emit(request_id, StreamChunk::TextDelta { delta: format!("c{i}") })
+            .provider_emit(
+                request_id,
+                StreamChunk::TextDelta {
+                    delta: format!("c{i}"),
+                },
+            )
             .unwrap();
     }
     runtime
-        .provider_emit(request_id, StreamChunk::Usage { usage: Usage { input_tokens: 1, output_tokens: 1 } })
+        .provider_emit(
+            request_id,
+            StreamChunk::Usage {
+                usage: Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                },
+            },
+        )
         .unwrap();
     runtime
-        .provider_emit(request_id, StreamChunk::Finish { reason: FinishReason::Stop })
+        .provider_emit(
+            request_id,
+            StreamChunk::Finish {
+                reason: FinishReason::Stop,
+            },
+        )
         .unwrap();
     runtime.provider_complete(request_id, None).unwrap();
     // Wait until the turn finished committing and released its active slot.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
     while session.export_messages().is_empty() {
-        assert!(tokio::time::Instant::now() < deadline, "turn did not finish");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "turn did not finish"
+        );
         tokio::time::sleep(Duration::from_millis(2)).await;
     }
     loop {
@@ -125,7 +176,10 @@ async fn batches_split_65_events_into_64_plus_1_and_poll_zero_times_out() {
             Ok(()) => panic!("turn should have passed Running phase"),
             Err(e) => panic!("unexpected cancel error: {e}"),
         }
-        assert!(tokio::time::Instant::now() < deadline, "active slot not released");
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "active slot not released"
+        );
     }
     // No consumer was attached, so exactly 65 events are retained.
     let mut stream = session.subscribe(0).unwrap();
@@ -136,7 +190,10 @@ async fn batches_split_65_events_into_64_plus_1_and_poll_zero_times_out() {
     let second = stream.next_batch().await.unwrap();
     assert_eq!(second.len(), 1);
     assert_eq!(second[0].seq, 65);
-    assert!(matches!(second[0].kind, axiom_core::EventKind::TurnCompleted(_)));
+    assert!(matches!(
+        second[0].kind,
+        axiom_core::EventKind::TurnCompleted(_)
+    ));
     assert!(stream.poll(Duration::ZERO).unwrap().is_none());
     assert_eq!(stream.poll(Duration::from_millis(10)).unwrap(), None);
 }
@@ -148,13 +205,21 @@ async fn subscribe_validation_resubscribe_and_eviction() {
     let provider = ScriptedProvider::new("p");
     let runtime = runtime_with(cfg);
     runtime.register_provider(provider.clone()).unwrap();
-    let sid = runtime.create_session(session_config(profile("p", "m"))).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     // Skip-unread cursor rejected before any delivery.
-    assert_eq!(session.subscribe(5).unwrap_err().code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        session.subscribe(5).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
     let mut stream = session.subscribe(0).unwrap();
     // Second consumer rejected while first is active.
-    assert_eq!(session.subscribe(0).unwrap_err().code, ErrorCode::InvalidState);
+    assert_eq!(
+        session.subscribe(0).unwrap_err().code,
+        ErrorCode::InvalidState
+    );
     let first = stream.next_batch().await.unwrap();
     assert_eq!(first.len(), 1);
     assert_eq!(first[0].seq, 1);
@@ -185,7 +250,10 @@ async fn subscribe_validation_resubscribe_and_eviction() {
     assert_eq!(seqs, (2..=last_seq).collect::<Vec<_>>());
     drop(stream);
     // Seq 1.. were evicted because capacity is 2; after_seq=0 is now too old.
-    assert_eq!(session.subscribe(0).unwrap_err().code, ErrorCode::InvalidState);
+    assert_eq!(
+        session.subscribe(0).unwrap_err().code,
+        ErrorCode::InvalidState
+    );
     // Resubscribing at the delivered high-water mark is allowed.
     let mut replay = session.subscribe(last_seq).unwrap();
     assert!(replay.poll(Duration::ZERO).unwrap().is_none());

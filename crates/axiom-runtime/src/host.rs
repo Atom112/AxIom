@@ -145,11 +145,7 @@ impl TurnHook for ApprovalHook {
         }
     }
 
-    async fn after_iteration(
-        &self,
-        _ctx: &IterationContext,
-        _messages: &[Message],
-    ) -> Result<()> {
+    async fn after_iteration(&self, _ctx: &IterationContext, _messages: &[Message]) -> Result<()> {
         Ok(())
     }
 }

@@ -112,9 +112,8 @@ async fn start_server(responses: Vec<ResponseSpec>) -> Server {
                 break;
             };
             let requests = requests_clone.clone();
-            if let Err(_) = handle_connection(&mut stream, spec, &requests).await {
-                // Client cancellation or connection reset is expected in cancellation tests.
-            }
+            // Client cancellation or connection reset is expected in cancellation tests.
+            let _ = handle_connection(&mut stream, spec, &requests).await;
             let _ = stream.shutdown().await;
         }
     });
@@ -166,7 +165,8 @@ async fn handle_connection(
         }
         body.extend_from_slice(&temp[..n]);
     }
-    let body_json: Value = serde_json::from_slice(&body[..body.len().min(content_length)]).unwrap_or(Value::Null);
+    let body_json: Value =
+        serde_json::from_slice(&body[..body.len().min(content_length)]).unwrap_or(Value::Null);
     requests.lock().unwrap().push(RecordedRequest {
         method,
         path,
@@ -311,7 +311,10 @@ fn sse_decoder_mixed_line_endings_whole_and_bytewise() {
     whole.finish().unwrap();
     let whole_events = whole_events.unwrap();
     assert_eq!(
-        whole_events.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(),
+        whole_events
+            .iter()
+            .map(|e| e.data.as_str())
+            .collect::<Vec<_>>(),
         vec!["one", "two", "three", "four", "five"]
     );
 
@@ -356,12 +359,18 @@ fn sse_decoder_strips_leading_bom_only() {
 fn sse_decoder_rejects_unbounded_frame_and_allows_multiple_frames() {
     let mut dec = SseDecoder::new();
     let err = dec.push(&vec![b'a'; 4 * 1024 * 1024 + 1]).unwrap_err();
-    assert!(err.to_string().contains("maximum"), "unexpected error: {err}");
+    assert!(
+        err.to_string().contains("maximum"),
+        "unexpected error: {err}"
+    );
 
     let mut dec = SseDecoder::new();
     let events = dec.push(b"data: a\n\ndata: b\n\n").unwrap();
     dec.finish().unwrap();
-    assert_eq!(events.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(), vec!["a", "b"]);
+    assert_eq!(
+        events.iter().map(|e| e.data.as_str()).collect::<Vec<_>>(),
+        vec!["a", "b"]
+    );
 }
 
 #[test]
@@ -386,10 +395,21 @@ async fn openai_text_chunking_equivalence_and_request_shape() {
     .await;
     let config = openai_config(server.addr);
     let expected = vec![
-        StreamChunk::TextDelta { delta: "你好".into() },
-        StreamChunk::TextDelta { delta: "，世界".into() },
-        StreamChunk::Usage { usage: Usage { input_tokens: 5, output_tokens: 3 } },
-        StreamChunk::Finish { reason: FinishReason::Stop },
+        StreamChunk::TextDelta {
+            delta: "你好".into(),
+        },
+        StreamChunk::TextDelta {
+            delta: "，世界".into(),
+        },
+        StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: 5,
+                output_tokens: 3,
+            },
+        },
+        StreamChunk::Finish {
+            reason: FinishReason::Stop,
+        },
     ];
     let mut results = Vec::new();
     for _ in 0..3 {
@@ -411,8 +431,14 @@ async fn openai_text_chunking_equivalence_and_request_shape() {
         request.headers.get("authorization").map(String::as_str),
         Some("Bearer sk-test-secret-key")
     );
-    assert_eq!(request.headers.get("x-custom").map(String::as_str), Some("custom-value"));
-    assert_eq!(request.headers.get("content-type").map(String::as_str), Some("application/json"));
+    assert_eq!(
+        request.headers.get("x-custom").map(String::as_str),
+        Some("custom-value")
+    );
+    assert_eq!(
+        request.headers.get("content-type").map(String::as_str),
+        Some("application/json")
+    );
     let body = &request.body;
     assert_eq!(body["model"], "gpt-test");
     assert_eq!(body["stream"], true);
@@ -433,7 +459,9 @@ async fn openai_text_chunking_equivalence_and_request_shape() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn openai_interleaved_tools_and_error_classification() {
     let empty_result = b"data: {\"choices\":[{\"index\":0,\"delta\":{},\"finish_reason\":\"stop\"}]}\n\ndata: [DONE]\n\n".to_vec();
-    let missing_finish = b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\ndata: [DONE]\n\n".to_vec();
+    let missing_finish =
+        b"data: {\"choices\":[{\"index\":0,\"delta\":{\"content\":\"x\"}}]}\n\ndata: [DONE]\n\n"
+            .to_vec();
     let server = start_server(vec![
         ResponseSpec::ok(OPENAI_TOOL),
         ResponseSpec::status(401, vec![]),
@@ -450,13 +478,23 @@ async fn openai_interleaved_tools_and_error_classification() {
     let provider = build_provider(config.clone()).unwrap();
 
     // Interleaved tool calls.
-    let chunks = collect_chunks(provider.clone(), chat_request("gpt-test"), CancellationToken::new())
-        .await
-        .unwrap();
+    let chunks = collect_chunks(
+        provider.clone(),
+        chat_request("gpt-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     let mut calls: BTreeMap<u32, (String, String, String)> = BTreeMap::new();
     let mut tool_delta_count = 0;
     for chunk in &chunks {
-        if let StreamChunk::ToolCallDelta { index, id, name, arguments_delta } = chunk {
+        if let StreamChunk::ToolCallDelta {
+            index,
+            id,
+            name,
+            arguments_delta,
+        } = chunk
+        {
             tool_delta_count += 1;
             let entry = calls.entry(*index).or_default();
             if let Some(id) = id {
@@ -477,30 +515,49 @@ async fn openai_interleaved_tools_and_error_classification() {
     assert_eq!(calls[&1].2, "{\"text\":\"B\"}");
     assert_eq!(
         chunks[chunks.len() - 2],
-        StreamChunk::Usage { usage: Usage { input_tokens: 4, output_tokens: 6 } }
+        StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: 4,
+                output_tokens: 6
+            }
+        }
     );
     assert_eq!(
         chunks[chunks.len() - 1],
-        StreamChunk::Finish { reason: FinishReason::ToolCalls }
+        StreamChunk::Finish {
+            reason: FinishReason::ToolCalls
+        }
     );
 
     // 401: non-retryable HTTP error.
-    let err = collect_chunks(provider.clone(), chat_request("gpt-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("gpt-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.status, Some(401));
     assert!(!err.is_retryable());
     // 429 with Retry-After.
-    let err = collect_chunks(provider.clone(), chat_request("gpt-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("gpt-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.status, Some(429));
     assert_eq!(err.retry_after_ms, Some(2000));
     assert!(err.is_retryable());
     // 503.
-    let err = collect_chunks(provider.clone(), chat_request("gpt-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("gpt-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.status, Some(503));
     assert!(err.is_retryable());
     // Errors never include the response body, URL, or headers.
@@ -508,53 +565,88 @@ async fn openai_interleaved_tools_and_error_classification() {
     assert!(!err.message.contains("sk-test"));
 
     // Malformed JSON event.
-    let err = collect_chunks(provider.clone(), chat_request("gpt-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("gpt-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.message.is_empty());
     // Truncated stream without [DONE]: partial chunk yielded first, then error.
     let mut stream = provider
         .stream_chat(chat_request("gpt-test"), CancellationToken::new())
         .await
         .unwrap();
     let first = stream.next().await.unwrap().unwrap();
-    assert_eq!(first, StreamChunk::TextDelta { delta: "partial".into() });
+    assert_eq!(
+        first,
+        StreamChunk::TextDelta {
+            delta: "partial".into()
+        }
+    );
     assert!(stream.next().await.unwrap().is_err());
     // Error SSE event.
-    let err = collect_chunks(provider.clone(), chat_request("gpt-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("gpt-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.message.is_empty());
     // Empty result still yields usage and finish.
-    let chunks = collect_chunks(provider.clone(), chat_request("gpt-test"), CancellationToken::new())
-        .await
-        .unwrap();
+    let chunks = collect_chunks(
+        provider.clone(),
+        chat_request("gpt-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap();
     assert_eq!(
         chunks,
         vec![
-            StreamChunk::Usage { usage: Usage { input_tokens: 0, output_tokens: 0 } },
-            StreamChunk::Finish { reason: FinishReason::Stop }
+            StreamChunk::Usage {
+                usage: Usage {
+                    input_tokens: 0,
+                    output_tokens: 0
+                }
+            },
+            StreamChunk::Finish {
+                reason: FinishReason::Stop
+            }
         ]
     );
     // Missing finish_reason before [DONE].
-    let err = collect_chunks(provider.clone(), chat_request("gpt-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("gpt-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.message.is_empty());
 
     // Reserved extra field is rejected before any request is sent.
     let before = server.requests.lock().unwrap().len();
     let mut req = chat_request("gpt-test");
     req.params.extra.insert("model".into(), json!("evil"));
-    let err = provider.stream_chat(req, CancellationToken::new()).await.err().unwrap();
+    let err = provider
+        .stream_chat(req, CancellationToken::new())
+        .await
+        .err()
+        .unwrap();
     assert!(err.message.contains("reserved"));
     tokio::time::sleep(Duration::from_millis(20)).await;
     assert_eq!(server.requests.lock().unwrap().len(), before);
 }
 
 fn tool_output_error_text() -> String {
-    serde_json::to_string(&ToolOutput::failure(axiom_core::ErrorCode::InvalidArgument, "bad args"))
-        .unwrap()
+    serde_json::to_string(&ToolOutput::failure(
+        axiom_core::ErrorCode::InvalidArgument,
+        "bad args",
+    ))
+    .unwrap()
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -599,27 +691,42 @@ async fn anthropic_text_request_conversion_and_errors() {
     ];
     req.params.max_tokens = None;
     req.params.temperature = Some(0.3);
-    req.params.extra = serde_json::Map::from_iter([(
-        "metadata".to_string(),
-        json!({"user_id":"u1"}),
-    )]);
+    req.params.extra =
+        serde_json::Map::from_iter([("metadata".to_string(), json!({"user_id":"u1"}))]);
     let chunks = collect_chunks(provider.clone(), req, CancellationToken::new())
         .await
         .unwrap();
     assert_eq!(
         chunks,
         vec![
-            StreamChunk::TextDelta { delta: "Hello".into() },
-            StreamChunk::TextDelta { delta: ", world".into() },
-            StreamChunk::Usage { usage: Usage { input_tokens: 10, output_tokens: 7 } },
-            StreamChunk::Finish { reason: FinishReason::Stop },
+            StreamChunk::TextDelta {
+                delta: "Hello".into()
+            },
+            StreamChunk::TextDelta {
+                delta: ", world".into()
+            },
+            StreamChunk::Usage {
+                usage: Usage {
+                    input_tokens: 10,
+                    output_tokens: 7
+                }
+            },
+            StreamChunk::Finish {
+                reason: FinishReason::Stop
+            },
         ]
     );
     let requests = server.requests.lock().unwrap().clone();
     let request = &requests[0];
     assert_eq!(request.path, "/v1/messages");
-    assert_eq!(request.headers.get("x-api-key").map(String::as_str), Some("ant-test-secret-key"));
-    assert_eq!(request.headers.get("anthropic-version").map(String::as_str), Some("2023-06-01"));
+    assert_eq!(
+        request.headers.get("x-api-key").map(String::as_str),
+        Some("ant-test-secret-key")
+    );
+    assert_eq!(
+        request.headers.get("anthropic-version").map(String::as_str),
+        Some("2023-06-01")
+    );
     let body = &request.body;
     assert_eq!(body["model"], "claude-test");
     assert_eq!(body["max_tokens"], 4096);
@@ -643,40 +750,64 @@ async fn anthropic_text_request_conversion_and_errors() {
     assert_eq!(messages[2]["content"][0]["type"], "tool_result");
     assert_eq!(messages[2]["content"][0]["tool_use_id"], "call_1");
     assert_eq!(messages[2]["content"][0]["is_error"], true);
-    assert_eq!(messages[2]["content"][0]["content"], tool_output_error_text());
+    assert_eq!(
+        messages[2]["content"][0]["content"],
+        tool_output_error_text()
+    );
     assert_eq!(messages[2]["content"][1]["type"], "text");
     assert_eq!(messages[2]["content"][1]["text"], "next");
     assert!(!body.to_string().contains("ant-test-secret-key"));
 
     // Errors: 401/429 classification.
-    let err = collect_chunks(provider.clone(), chat_request("claude-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("claude-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.status, Some(401));
     assert!(!err.is_retryable());
-    let err = collect_chunks(provider.clone(), chat_request("claude-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("claude-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.status, Some(429));
     assert_eq!(err.retry_after_ms, Some(3000));
     assert!(err.is_retryable());
     // Unclosed tool block before message_stop.
-    let err = collect_chunks(provider.clone(), chat_request("claude-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("claude-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.message.is_empty());
     // Missing stop reason.
-    let err = collect_chunks(provider.clone(), chat_request("claude-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    let err = collect_chunks(
+        provider.clone(),
+        chat_request("claude-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
+    assert!(!err.message.is_empty());
     // Truncated stream: partial text then error.
     let mut stream = provider
         .stream_chat(chat_request("claude-test"), CancellationToken::new())
         .await
         .unwrap();
     let first = stream.next().await.unwrap().unwrap();
-    assert_eq!(first, StreamChunk::TextDelta { delta: "partial".into() });
+    assert_eq!(
+        first,
+        StreamChunk::TextDelta {
+            delta: "partial".into()
+        }
+    );
     assert!(stream.next().await.unwrap().is_err());
 }
 
@@ -717,8 +848,12 @@ async fn anthropic_preserve_thinking_roundtrip_and_guard() {
     assert_eq!(
         chunks,
         vec![
-            StreamChunk::ReasoningDelta { delta: "think-step".into() },
-            StreamChunk::TextDelta { delta: "answer".into() },
+            StreamChunk::ReasoningDelta {
+                delta: "think-step".into()
+            },
+            StreamChunk::TextDelta {
+                delta: "answer".into()
+            },
             StreamChunk::ToolCallDelta {
                 index: 3,
                 id: Some("toolu_1".into()),
@@ -732,8 +867,15 @@ async fn anthropic_preserve_thinking_roundtrip_and_guard() {
                 arguments_delta: "{\"text\":\"x\"}".into(),
             },
             StreamChunk::AnthropicBlocks(native_blocks.clone()),
-            StreamChunk::Usage { usage: Usage { input_tokens: 20, output_tokens: 9 } },
-            StreamChunk::Finish { reason: FinishReason::ToolCalls },
+            StreamChunk::Usage {
+                usage: Usage {
+                    input_tokens: 20,
+                    output_tokens: 9
+                }
+            },
+            StreamChunk::Finish {
+                reason: FinishReason::ToolCalls
+            },
         ]
     );
     {
@@ -826,9 +968,13 @@ async fn provider_clients_do_not_follow_redirects() {
     assert!(!err.message.contains("127.0.0.1"));
 
     let anthropic = build_provider(anthropic_config(server.addr, None)).unwrap();
-    let err = collect_chunks(anthropic, chat_request("claude-test"), CancellationToken::new())
-        .await
-        .unwrap_err();
+    let err = collect_chunks(
+        anthropic,
+        chat_request("claude-test"),
+        CancellationToken::new(),
+    )
+    .await
+    .unwrap_err();
     assert_eq!(err.status, Some(302));
     assert!(!err.is_retryable());
     assert_eq!(err.message, "provider returned HTTP 302");
@@ -870,7 +1016,12 @@ async fn cancellation_stops_streaming_and_prevents_requests() {
         .unwrap()
         .unwrap()
         .unwrap();
-    assert_eq!(first, StreamChunk::TextDelta { delta: "first".into() });
+    assert_eq!(
+        first,
+        StreamChunk::TextDelta {
+            delta: "first".into()
+        }
+    );
     cancel.cancel();
     let next = tokio::time::timeout(Duration::from_secs(1), stream.next())
         .await
@@ -884,14 +1035,25 @@ async fn cancellation_stops_streaming_and_prevents_requests() {
 fn build_provider_validates_configuration() {
     let mut bad = openai_config("127.0.0.1:1".parse().unwrap());
     bad.base_url = Some("ftp://example.invalid".into());
-    assert_eq!(build_provider(bad).err().unwrap().code, axiom_core::ErrorCode::InvalidArgument);
+    assert_eq!(
+        build_provider(bad).err().unwrap().code,
+        axiom_core::ErrorCode::InvalidArgument
+    );
     let mut protected = openai_config("127.0.0.1:1".parse().unwrap());
-    protected.headers.insert("Authorization".into(), "leak".into());
-    assert_eq!(build_provider(protected).err().unwrap().code, axiom_core::ErrorCode::InvalidArgument);
+    protected
+        .headers
+        .insert("Authorization".into(), "leak".into());
+    assert_eq!(
+        build_provider(protected).err().unwrap().code,
+        axiom_core::ErrorCode::InvalidArgument
+    );
     let mut th = anthropic_config("127.0.0.1:1".parse().unwrap(), None);
     th.preserve_thinking = Some(true);
     assert!(build_provider(th).is_ok());
     let mut bad_oai = openai_config("127.0.0.1:1".parse().unwrap());
     bad_oai.preserve_thinking = Some(true);
-    assert_eq!(build_provider(bad_oai).err().unwrap().code, axiom_core::ErrorCode::InvalidArgument);
+    assert_eq!(
+        build_provider(bad_oai).err().unwrap().code,
+        axiom_core::ErrorCode::InvalidArgument
+    );
 }

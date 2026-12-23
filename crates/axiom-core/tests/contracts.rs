@@ -53,9 +53,11 @@ fn error_code_numeric_mapping_is_bijective() {
 fn committed_schema_files_match_export() {
     let config_text = std::fs::read_to_string("../../schema/config.v1.json").unwrap();
     let events_text = std::fs::read_to_string("../../schema/events.v1.json").unwrap();
-    let mut config_expected = serde_json::to_string_pretty(&axiom_core::schema::config_schema()).unwrap();
+    let mut config_expected =
+        serde_json::to_string_pretty(&axiom_core::schema::config_schema()).unwrap();
     config_expected.push('\n');
-    let mut events_expected = serde_json::to_string_pretty(&axiom_core::schema::events_schema()).unwrap();
+    let mut events_expected =
+        serde_json::to_string_pretty(&axiom_core::schema::events_schema()).unwrap();
     events_expected.push('\n');
     assert_eq!(config_text, config_expected);
     assert_eq!(events_text, events_expected);
@@ -85,29 +87,65 @@ fn config_schema_validates_defaults_and_rejects_bad_configs() {
     assert_eq!(parsed.worker_threads, None);
     let round: RuntimeConfig = serde_json::from_value(default.clone()).unwrap();
     assert_eq!(round, parsed);
-    let no_retry: RuntimeConfig = serde_json::from_value(json!({"retry":{"max_retries":0}})).unwrap();
+    let no_retry: RuntimeConfig =
+        serde_json::from_value(json!({"retry":{"max_retries":0}})).unwrap();
     assert_eq!(no_retry.retry.max_retries, 0);
 
     let bad = |value: Value| -> AxiomError {
         let cfg: std::result::Result<RuntimeConfig, _> = serde_json::from_value(value);
         cfg.expect("parses").validate().unwrap_err()
     };
-    assert_eq!(bad(json!({"worker_threads":0})).code, ErrorCode::InvalidArgument);
-    assert_eq!(bad(json!({"event_capacity":0})).code, ErrorCode::InvalidArgument);
-    assert_eq!(bad(json!({"max_concurrent_subagents":0})).code, ErrorCode::InvalidArgument);
-    assert!(serde_json::from_value::<RuntimeConfig>(json!({"providers":[{"id":"a","kind":"gemini","api_key":"k"}]})).is_err());
+    assert_eq!(
+        bad(json!({"worker_threads":0})).code,
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        bad(json!({"event_capacity":0})).code,
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        bad(json!({"max_concurrent_subagents":0})).code,
+        ErrorCode::InvalidArgument
+    );
+    assert!(
+        serde_json::from_value::<RuntimeConfig>(
+            json!({"providers":[{"id":"a","kind":"gemini","api_key":"k"}]})
+        )
+        .is_err()
+    );
 
     let dup = RuntimeConfig {
         providers: vec![
-            ProviderConfig { id: "a".into(), kind: ProviderKind::Anthropic, api_key: "k".into(), base_url: None, headers: Default::default(), preserve_thinking: None },
-            ProviderConfig { id: "a".into(), kind: ProviderKind::Anthropic, api_key: "k".into(), base_url: None, headers: Default::default(), preserve_thinking: None },
+            ProviderConfig {
+                id: "a".into(),
+                kind: ProviderKind::Anthropic,
+                api_key: "k".into(),
+                base_url: None,
+                headers: Default::default(),
+                preserve_thinking: None,
+            },
+            ProviderConfig {
+                id: "a".into(),
+                kind: ProviderKind::Anthropic,
+                api_key: "k".into(),
+                base_url: None,
+                headers: Default::default(),
+                preserve_thinking: None,
+            },
         ],
         ..Default::default()
     };
     assert_eq!(dup.validate().unwrap_err().code, ErrorCode::InvalidArgument);
 
     let mut cfg = RuntimeConfig::default();
-    cfg.providers.push(ProviderConfig { id: "a".into(), kind: ProviderKind::OpenAiCompatible, api_key: "k".into(), base_url: Some("ftp://x".into()), headers: Default::default(), preserve_thinking: None });
+    cfg.providers.push(ProviderConfig {
+        id: "a".into(),
+        kind: ProviderKind::OpenAiCompatible,
+        api_key: "k".into(),
+        base_url: Some("ftp://x".into()),
+        headers: Default::default(),
+        preserve_thinking: None,
+    });
     assert_eq!(cfg.validate().unwrap_err().code, ErrorCode::InvalidArgument);
     let mut headers = std::collections::BTreeMap::new();
     headers.insert("Authorization".into(), "leak".into());
@@ -115,15 +153,29 @@ fn config_schema_validates_defaults_and_rejects_bad_configs() {
     cfg.providers[0].headers = headers;
     assert_eq!(cfg.validate().unwrap_err().code, ErrorCode::InvalidArgument);
     cfg.providers[0].headers.clear();
-    cfg.providers[0].headers.insert("x-test".into(), "line\nbreak".into());
+    cfg.providers[0]
+        .headers
+        .insert("x-test".into(), "line\nbreak".into());
     assert_eq!(cfg.validate().unwrap_err().code, ErrorCode::InvalidArgument);
     cfg.providers[0].headers.clear();
-    cfg.providers[0].headers.insert("x-test".into(), "ok".into());
+    cfg.providers[0]
+        .headers
+        .insert("x-test".into(), "ok".into());
     assert!(cfg.validate().is_ok());
 
     let mut cfg2 = RuntimeConfig::default();
-    cfg2.providers.push(ProviderConfig { id: "a".into(), kind: ProviderKind::OpenAiCompatible, api_key: "secret-key".into(), base_url: None, headers: Default::default(), preserve_thinking: Some(true) });
-    assert_eq!(cfg2.validate().unwrap_err().code, ErrorCode::InvalidArgument);
+    cfg2.providers.push(ProviderConfig {
+        id: "a".into(),
+        kind: ProviderKind::OpenAiCompatible,
+        api_key: "secret-key".into(),
+        base_url: None,
+        headers: Default::default(),
+        preserve_thinking: Some(true),
+    });
+    assert_eq!(
+        cfg2.validate().unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
     let debug = format!("{:?}", cfg2.providers[0]);
     assert!(!debug.contains("secret-key"));
     assert!(debug.contains("<redacted>"));
@@ -174,7 +226,8 @@ fn profile_defaults_tools_semantics_and_spawn_schema() {
     assert_eq!(p.max_iterations, 16);
     assert_eq!(p.tool_concurrency, 1);
     assert_eq!(p.turn_policy, TurnPolicy::Reject);
-    let p2: AgentProfile = serde_json::from_value(json!({"provider_id":"p","model":"m","tools":[]})).unwrap();
+    let p2: AgentProfile =
+        serde_json::from_value(json!({"provider_id":"p","model":"m","tools":[]})).unwrap();
     assert_eq!(p2.tools, Some(vec![]));
     assert_eq!(p2.validate(), Ok(()));
 
@@ -194,26 +247,53 @@ fn profile_defaults_tools_semantics_and_spawn_schema() {
     assert_eq!(bad.validate().unwrap_err().code, ErrorCode::InvalidArgument);
     bad.params.max_tokens = Some(1);
     assert_eq!(bad.validate(), Ok(()));
-    assert!(TurnInput { text: " \n\t ".into() }.validate().is_err());
+    assert!(
+        TurnInput {
+            text: " \n\t ".into()
+        }
+        .validate()
+        .is_err()
+    );
     assert!(TurnInput { text: "hi".into() }.validate().is_ok());
 
     let schema = serde_json::to_value(schemars::schema_for!(SpawnArgs)).unwrap();
     let v = validator(&schema);
     assert!(v.is_valid(&json!({"task":"do it"})));
-    assert!(v.is_valid(&json!({"task":"do it","profile_overrides":{"model":"m2","tools":["echo"]}})));
+    assert!(
+        v.is_valid(&json!({"task":"do it","profile_overrides":{"model":"m2","tools":["echo"]}}))
+    );
     assert!(!v.is_valid(&json!({})));
     assert!(serde_json::from_value::<SpawnArgs>(json!({"task":"x","provider":"evil"})).is_err());
-    assert!(serde_json::from_value::<SpawnArgs>(json!({"task":"x","profile_overrides":{"api_key":"evil"}})).is_err());
-    let args: SpawnArgs = serde_json::from_value(json!({"task":"x","profile_overrides":{"system_prompt":"s","model":"m","tools":[]}})).unwrap();
+    assert!(
+        serde_json::from_value::<SpawnArgs>(
+            json!({"task":"x","profile_overrides":{"api_key":"evil"}})
+        )
+        .is_err()
+    );
+    let args: SpawnArgs = serde_json::from_value(
+        json!({"task":"x","profile_overrides":{"system_prompt":"s","model":"m","tools":[]}}),
+    )
+    .unwrap();
     assert_eq!(args.validate(), Ok(()));
-    assert!(SpawnArgs { task: "  ".into(), profile_overrides: None }.validate().is_err());
+    assert!(
+        SpawnArgs {
+            task: "  ".into(),
+            profile_overrides: None
+        }
+        .validate()
+        .is_err()
+    );
 }
 
 fn sample_history() -> Vec<Message> {
     let assistant = Message {
         role: Role::Assistant,
         content: vec![],
-        tool_calls: vec![ToolCall { id: "call_1".into(), name: "echo".into(), arguments: json!({"text":"x"}) }],
+        tool_calls: vec![ToolCall {
+            id: "call_1".into(),
+            name: "echo".into(),
+            arguments: json!({"text":"x"}),
+        }],
         tool_call_id: None,
         name: None,
         anthropic_blocks: None,
@@ -227,7 +307,12 @@ fn sample_history() -> Vec<Message> {
         name: None,
         anthropic_blocks: None,
     };
-    vec![Message::user("hi"), assistant, tool_msg, Message::assistant("done")]
+    vec![
+        Message::user("hi"),
+        assistant,
+        tool_msg,
+        Message::assistant("done"),
+    ]
 }
 
 #[test]
@@ -240,20 +325,42 @@ fn history_validation_accepts_valid_and_rejects_invalid() {
     assert!(validate_history(&with_system).is_ok());
 
     let mut h = vec![Message::user("hi"), valid[2].clone()];
-    assert_eq!(validate_history(&h).unwrap_err().code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        validate_history(&h).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
     h = vec![Message::user("hi"), valid[1].clone()];
     assert!(validate_history(&h).is_err());
     h = vec![Message::user("hi"), valid[1].clone(), Message::user("next")];
     assert!(validate_history(&h).is_err());
-    let dup = vec![Message::user("hi"), valid[1].clone(), valid[2].clone(), valid[2].clone()];
+    let dup = vec![
+        Message::user("hi"),
+        valid[1].clone(),
+        valid[2].clone(),
+        valid[2].clone(),
+    ];
     assert!(validate_history(&dup).is_err());
     let mut wrong = valid.clone();
     wrong[2].tool_call_id = Some("other".into());
     assert!(validate_history(&wrong).is_err());
     assert!(validate_history(&[Message::assistant("a")]).is_err());
     assert!(validate_history(&[Message::user("u")]).is_err());
-    assert!(validate_history(&[Message::user("u"), Message::user("u2"), Message::assistant("a")]).is_err());
-    assert!(validate_history(&[Message::user("u"), Message::assistant("a"), Message::system("late")]).is_err());
+    assert!(
+        validate_history(&[
+            Message::user("u"),
+            Message::user("u2"),
+            Message::assistant("a")
+        ])
+        .is_err()
+    );
+    assert!(
+        validate_history(&[
+            Message::user("u"),
+            Message::assistant("a"),
+            Message::system("late")
+        ])
+        .is_err()
+    );
     let mut bad_out = valid.clone();
     bad_out[2].content = vec![ContentPart::text("not json")];
     assert!(validate_history(&bad_out).is_err());
@@ -275,17 +382,36 @@ fn tool_output_shape_is_mutually_exclusive() {
     assert_eq!(json_ok, json!({"is_error":false,"result":{"a":1}}));
     assert_eq!(serde_json::from_value::<ToolOutput>(json_ok).unwrap(), ok);
     let null_result = ToolOutput::success(Value::Null);
-    assert_eq!(serde_json::to_value(&null_result).unwrap(), json!({"is_error":false,"result":null}));
-    assert_eq!(serde_json::from_value::<ToolOutput>(json!({"is_error":false,"result":null})).unwrap(), null_result);
+    assert_eq!(
+        serde_json::to_value(&null_result).unwrap(),
+        json!({"is_error":false,"result":null})
+    );
+    assert_eq!(
+        serde_json::from_value::<ToolOutput>(json!({"is_error":false,"result":null})).unwrap(),
+        null_result
+    );
     let err = ToolOutput::failure(ErrorCode::InvalidArgument, "bad");
     err.validate().unwrap();
     let json_err = serde_json::to_value(&err).unwrap();
-    assert_eq!(json_err, json!({"is_error":true,"error":{"code":"invalid_argument","message":"bad"}}));
+    assert_eq!(
+        json_err,
+        json!({"is_error":true,"error":{"code":"invalid_argument","message":"bad"}})
+    );
     assert_eq!(serde_json::from_value::<ToolOutput>(json_err).unwrap(), err);
-    assert!(serde_json::from_value::<ToolOutput>(json!({"is_error":false,"result":1,"error":{"code":"internal","message":"x"}})).is_err());
+    assert!(
+        serde_json::from_value::<ToolOutput>(
+            json!({"is_error":false,"result":1,"error":{"code":"internal","message":"x"}})
+        )
+        .is_err()
+    );
     assert!(serde_json::from_value::<ToolOutput>(json!({"is_error":true,"result":1})).is_err());
     assert!(serde_json::from_value::<ToolOutput>(json!({"is_error":false})).is_err());
-    assert!(serde_json::from_value::<ToolOutput>(json!({"is_error":true,"error":{"code":"invalid_argument"}})).is_err());
+    assert!(
+        serde_json::from_value::<ToolOutput>(
+            json!({"is_error":true,"error":{"code":"invalid_argument"}})
+        )
+        .is_err()
+    );
     let mut broken = ToolOutput::success(1);
     broken.is_error = true;
     assert!(broken.validate().is_err());
@@ -304,7 +430,12 @@ fn content_part_rejects_image_ids_validate_and_stream_chunks_round_trip() {
     assert!(part.is_valid(&json!({"type":"text","text":"hi"})));
     assert!(!part.is_valid(&json!({"type":"image","url":"x"})));
     assert!(serde_json::from_value::<ContentPart>(json!({"type":"image","url":"x"})).is_err());
-    assert_eq!(serde_json::from_value::<ContentPart>(json!({"type":"text","text":"hi"})).unwrap().as_text(), "hi");
+    assert_eq!(
+        serde_json::from_value::<ContentPart>(json!({"type":"text","text":"hi"}))
+            .unwrap()
+            .as_text(),
+        "hi"
+    );
 
     for raw in [0u64, MAX_SAFE_ID + 1, u64::MAX] {
         assert!(serde_json::from_value::<SessionId>(json!(raw)).is_err());
@@ -313,7 +444,12 @@ fn content_part_rejects_image_ids_validate_and_stream_chunks_round_trip() {
         assert!(serde_json::from_value::<RequestId>(json!(raw)).is_err());
     }
     for raw in [1u64, 42, MAX_SAFE_ID] {
-        assert_eq!(serde_json::from_value::<SessionId>(json!(raw)).unwrap().get(), raw);
+        assert_eq!(
+            serde_json::from_value::<SessionId>(json!(raw))
+                .unwrap()
+                .get(),
+            raw
+        );
         assert!(SessionId::new(raw).is_ok());
     }
     assert!(SessionId::new(0).is_err());
@@ -321,18 +457,36 @@ fn content_part_rejects_image_ids_validate_and_stream_chunks_round_trip() {
     let chunks = [
         StreamChunk::TextDelta { delta: "a".into() },
         StreamChunk::ReasoningDelta { delta: "r".into() },
-        StreamChunk::ToolCallDelta { index: 0, id: Some("c".into()), name: Some("n".into()), arguments_delta: "{".into() },
-        StreamChunk::Usage { usage: Usage { input_tokens: 1, output_tokens: 2 } },
-        StreamChunk::Finish { reason: FinishReason::ToolCalls },
+        StreamChunk::ToolCallDelta {
+            index: 0,
+            id: Some("c".into()),
+            name: Some("n".into()),
+            arguments_delta: "{".into(),
+        },
+        StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: 1,
+                output_tokens: 2,
+            },
+        },
+        StreamChunk::Finish {
+            reason: FinishReason::ToolCalls,
+        },
     ];
     let chunk_schema = axiom_core::schema::config_schema();
     let chunk_validator = validator(&ref_schema(&chunk_schema, "StreamChunk"));
     for chunk in &chunks {
         let value = serde_json::to_value(chunk).unwrap();
         assert!(chunk_validator.is_valid(&value), "{value}");
-        assert_eq!(&serde_json::from_value::<StreamChunk>(value).unwrap(), chunk);
+        assert_eq!(
+            &serde_json::from_value::<StreamChunk>(value).unwrap(),
+            chunk
+        );
     }
-    let internal = serde_json::to_value(StreamChunk::AnthropicBlocks(vec![json!({"type":"text","text":"x"})])).unwrap();
+    let internal = serde_json::to_value(StreamChunk::AnthropicBlocks(vec![
+        json!({"type":"text","text":"x"}),
+    ]))
+    .unwrap();
     assert_eq!(internal["type"], "anthropic_blocks");
     assert!(!chunk_validator.is_valid(&internal));
     assert!(serde_json::from_value::<StreamChunk>(json!({"type":"bogus"})).is_err());
@@ -342,8 +496,13 @@ fn content_part_rejects_image_ids_validate_and_stream_chunks_round_trip() {
     assert_eq!(pe_json["code"], "provider_error");
     assert_eq!(pe_json["status"], 429);
     assert_eq!(pe_json["retry_after_ms"], 100);
-    assert_eq!(serde_json::from_value::<ProviderError>(pe_json).unwrap(), pe);
-    assert!(serde_json::from_value::<ProviderError>(json!({"code":"internal","message":"x"})).is_err());
+    assert_eq!(
+        serde_json::from_value::<ProviderError>(pe_json).unwrap(),
+        pe
+    );
+    assert!(
+        serde_json::from_value::<ProviderError>(json!({"code":"internal","message":"x"})).is_err()
+    );
     assert!(pe.is_retryable());
     assert!(!ProviderError::http(401, "no").is_retryable());
     assert!(ProviderError::network("n").is_retryable());
@@ -359,7 +518,11 @@ fn sample_events() -> Vec<Event> {
     let request = ChatRequest {
         model: "fixture".into(),
         messages: vec![Message::user("hi")],
-        tools: vec![ToolSpec { name: "echo".into(), description: "d".into(), parameters: json!({"type":"object"}) }],
+        tools: vec![ToolSpec {
+            name: "echo".into(),
+            description: "d".into(),
+            parameters: json!({"type":"object"}),
+        }],
         params: GenerationParams::default(),
     };
     let assistant = Message::assistant("hi");
@@ -370,22 +533,120 @@ fn sample_events() -> Vec<Event> {
         e
     };
     vec![
-        ev(None, EventKind::SessionCreated(SessionCreatedData { session_id: sid, parent_session_id: None, profile })),
-        ev(Some(tid), EventKind::TurnStarted(TurnStartedData { turn_id: tid })),
-        ev(Some(tid), EventKind::IterationStarted(IterationStartedData { turn_id: tid, iteration: 1 })),
-        ev(Some(tid), EventKind::TextDelta(DeltaData { delta: "h".into() })),
-        ev(Some(tid), EventKind::ReasoningDelta(DeltaData { delta: "r".into() })),
-        ev(Some(tid), EventKind::MessageCompleted(MessageCompletedData { message: assistant.clone() })),
-        ev(Some(tid), EventKind::ToolInvocationRequested(ToolInvocationRequestedData { invocation_id: iid, tool_call_id: "c".into(), tool_name: "echo".into(), arguments: json!({}) })),
-        ev(Some(tid), EventKind::ToolCompleted(ToolCompletedData { invocation_id: iid, tool_call_id: "c".into(), output: ToolOutput::success("ok") })),
-        ev(Some(tid), EventKind::ProviderRequest(ProviderRequestData { request_id: rid, provider_id: "script".into(), request })),
-        ev(Some(tid), EventKind::ProviderRetry(ProviderRetryData { attempt: 1, delay_ms: 5, error: ProviderError::http(503, "x") })),
-        ev(Some(tid), EventKind::TurnCompleted(TurnCompletedData { reason: TurnCompletedReason::Complete, final_message: assistant, usage: Usage { input_tokens: 1, output_tokens: 1 } })),
-        ev(Some(tid), EventKind::TurnFailed(TurnFailedData { error: AxiomError::internal("boom") })),
-        ev(Some(tid), EventKind::TurnCancelled(TurnCancelledData { turn_id: tid })),
-        ev(Some(tid), EventKind::SubagentStarted(SubagentStartedData { parent_session_id: sid, child_session_id: SessionId::new(2).unwrap(), invocation_id: iid, status: SubagentRunningStatus::Running })),
-        ev(Some(tid), EventKind::SubagentFinished(SubagentFinishedData { parent_session_id: sid, child_session_id: SessionId::new(2).unwrap(), invocation_id: iid, status: SubagentFinishedStatus::Completed })),
-        ev(Some(tid), EventKind::Diagnostic(DiagnosticData { level: DiagnosticLevel::Warn, target: "axiom".into(), message: "w".into(), fields: Default::default() })),
+        ev(
+            None,
+            EventKind::SessionCreated(SessionCreatedData {
+                session_id: sid,
+                parent_session_id: None,
+                profile,
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::TurnStarted(TurnStartedData { turn_id: tid }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::IterationStarted(IterationStartedData {
+                turn_id: tid,
+                iteration: 1,
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::TextDelta(DeltaData { delta: "h".into() }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::ReasoningDelta(DeltaData { delta: "r".into() }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::MessageCompleted(MessageCompletedData {
+                message: assistant.clone(),
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::ToolInvocationRequested(ToolInvocationRequestedData {
+                invocation_id: iid,
+                tool_call_id: "c".into(),
+                tool_name: "echo".into(),
+                arguments: json!({}),
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::ToolCompleted(ToolCompletedData {
+                invocation_id: iid,
+                tool_call_id: "c".into(),
+                output: ToolOutput::success("ok"),
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::ProviderRequest(ProviderRequestData {
+                request_id: rid,
+                provider_id: "script".into(),
+                request,
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::ProviderRetry(ProviderRetryData {
+                attempt: 1,
+                delay_ms: 5,
+                error: ProviderError::http(503, "x"),
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::TurnCompleted(TurnCompletedData {
+                reason: TurnCompletedReason::Complete,
+                final_message: assistant,
+                usage: Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                },
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::TurnFailed(TurnFailedData {
+                error: AxiomError::internal("boom"),
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::TurnCancelled(TurnCancelledData { turn_id: tid }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::SubagentStarted(SubagentStartedData {
+                parent_session_id: sid,
+                child_session_id: SessionId::new(2).unwrap(),
+                invocation_id: iid,
+                status: SubagentRunningStatus::Running,
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::SubagentFinished(SubagentFinishedData {
+                parent_session_id: sid,
+                child_session_id: SessionId::new(2).unwrap(),
+                invocation_id: iid,
+                status: SubagentFinishedStatus::Completed,
+            }),
+        ),
+        ev(
+            Some(tid),
+            EventKind::Diagnostic(DiagnosticData {
+                level: DiagnosticLevel::Warn,
+                target: "axiom".into(),
+                message: "w".into(),
+                fields: Default::default(),
+            }),
+        ),
     ]
 }
 
@@ -404,7 +665,10 @@ fn event_schema_validates_every_variant_and_rejects_bad_data() {
         let round: Event = serde_json::from_value(value.clone()).unwrap();
         assert_eq!(&round, event);
         let mut with_extra = value.clone();
-        with_extra.as_object_mut().unwrap().insert("future_field".into(), json!(true));
+        with_extra
+            .as_object_mut()
+            .unwrap()
+            .insert("future_field".into(), json!(true));
         assert!(serde_json::from_value::<Event>(with_extra).is_ok());
     }
     let batch = EventBatch(events.clone());
@@ -418,7 +682,11 @@ fn event_schema_validates_every_variant_and_rejects_bad_data() {
     let mut bad_ver = serde_json::to_value(&events[0]).unwrap();
     bad_ver["schema_version"] = json!(2);
     assert!(serde_json::from_value::<Event>(bad_ver).is_err());
-    for (key, bad) in [("seq", json!(0)), ("seq", json!(MAX_SAFE_ID + 1)), ("session_id", json!(0))] {
+    for (key, bad) in [
+        ("seq", json!(0)),
+        ("seq", json!(MAX_SAFE_ID + 1)),
+        ("session_id", json!(0)),
+    ] {
         let mut v = serde_json::to_value(&events[0]).unwrap();
         v[key] = bad;
         assert!(serde_json::from_value::<Event>(v).is_err());
@@ -439,6 +707,12 @@ fn event_schema_validates_every_variant_and_rejects_bad_data() {
 
     assert_eq!(events.len(), 16);
     let events_schema = axiom_core::schema::events_schema();
-    assert_eq!(events_schema["$defs"]["Event"]["oneOf"].as_array().unwrap().len(), 16);
+    assert_eq!(
+        events_schema["$defs"]["Event"]["oneOf"]
+            .as_array()
+            .unwrap()
+            .len(),
+        16
+    );
     assert_eq!(events_schema["$defs"]["image"], json!(false));
 }

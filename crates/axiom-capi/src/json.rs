@@ -10,6 +10,5 @@ pub(crate) fn parse_json<T: DeserializeOwned>(text: &str, what: &str) -> Result<
 }
 
 pub(crate) fn to_json<T: Serialize>(value: &T) -> Result<String> {
-    serde_json::to_string(value)
-        .map_err(|_| AxiomError::internal("failed to serialize JSON"))
+    serde_json::to_string(value).map_err(|_| AxiomError::internal("failed to serialize JSON"))
 }

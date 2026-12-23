@@ -1,16 +1,16 @@
 //! Built-in `axiom_spawn_subagent` tool: child session, depth/concurrency limits, cascading cancel.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 
 use async_trait::async_trait;
 use axiom_core::event::{
-    TurnCompletedReason, SubagentFinishedData, SubagentFinishedStatus, SubagentStartedData,
-    SubagentRunningStatus,
+    SubagentFinishedData, SubagentFinishedStatus, SubagentRunningStatus, SubagentStartedData,
+    TurnCompletedReason,
 };
 use axiom_core::{
-    AxiomError, ErrorCode, EventKind, InvocationId, Result, SessionId, SpawnArgs, Tool,
-    ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput,
+    AxiomError, ErrorCode, EventKind, InvocationId, SessionId, SpawnArgs, Tool, ToolContext,
+    ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use serde_json::Value;
 
@@ -28,13 +28,14 @@ impl SubagentTool {
     }
 
     fn spec_inner() -> ToolSpec {
-        let parameters = serde_json::to_value(schemars::schema_for!(SpawnArgs)).unwrap_or_else(|_| {
-            serde_json::json!({
-                "type": "object",
-                "properties": { "task": { "type": "string" } },
-                "required": ["task"]
-            })
-        });
+        let parameters =
+            serde_json::to_value(schemars::schema_for!(SpawnArgs)).unwrap_or_else(|_| {
+                serde_json::json!({
+                    "type": "object",
+                    "properties": { "task": { "type": "string" } },
+                    "required": ["task"]
+                })
+            });
         ToolSpec {
             name: "axiom_spawn_subagent".to_owned(),
             description: "Spawn a subagent that performs the given task in an isolated child session and returns its final answer."
@@ -44,7 +45,10 @@ impl SubagentTool {
     }
 }
 
-fn tool_failure(code: ErrorCode, message: impl Into<String>) -> std::result::Result<ToolOutput, AxiomError> {
+fn tool_failure(
+    code: ErrorCode,
+    message: impl Into<String>,
+) -> std::result::Result<ToolOutput, AxiomError> {
     Ok(ToolOutput::failure(code, message))
 }
 
@@ -73,7 +77,9 @@ impl Tool for SubagentTool {
         }
         let spawn: SpawnArgs = match serde_json::from_value(args) {
             Ok(spawn) => spawn,
-            Err(_) => return tool_failure(ErrorCode::InvalidArgument, "invalid subagent arguments"),
+            Err(_) => {
+                return tool_failure(ErrorCode::InvalidArgument, "invalid subagent arguments");
+            }
         };
         if let Err(e) = spawn.validate() {
             return Ok(ToolOutput::failure(e.code, e.message));
@@ -140,9 +146,7 @@ impl Tool for SubagentTool {
             invocation_id: ctx.invocation_id,
             status: SubagentRunningStatus::Running,
         });
-        if let Err(e) =
-            emit_turn_event(&parent, ctx.turn_id, started, Some(&ctx.cancel)).await
-        {
+        if let Err(e) = emit_turn_event(&parent, ctx.turn_id, started, Some(&ctx.cancel)).await {
             discard_child_session(&inner, &child);
             if e.code == ErrorCode::Cancelled {
                 return Ok(ToolOutput::cancelled());
@@ -218,11 +222,10 @@ impl Tool for SubagentTool {
                     .get(&ctx.invocation_id)
                     .map(|l| (l.parent_session_id, l.child_session_id, l.child_turn_id));
                 if let Some((parent_session, child_session, child_turn)) = link {
-                    if let Some(child_turn) = child_turn {
-                        if let Ok(child) = inner.session_state(child_session) {
+                    if let Some(child_turn) = child_turn
+                        && let Ok(child) = inner.session_state(child_session) {
                             let _ = Session { state: child }.cancel(child_turn);
                         }
-                    }
                     let _ = emit_terminal_event(
                         &parent,
                         ctx.turn_id,
@@ -316,4 +319,3 @@ pub(crate) fn subagent_ids(
 ) -> (InvocationId, SessionId, TurnId) {
     (invocation, child, turn)
 }
-
