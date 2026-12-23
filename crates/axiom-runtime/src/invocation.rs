@@ -86,10 +86,10 @@ pub(crate) async fn cancel_turn_cleanup(
                 .remove(&id)
         };
         if let Some(link) = link {
-            if let Some(child_turn) = link.child_turn_id {
-                if let Ok(child) = inner.session_state(link.child_session_id) {
-                    let _ = Session { state: child }.cancel(child_turn);
-                }
+            if let Some(child_turn) = link.child_turn_id
+                && let Ok(child) = inner.session_state(link.child_session_id)
+            {
+                let _ = Session { state: child }.cancel(child_turn);
             }
             let _ = emit_terminal_event(
                 session,
@@ -166,10 +166,10 @@ pub(crate) async fn fail_turn_cleanup(
 
 /// Helper to cancel a child turn from a subagent link.
 pub(crate) fn cancel_child(inner: &RuntimeInner, link: &SubagentLink) {
-    if let Some(child_turn) = link.child_turn_id {
-        if let Ok(child) = inner.session_state(link.child_session_id) {
-            let _ = Session { state: child }.cancel(child_turn);
-        }
+    if let Some(child_turn) = link.child_turn_id
+        && let Ok(child) = inner.session_state(link.child_session_id)
+    {
+        let _ = Session { state: child }.cancel(child_turn);
     }
 }
 

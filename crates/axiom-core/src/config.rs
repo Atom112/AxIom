@@ -138,12 +138,12 @@ impl Default for RuntimeConfig {
 impl RuntimeConfig {
     /// Validates all entry-level constraints before any runtime state is created.
     pub fn validate(&self) -> Result<()> {
-        if let Some(threads) = self.worker_threads {
-            if threads == 0 {
-                return Err(AxiomError::invalid_argument(
-                    "worker_threads must be a positive integer",
-                ));
-            }
+        if let Some(threads) = self.worker_threads
+            && threads == 0
+        {
+            return Err(AxiomError::invalid_argument(
+                "worker_threads must be a positive integer",
+            ));
         }
         if self.event_capacity == 0 {
             return Err(AxiomError::invalid_argument(
@@ -259,10 +259,10 @@ fn is_loopback_authority(authority: &str) -> bool {
             Some((host, port)) => (host, Some(port)),
             None => (authority, None),
         };
-        if let Some(port) = port {
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
+        if let Some(port) = port
+            && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
         }
         host
     };
@@ -470,12 +470,12 @@ impl SpawnArgs {
             ));
         }
         if let Some(overrides) = &self.profile_overrides {
-            if let Some(model) = &overrides.model {
-                if model.trim().is_empty() {
-                    return Err(AxiomError::invalid_argument(
-                        "profile_overrides.model must not be empty",
-                    ));
-                }
+            if let Some(model) = &overrides.model
+                && model.trim().is_empty()
+            {
+                return Err(AxiomError::invalid_argument(
+                    "profile_overrides.model must not be empty",
+                ));
             }
             if let Some(tools) = &overrides.tools {
                 let mut seen = std::collections::HashSet::new();

@@ -4,7 +4,6 @@ use std::time::Duration;
 
 use axiom_core::FinishReason;
 use axiom_core::{BridgeConfig, ErrorCode, RequestId, StreamChunk, TurnId, TurnInput, Usage};
-use axiom_runtime::Runtime;
 use support::*;
 
 async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {

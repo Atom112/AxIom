@@ -48,6 +48,8 @@ pub(crate) enum TurnOutcome {
     Completed {
         reason: axiom_core::event::TurnCompletedReason,
         final_message: Message,
+        // Retained pending the dead-code audit (plan 012); do not remove here.
+        #[allow(dead_code)]
         usage: Usage,
     },
     Failed {
@@ -158,14 +160,14 @@ impl Session {
         if st.deleted {
             return Err(AxiomError::not_found("turn not found"));
         }
-        if let Some(active) = st.active.as_ref() {
-            if active.turn_id == turn_id {
-                if active.phase == TurnPhase::Committing {
-                    return Err(AxiomError::invalid_state("turn commit has already started"));
-                }
-                active.cancel.cancel();
-                return Ok(());
+        if let Some(active) = st.active.as_ref()
+            && active.turn_id == turn_id
+        {
+            if active.phase == TurnPhase::Committing {
+                return Err(AxiomError::invalid_state("turn commit has already started"));
             }
+            active.cancel.cancel();
+            return Ok(());
         }
         for queued in st.queue.iter_mut() {
             if queued.turn_id == turn_id {

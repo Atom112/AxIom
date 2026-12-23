@@ -39,6 +39,8 @@ fn spawn_call(task: &str, overrides: Option<serde_json::Value>) -> Vec<Item> {
 
 struct RuleProvider {
     id: String,
+    // Test-only scripting closure; a type alias would not clarify anything here.
+    #[allow(clippy::type_complexity)]
     rules: Box<dyn Fn(&ChatRequest) -> Vec<Item> + Send + Sync>,
 }
 
@@ -644,15 +646,12 @@ async fn child_stream_backpressure_resumes_after_subscription() {
     );
     let child = runtime.session(child_sid).unwrap();
     let mut child_pump = Pump::new(child.subscribe(0).unwrap());
-    let mut child_terminal = false;
     loop {
         let event = child_pump.next(Duration::from_secs(3)).await;
         if is_terminal(&event) {
-            child_terminal = true;
             break;
         }
     }
-    assert!(child_terminal);
     assert_eq!(child_calls.load(Ordering::SeqCst), 1);
     let events = collect_terminal(&mut parent_pump, Duration::from_secs(3)).await;
     assert!(matches!(

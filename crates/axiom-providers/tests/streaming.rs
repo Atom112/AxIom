@@ -112,9 +112,8 @@ async fn start_server(responses: Vec<ResponseSpec>) -> Server {
                 break;
             };
             let requests = requests_clone.clone();
-            if let Err(_) = handle_connection(&mut stream, spec, &requests).await {
-                // Client cancellation or connection reset is expected in cancellation tests.
-            }
+            // Client cancellation or connection reset is expected in cancellation tests.
+            let _ = handle_connection(&mut stream, spec, &requests).await;
             let _ = stream.shutdown().await;
         }
     });
@@ -573,7 +572,7 @@ async fn openai_interleaved_tools_and_error_classification() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    assert!(!err.message.is_empty());
     // Truncated stream without [DONE]: partial chunk yielded first, then error.
     let mut stream = provider
         .stream_chat(chat_request("gpt-test"), CancellationToken::new())
@@ -595,7 +594,7 @@ async fn openai_interleaved_tools_and_error_classification() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    assert!(!err.message.is_empty());
     // Empty result still yields usage and finish.
     let chunks = collect_chunks(
         provider.clone(),
@@ -626,7 +625,7 @@ async fn openai_interleaved_tools_and_error_classification() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    assert!(!err.message.is_empty());
 
     // Reserved extra field is rejected before any request is sent.
     let before = server.requests.lock().unwrap().len();
@@ -787,7 +786,7 @@ async fn anthropic_text_request_conversion_and_errors() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    assert!(!err.message.is_empty());
     // Missing stop reason.
     let err = collect_chunks(
         provider.clone(),
@@ -796,7 +795,7 @@ async fn anthropic_text_request_conversion_and_errors() {
     )
     .await
     .unwrap_err();
-    assert_eq!(err.message.is_empty(), false);
+    assert!(!err.message.is_empty());
     // Truncated stream: partial text then error.
     let mut stream = provider
         .stream_chat(chat_request("claude-test"), CancellationToken::new())

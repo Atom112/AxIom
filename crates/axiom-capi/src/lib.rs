@@ -4,6 +4,11 @@
 //! with the paired free function; handles are opaque; every entry point catches panics and writes
 //! the thread-local last error.
 
+// The extern "C" entry points take raw pointers on purpose: they are the C ABI boundary. Safety is
+// a per-entry contract documented in ABI.md (callers own handle lifetimes and output pointers);
+// each wrapper validates NULL and defers to the runtime instead of relying on Rust `unsafe` rules.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 mod errors;
 mod handles;
 mod json;
@@ -54,10 +59,7 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 /// Returns the ABI version (`1`). Never panics; returns 0 on an unexpected failure.
 #[unsafe(no_mangle)]
 pub extern "C" fn axiom_abi_version() -> u32 {
-    match std::panic::catch_unwind(|| ABI_VERSION) {
-        Ok(v) => v,
-        Err(_) => 0,
-    }
+    std::panic::catch_unwind(|| ABI_VERSION).unwrap_or_default()
 }
 
 /// Returns the static semver string. Borrowed; do not free.

@@ -1,7 +1,7 @@
 //! Built-in `axiom_spawn_subagent` tool: child session, depth/concurrency limits, cascading cancel.
 
 use std::collections::HashSet;
-use std::sync::{Arc, Weak};
+use std::sync::Weak;
 
 use async_trait::async_trait;
 use axiom_core::event::{
@@ -9,8 +9,8 @@ use axiom_core::event::{
     TurnCompletedReason,
 };
 use axiom_core::{
-    AxiomError, ErrorCode, EventKind, InvocationId, Result, SessionId, SpawnArgs, Tool,
-    ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput,
+    AxiomError, ErrorCode, EventKind, InvocationId, SessionId, SpawnArgs, Tool, ToolContext,
+    ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use serde_json::Value;
 
@@ -222,11 +222,10 @@ impl Tool for SubagentTool {
                     .get(&ctx.invocation_id)
                     .map(|l| (l.parent_session_id, l.child_session_id, l.child_turn_id));
                 if let Some((parent_session, child_session, child_turn)) = link {
-                    if let Some(child_turn) = child_turn {
-                        if let Ok(child) = inner.session_state(child_session) {
+                    if let Some(child_turn) = child_turn
+                        && let Ok(child) = inner.session_state(child_session) {
                             let _ = Session { state: child }.cancel(child_turn);
                         }
-                    }
                     let _ = emit_terminal_event(
                         &parent,
                         ctx.turn_id,

@@ -202,19 +202,19 @@ impl Runner {
                     .iter()
                     .find(|a| !self.terminal_seen.contains(*a))
                     .cloned();
-                if let Some(alias) = waiting_alias {
-                    if let Some(stream) = self.streams.get_mut(&alias) {
-                        match stream.poll(Duration::from_millis(20)) {
-                            Ok(Some(batch)) => {
-                                for event in batch {
-                                    pending.push((alias.clone(), event));
-                                }
+                if let Some(alias) = waiting_alias
+                    && let Some(stream) = self.streams.get_mut(&alias)
+                {
+                    match stream.poll(Duration::from_millis(20)) {
+                        Ok(Some(batch)) => {
+                            for event in batch {
+                                pending.push((alias.clone(), event));
                             }
-                            Ok(None) => {}
-                            Err(e) => {
-                                if !self.terminal_seen.contains(&alias) {
-                                    return Err(format!("stream {alias} error: {e}"));
-                                }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            if !self.terminal_seen.contains(&alias) {
+                                return Err(format!("stream {alias} error: {e}"));
                             }
                         }
                     }

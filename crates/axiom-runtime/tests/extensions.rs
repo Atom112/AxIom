@@ -114,6 +114,8 @@ fn turn_hook(
     struct Hook {
         log: Arc<Mutex<Vec<String>>>,
         name: &'static str,
+        // Test-only hook closure; a type alias would not clarify anything here.
+        #[allow(clippy::type_complexity)]
         on_tool: Box<dyn Fn(&mut ToolCall) -> Option<ToolOutput> + Send + Sync>,
     }
     #[async_trait]

@@ -163,10 +163,10 @@ impl OpenAiState {
         }
         let value: Value = serde_json::from_str(data)
             .map_err(|_| ProviderError::new("malformed JSON in provider event"))?;
-        if let Some(err) = value.get("error") {
-            if !err.is_null() {
-                return Err(ProviderError::new("provider reported an error"));
-            }
+        if let Some(err) = value.get("error")
+            && !err.is_null()
+        {
+            return Err(ProviderError::new("provider reported an error"));
         }
         let choices = value
             .get("choices")
@@ -281,24 +281,24 @@ impl OpenAiState {
                 }
             }
         }
-        if let Some(usage) = value.get("usage") {
-            if !usage.is_null() {
-                let usage = usage
-                    .as_object()
-                    .ok_or_else(|| ProviderError::new("provider usage must be an object"))?;
-                let input = usage
-                    .get("prompt_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output = usage
-                    .get("completion_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                self.usage = Some(Usage {
-                    input_tokens: input,
-                    output_tokens: output,
-                });
-            }
+        if let Some(usage) = value.get("usage")
+            && !usage.is_null()
+        {
+            let usage = usage
+                .as_object()
+                .ok_or_else(|| ProviderError::new("provider usage must be an object"))?;
+            let input = usage
+                .get("prompt_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let output = usage
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            self.usage = Some(Usage {
+                input_tokens: input,
+                output_tokens: output,
+            });
         }
         Ok(false)
     }

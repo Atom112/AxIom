@@ -8,9 +8,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axiom_core::{
-    AgentProfile, AxiomError, ChatRequest, ChatRequest as Request, ChunkStream, Event, EventKind,
-    Provider, ProviderError, Result, RuntimeConfig, SessionConfig, StreamChunk, Tool, ToolContext,
-    ToolOutput, ToolSpec, TurnPolicy, Usage,
+    AgentProfile, AxiomError, ChatRequest, ChunkStream, Event, EventKind, Provider, ProviderError,
+    RuntimeConfig, SessionConfig, StreamChunk, Tool, ToolContext, ToolOutput, ToolSpec, TurnPolicy,
+    Usage,
 };
 use axiom_runtime::{EventStream, Runtime};
 use serde_json::{Value, json};

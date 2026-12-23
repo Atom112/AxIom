@@ -154,11 +154,9 @@ fn rebuild_assistant_blocks(msg: &Message) -> Vec<Value> {
 fn push_blocks(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
     if let Some(last) = messages.last_mut() {
         let same_role = last.get("role").and_then(Value::as_str) == Some(role);
-        if same_role {
-            if let Some(content) = last.get_mut("content").and_then(Value::as_array_mut) {
-                content.extend(blocks);
-                return;
-            }
+        if same_role && let Some(content) = last.get_mut("content").and_then(Value::as_array_mut) {
+            content.extend(blocks);
+            return;
         }
     }
     messages.push(json!({ "role": role, "content": blocks }));
@@ -419,15 +417,14 @@ impl AnthropicState {
                 block.closed = true;
             }
             "message_delta" => {
-                if let Some(delta) = value.get("delta").and_then(Value::as_object) {
-                    if let Some(reason) = delta.get("stop_reason") {
-                        if !reason.is_null() {
-                            let reason = reason.as_str().ok_or_else(|| {
-                                ProviderError::new("stop_reason must be a string")
-                            })?;
-                            self.stop_reason = Some(map_stop_reason(reason));
-                        }
-                    }
+                if let Some(delta) = value.get("delta").and_then(Value::as_object)
+                    && let Some(reason) = delta.get("stop_reason")
+                    && !reason.is_null()
+                {
+                    let reason = reason
+                        .as_str()
+                        .ok_or_else(|| ProviderError::new("stop_reason must be a string"))?;
+                    self.stop_reason = Some(map_stop_reason(reason));
                 }
                 if let Some(usage) = value.get("usage").and_then(Value::as_object) {
                     if let Some(v) = usage.get("input_tokens").and_then(Value::as_u64) {

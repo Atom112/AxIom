@@ -3,7 +3,7 @@ mod support;
 use std::time::Duration;
 
 use axiom_core::{ErrorCode, ProviderError, TurnId, TurnInput};
-use axiom_runtime::{MemorySessionStore, Runtime};
+use axiom_runtime::MemorySessionStore;
 use serde_json::json;
 use std::sync::Arc;
 use support::*;
@@ -44,7 +44,7 @@ async fn reject_policy_returns_session_busy_without_events() {
     provider.push(text_items("second", 1, 1));
     session.submit(TurnInput { text: "c".into() }).unwrap();
     let events2 = collect_terminal(&mut pump, Duration::from_secs(3)).await;
-    assert!(events2.iter().any(|e| is_terminal(e)));
+    assert!(events2.iter().any(is_terminal));
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
@@ -81,7 +81,8 @@ async fn fifo_runs_in_order_and_skips_cancelled_queued_turn() {
     // Next batch begins with B's single cancellation terminal, then C starts.
     let mut saw_b_cancel = false;
     let mut started_c = false;
-    let mut c_terminal = false;
+    // Assigned exactly once at C's terminal break below.
+    let c_terminal;
     let mut order = Vec::new();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
@@ -99,12 +100,10 @@ async fn fifo_runs_in_order_and_skips_cancelled_queued_turn() {
                 );
                 started_c = true;
             }
-            _ if is_terminal(&event) => {
-                if started_c {
-                    c_terminal = true;
-                    events.push(event);
-                    break;
-                }
+            _ if is_terminal(&event) && started_c => {
+                c_terminal = true;
+                events.push(event);
+                break;
             }
             _ => {}
         }

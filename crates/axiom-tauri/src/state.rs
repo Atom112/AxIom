@@ -114,10 +114,10 @@ impl AgentState {
             owned
         };
         if !owned {
-            if let Err(err) = session.cancel(turn_id) {
-                if !matches!(err.code, ErrorCode::NotFound | ErrorCode::InvalidState) {
-                    return Err(err);
-                }
+            if let Err(err) = session.cancel(turn_id)
+                && !matches!(err.code, ErrorCode::NotFound | ErrorCode::InvalidState)
+            {
+                return Err(err);
             }
             return Err(AxiomError::not_found("session not found for this window"));
         }

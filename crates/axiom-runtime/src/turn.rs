@@ -4,16 +4,15 @@ use std::collections::{HashMap, HashSet};
 use std::panic::AssertUnwindSafe;
 use std::sync::Arc;
 
-use axiom_core::config::validate_provider_config;
 use axiom_core::event::{
     DiagnosticData, DiagnosticLevel, EventKind, MessageCompletedData, ProviderRequestData,
     ProviderRetryData, ToolCompletedData, ToolInvocationRequestedData, TurnCompletedReason,
 };
 use axiom_core::{
-    AgentProfile, AxiomError, ChatRequest, ChunkStream, ContentPart, ErrorCode, FinishReason,
-    GenerationParams, InvocationId, IterationContext as CoreIterationContext, Message,
-    PromptSource, ProviderError, RequestId, Role, StreamChunk, Tool, ToolCall, ToolContext,
-    ToolOutput, ToolProvider, ToolSpec, TurnContext, TurnHook, TurnId, Usage,
+    AgentProfile, AxiomError, ChatRequest, ChunkStream, ContentPart, ErrorCode, InvocationId,
+    IterationContext as CoreIterationContext, Message, PromptSource, ProviderError, RequestId,
+    Role, StreamChunk, ToolCall, ToolContext, ToolOutput, ToolProvider, ToolSpec, TurnContext,
+    TurnHook, TurnId, Usage,
 };
 use futures::FutureExt;
 use futures::stream::{self, StreamExt};
@@ -26,8 +25,7 @@ use crate::bridge;
 use crate::invocation::{cancel_turn_cleanup, complete_active, register_active};
 use crate::iteration::Assembler;
 use crate::runtime::{
-    PendingInvocation, ProviderEntry, RuntimeInner, SubagentLink, allocate_invocation_id,
-    allocate_request_id,
+    PendingInvocation, ProviderEntry, RuntimeInner, allocate_invocation_id, allocate_request_id,
 };
 use crate::session::{
     SessionState, TurnOutcome, TurnPhase, TurnRequest, emit_terminal_event, emit_turn_event,
@@ -205,6 +203,9 @@ fn map_emit_err(cancel: &CancellationToken, error: AxiomError) -> TurnEnd {
     }
 }
 
+// `TurnEnd` is large but is the module's universal terminal carrier; boxing it would ripple
+// through every call site for no behavior gain.
+#[allow(clippy::result_large_err)]
 async fn emit_checked(state: &TurnState<'_>, kind: EventKind) -> Result<(), TurnEnd> {
     match emit_turn_event(state.session, state.turn_id, kind, Some(state.cancel)).await {
         Ok(_) => Ok(()),
@@ -212,6 +213,8 @@ async fn emit_checked(state: &TurnState<'_>, kind: EventKind) -> Result<(), Turn
     }
 }
 
+// Same rationale as `emit_checked`: `TurnEnd` is the module's terminal carrier.
+#[allow(clippy::result_large_err)]
 async fn emit_terminal_checked(state: &TurnState<'_>, kind: EventKind) -> Result<(), TurnEnd> {
     match emit_terminal_event(state.session, state.turn_id, kind).await {
         Ok(()) => Ok(()),
@@ -219,6 +222,8 @@ async fn emit_terminal_checked(state: &TurnState<'_>, kind: EventKind) -> Result
     }
 }
 
+// Same rationale as `emit_checked`: `TurnEnd` is the module's terminal carrier.
+#[allow(clippy::result_large_err)]
 async fn with_cancel<F, T>(cancel: &CancellationToken, future: F) -> Result<T, TurnEnd>
 where
     F: std::future::Future<Output = axiom_core::Result<T>>,
@@ -434,6 +439,8 @@ struct IterationOutcome {
     tool_calls: Vec<ToolCall>,
 }
 
+// Same rationale as `emit_checked`: `TurnEnd` is the module's terminal carrier.
+#[allow(clippy::result_large_err)]
 async fn run_iteration(
     state: &mut TurnState<'_>,
     iteration: u32,
@@ -468,6 +475,8 @@ async fn run_iteration(
         iteration,
     };
     for hook in &state.hooks {
+        // Keep the explicit match: returning the hook's terminal unchanged reads clearer here.
+        #[allow(clippy::question_mark)]
         if let Err(end) = with_cancel(
             state.cancel,
             hook.before_iteration(&core_iter_ctx, &mut request),
@@ -580,10 +589,9 @@ async fn run_iteration(
                                 Some(state.cancel),
                             )
                             .await
+                                && (e.code == ErrorCode::Cancelled || state.cancel.is_cancelled())
                             {
-                                if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
-                                    return Err(TurnEnd::Cancelled);
-                                }
+                                return Err(TurnEnd::Cancelled);
                             }
                         }
                         state.inner.log(
@@ -609,6 +617,9 @@ async fn run_iteration(
                             _ = state.cancel.cancelled() => Err(TurnEnd::Cancelled),
                             _ = tokio::time::sleep(delay) => Ok(()),
                         };
+                        // Keep the explicit match on the select outcome for symmetry with the
+                        // cancellation arm above.
+                        #[allow(clippy::question_mark)]
                         if let Err(end) = slept {
                             return Err(end);
                         }
@@ -686,12 +697,16 @@ async fn run_iteration(
     })
 }
 
+// Same rationale as `emit_checked`: `TurnEnd` is the module's terminal carrier.
+#[allow(clippy::result_large_err)]
 async fn run_after_hooks(
     state: &TurnState<'_>,
     iter_ctx: &CoreIterationContext,
     messages: &[Message],
 ) -> Result<(), TurnEnd> {
     for hook in &state.hooks {
+        // Keep the explicit match: returning the hook's terminal unchanged reads clearer here.
+        #[allow(clippy::question_mark)]
         if let Err(end) = with_cancel(state.cancel, hook.after_iteration(iter_ctx, messages)).await
         {
             return Err(end);
@@ -929,6 +944,8 @@ pub(crate) struct ToolCompletion {
     output: ToolOutput,
 }
 
+// Same rationale as `emit_checked`: `TurnEnd` is the module's terminal carrier.
+#[allow(clippy::result_large_err)]
 async fn run_tool_phase(
     state: &TurnState<'_>,
     assistant: &Message,
@@ -1261,11 +1278,11 @@ async fn finish_commit(
             return TurnEnd::Cancelled;
         }
         let mut phase_set = false;
-        if let Some(active) = st.active.as_mut() {
-            if active.turn_id == state.turn_id {
-                active.phase = TurnPhase::Committing;
-                phase_set = true;
-            }
+        if let Some(active) = st.active.as_mut()
+            && active.turn_id == state.turn_id
+        {
+            active.phase = TurnPhase::Committing;
+            phase_set = true;
         }
         if !phase_set {
             return TurnEnd::Failed(AxiomError::invalid_state("turn is no longer active"));

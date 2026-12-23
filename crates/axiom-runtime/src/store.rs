@@ -24,6 +24,8 @@ impl MemorySessionStore {
             .remove(&id);
     }
 
+    // Retained pending the dead-code audit (plan 012); do not remove here.
+    #[allow(dead_code)]
     pub(crate) fn snapshot(&self, id: SessionId) -> Option<Vec<Message>> {
         self.sessions
             .lock()

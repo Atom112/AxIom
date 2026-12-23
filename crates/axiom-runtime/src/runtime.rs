@@ -2,22 +2,21 @@
 
 use std::collections::{HashMap, HashSet};
 use std::sync::atomic::{AtomicBool, AtomicU64, AtomicUsize, Ordering};
-use std::sync::{Arc, Mutex, RwLock, Weak};
+use std::sync::{Arc, Mutex, RwLock};
 use std::thread::JoinHandle;
 
 use axiom_core::config::validate_provider_config;
-use axiom_core::event::{DiagnosticLevel, EventKind};
+use axiom_core::event::DiagnosticLevel;
 use axiom_core::{
-    AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, PromptSource, Provider,
-    ProviderConfig, ProviderError, RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig,
-    SessionId, SessionStore, StreamChunk, Tool, ToolContext, ToolOutput, ToolProvider, ToolSpec,
-    TurnHook, TurnId,
+    AgentProfile, AxiomError, BridgeConfig, InvocationId, PromptSource, Provider, ProviderConfig,
+    ProviderError, RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig, SessionId,
+    SessionStore, StreamChunk, Tool, ToolContext, ToolOutput, ToolProvider, ToolSpec, TurnHook,
+    TurnId,
 };
 use axiom_providers::RetryPolicy;
 use serde_json::Value;
 use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, oneshot};
-use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{self, BridgeMap};
 use crate::event_bus::EventStream;
@@ -52,6 +51,8 @@ impl ProviderEntry {
 pub(crate) struct PendingInvocation {
     pub session_id: SessionId,
     pub turn_id: TurnId,
+    // Retained pending the dead-code audit (plan 012); do not remove here.
+    #[allow(dead_code)]
     pub tool_call_id: String,
     pub tx: oneshot::Sender<ToolOutput>,
 }
@@ -209,12 +210,11 @@ impl RuntimeInner {
             .lock()
             .unwrap_or_else(|e| e.into_inner());
         for id in ids {
-            if let Some(link) = links.remove(&id) {
-                if let Some(child_turn) = link.child_turn_id {
-                    if let Ok(child) = self.session_state(link.child_session_id) {
-                        let _ = Session { state: child }.cancel(child_turn);
-                    }
-                }
+            if let Some(link) = links.remove(&id)
+                && let Some(child_turn) = link.child_turn_id
+                && let Ok(child) = self.session_state(link.child_session_id)
+            {
+                let _ = Session { state: child }.cancel(child_turn);
             }
         }
         bridge::remove_turn_bridge_requests(&self.bridge, session_id, turn_id);
@@ -612,7 +612,7 @@ impl Runtime {
     }
 
     fn check_idle_for_delete(state: &Arc<SessionState>) -> Result<()> {
-        let mut st = state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        let st = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         if st.deleted {
             return Err(AxiomError::not_found("session not found"));
         }
@@ -757,6 +757,9 @@ impl Runtime {
     }
 
     /// Installs or removes the structured log sink. The sink is invoked without internal locks.
+    // The sink signature is fixed by the public logging contract; factoring a type alias adds
+    // indirection without simplifying the boundary.
+    #[allow(clippy::type_complexity)]
     pub fn set_log_sink(&self, sink: Option<Arc<dyn Fn(&LogRecord) + Send + Sync>>) {
         self.inner.telemetry.set_sink(sink as Option<LogSink>);
     }
@@ -890,6 +893,8 @@ pub(crate) fn allocate_request_id(inner: &RuntimeInner) -> Result<RequestId> {
 }
 
 /// Hosts pausing on tools stored in a map; re-exported for subagent wiring.
+// Retained pending the dead-code audit (plan 012); do not remove here.
+#[allow(dead_code)]
 pub(crate) type ToolContextAlias = ToolContext;
 
 /// Internal helper to broadcast messages after a turn finishes (kept for unit tests).
@@ -908,6 +913,8 @@ pub(crate) fn send_outcome_public(session: &SessionState, turn_id: TurnId, outco
 }
 
 /// Expose event stream type for re-exports.
+// Retained pending the dead-code audit (plan 012); do not remove here.
+#[allow(dead_code)]
 pub(crate) type Stream = EventStream;
 
 /// Compile-time check that ProviderConfig Debug never leaks secrets (used by tests).

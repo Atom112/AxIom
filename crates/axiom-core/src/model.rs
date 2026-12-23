@@ -391,19 +391,19 @@ pub struct GenerationParams {
 
 impl GenerationParams {
     pub fn validate(&self) -> Result<()> {
-        if let Some(t) = self.temperature {
-            if !t.is_finite() || t < 0.0 {
-                return Err(AxiomError::invalid_argument(
-                    "temperature must be a finite non-negative number",
-                ));
-            }
+        if let Some(t) = self.temperature
+            && (!t.is_finite() || t < 0.0)
+        {
+            return Err(AxiomError::invalid_argument(
+                "temperature must be a finite non-negative number",
+            ));
         }
-        if let Some(max_tokens) = self.max_tokens {
-            if max_tokens == 0 {
-                return Err(AxiomError::invalid_argument(
-                    "max_tokens must be a positive integer",
-                ));
-            }
+        if let Some(max_tokens) = self.max_tokens
+            && max_tokens == 0
+        {
+            return Err(AxiomError::invalid_argument(
+                "max_tokens must be a positive integer",
+            ));
         }
         Ok(())
     }

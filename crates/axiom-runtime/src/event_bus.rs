@@ -257,6 +257,8 @@ impl SessionBus {
         self.notify.notify_waiters();
     }
 
+    // Retained pending the dead-code audit (plan 012); do not remove here.
+    #[allow(dead_code)]
     pub fn is_closed(&self) -> bool {
         self.state.lock().unwrap_or_else(|e| e.into_inner()).closed
     }

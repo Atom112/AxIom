@@ -69,6 +69,8 @@ pub fn cancelled_error() -> ProviderError {
 }
 
 /// Ensures a custom ProviderConfig can be turned into an HTTP provider (called by build_provider).
+// Retained pending the dead-code audit (plan 012); do not remove here.
+#[allow(dead_code)]
 pub fn validate_config(config: &ProviderConfig) -> Result<(), AxiomError> {
     axiom_core::config::validate_provider_config(config)
 }

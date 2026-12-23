@@ -182,7 +182,7 @@ fn version_and_error_surface() {
         -1
     );
     assert_eq!(sid, 0);
-    let mut out: *mut c_char = 1 as *mut c_char;
+    let mut out: *mut c_char = std::ptr::dangling_mut::<c_char>();
     assert_eq!(axiom_session_list(ptr::null_mut(), &mut out), -1);
     assert!(out.is_null());
     let mut turn = 7u64;

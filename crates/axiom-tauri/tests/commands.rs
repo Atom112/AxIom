@@ -75,6 +75,8 @@ impl ScriptedProvider {
         self.scripts.lock().unwrap().push_back(items);
     }
 
+    // Retained pending the dead-code audit (plan 012); do not remove here.
+    #[allow(dead_code)]
     fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
     }
@@ -171,6 +173,8 @@ where
     check()
 }
 
+// Test-only sink closure; a type alias would not clarify anything here.
+#[allow(clippy::type_complexity)]
 fn collect_sink() -> (
     Arc<Mutex<Vec<axiom_core::Event>>>,
     Arc<dyn Fn(Vec<axiom_core::Event>) -> std::result::Result<(), ()> + Send + Sync>,
@@ -628,7 +632,7 @@ async fn busy_delete_keeps_subscription_alive() {
         .unwrap()
         .iter()
         .find_map(|e| match &e.kind {
-            EventKind::ProviderRequest(d) => Some(d.request_id.clone()),
+            EventKind::ProviderRequest(d) => Some(d.request_id),
             _ => None,
         })
         .unwrap();
@@ -637,14 +641,11 @@ async fn busy_delete_keeps_subscription_alive() {
 
     let runtime = state.runtime();
     runtime
-        .provider_emit(
-            request_id.clone(),
-            StreamChunk::TextDelta { delta: "hi".into() },
-        )
+        .provider_emit(request_id, StreamChunk::TextDelta { delta: "hi".into() })
         .unwrap();
     runtime
         .provider_emit(
-            request_id.clone(),
+            request_id,
             StreamChunk::Usage {
                 usage: Usage {
                     input_tokens: 1,
@@ -655,7 +656,7 @@ async fn busy_delete_keeps_subscription_alive() {
         .unwrap();
     runtime
         .provider_emit(
-            request_id.clone(),
+            request_id,
             StreamChunk::Finish {
                 reason: axiom_core::FinishReason::Stop,
             },

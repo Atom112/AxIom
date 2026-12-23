@@ -7,7 +7,7 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axiom_core::event::{DiagnosticLevel, EventKind};
 use axiom_core::{AxiomError, Message, PromptSource, Result, ToolOutput, TurnContext, TurnInput};
-use axiom_runtime::{LogRecord, Runtime};
+use axiom_runtime::LogRecord;
 use serde_json::{Value, json};
 use support::*;
 use tracing::field::{Field, Visit};
@@ -121,10 +121,10 @@ fn spans_for_provider(capture: &Capture, provider_id: &str) -> (Option<SpanInfo>
     loop {
         let before = ids.len();
         for span in &list {
-            if let Some(parent) = span.parent {
-                if ids.contains(&parent) {
-                    ids.insert(span.id);
-                }
+            if let Some(parent) = span.parent
+                && ids.contains(&parent)
+            {
+                ids.insert(span.id);
             }
         }
         if ids.len() == before {
@@ -365,7 +365,7 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
             .iter()
             .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
     );
-    let events_without_diag: Vec<Value> = events
+    let _events_without_diag: Vec<Value> = events
         .iter()
         .filter(|e| !matches!(e.kind, EventKind::Diagnostic(_)))
         .map(|e| {
