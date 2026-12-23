@@ -56,6 +56,17 @@ impl Telemetry {
         message: &str,
         fields: impl IntoIterator<Item = (&'static str, Value)>,
     ) {
+        let sink = self.sink.read().unwrap_or_else(|e| e.into_inner()).clone();
+        let level_enabled = match level {
+            DiagnosticLevel::Trace => tracing::enabled!(target: TARGET, tracing::Level::TRACE),
+            DiagnosticLevel::Debug => tracing::enabled!(target: TARGET, tracing::Level::DEBUG),
+            DiagnosticLevel::Info => tracing::enabled!(target: TARGET, tracing::Level::INFO),
+            DiagnosticLevel::Warn => tracing::enabled!(target: TARGET, tracing::Level::WARN),
+            DiagnosticLevel::Error => tracing::enabled!(target: TARGET, tracing::Level::ERROR),
+        };
+        if sink.is_none() && !level_enabled {
+            return;
+        }
         let mut map = Map::new();
         for (key, value) in fields {
             if is_allowed_field(key) && ALLOWED_FIELDS.contains(&key) {
@@ -63,25 +74,26 @@ impl Telemetry {
             }
         }
         let record = LogRecord::new(level, target, message, map);
-        let fields_json = serde_json::to_string(&record.fields).unwrap_or_else(|_| "{}".into());
-        match level {
-            DiagnosticLevel::Trace => {
-                tracing::trace!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
-            }
-            DiagnosticLevel::Debug => {
-                tracing::debug!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
-            }
-            DiagnosticLevel::Info => {
-                tracing::info!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
-            }
-            DiagnosticLevel::Warn => {
-                tracing::warn!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
-            }
-            DiagnosticLevel::Error => {
-                tracing::error!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
+        if level_enabled {
+            let fields_json = serde_json::to_string(&record.fields).unwrap_or_else(|_| "{}".into());
+            match level {
+                DiagnosticLevel::Trace => {
+                    tracing::trace!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
+                }
+                DiagnosticLevel::Debug => {
+                    tracing::debug!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
+                }
+                DiagnosticLevel::Info => {
+                    tracing::info!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
+                }
+                DiagnosticLevel::Warn => {
+                    tracing::warn!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
+                }
+                DiagnosticLevel::Error => {
+                    tracing::error!(target: TARGET, target_name = target, message, fields = %fields_json, "axiom");
+                }
             }
         }
-        let sink = self.sink.read().unwrap_or_else(|e| e.into_inner()).clone();
         if let Some(sink) = sink {
             // Never hold internal locks while invoking host code; isolate host panics.
             let _ = std::panic::catch_unwind(AssertUnwindSafe(|| sink(&record)));
