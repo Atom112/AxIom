@@ -96,6 +96,26 @@ int main() {
     moved.close();
     CHECK(moved.closed());
     moved.close(); // idempotent
+    // Error-code mapper covers every stable wire code, including permission_denied (-9).
+    {
+        struct CodeCase { const char* json; int32_t expected; };
+        const CodeCase cases[] = {
+            {"{\"code\":\"invalid_argument\",\"message\":\"x\"}", AXIOM_ERROR_INVALID_ARGUMENT},
+            {"{\"code\":\"invalid_state\",\"message\":\"x\"}", AXIOM_ERROR_INVALID_STATE},
+            {"{\"code\":\"not_found\",\"message\":\"x\"}", AXIOM_ERROR_NOT_FOUND},
+            {"{\"code\":\"session_busy\",\"message\":\"x\"}", AXIOM_ERROR_SESSION_BUSY},
+            {"{\"code\":\"provider_error\",\"message\":\"x\"}", AXIOM_ERROR_PROVIDER_ERROR},
+            {"{\"code\":\"cancelled\",\"message\":\"x\"}", AXIOM_ERROR_CANCELLED},
+            {"{\"code\":\"internal\",\"message\":\"x\"}", AXIOM_ERROR_INTERNAL},
+            {"{\"code\":\"abi_mismatch\",\"message\":\"x\"}", AXIOM_ERROR_ABI_MISMATCH},
+            {"{\"code\":\"permission_denied\",\"message\":\"x\"}", AXIOM_ERROR_PERMISSION_DENIED},
+        };
+        for (const auto& c : cases) {
+            CHECK(axiom::detail::code_from_error_json(c.json, AXIOM_ERROR_INTERNAL) == c.expected);
+        }
+        CHECK(axiom::detail::code_from_error_json("{\"code\":\"nope\",\"message\":\"x\"}", -42) == -42);
+        CHECK(AXIOM_ERROR_PERMISSION_DENIED == -9);
+    }
     // Destructor releases runtime when the last owner goes away.
     session = axiom::Session{};
     return 0;

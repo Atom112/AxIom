@@ -82,6 +82,7 @@ All sessionsâ€”whether unsubscribed, disconnected, or currently being consumedâ€
 | `-6` | `cancelled` |
 | `-7` | `internal` |
 | `-8` | `abi_mismatch` |
+| `-9` | `permission_denied` |
 
 - `ProviderError` uses the same error structure with `code` fixed to `"provider_error"`, plus optional `status: u16`, `network: bool`, and `retry_after_ms: u64` for retry classification; `ToolError` uses the same error structure.
 - Unknown enums, malformed JSON, empty identifiers, duplicate declarations, non-positive capacity/concurrency/iteration counts, invalid URL/headers, non-finite generation parameters: **report `invalid_argument` at entry and do not start a task**.
