@@ -13,7 +13,7 @@ use axiom_core::{
     ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput, MAX_SAFE_ID,
 };
 use axiom_runtime::{EventStream, Runtime};
-use napi::bindgen_prelude::{spawn, JsFunction, Result as NapiResult};
+use napi::bindgen_prelude::{Either, JsFunction, Result as NapiResult, spawn};
 use napi::threadsafe_function::{
     ThreadSafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
@@ -108,8 +108,8 @@ struct JsTool {
 }
 
 struct ToolDispatch {
-    args_json: String,
-    ctx_json: String,
+    args: JsonValue,
+    ctx: JsonValue,
     reply: oneshot::Sender<std::result::Result<JsonValue, String>>,
 }
 
@@ -138,19 +138,16 @@ impl Tool for JsTool {
         ctx: ToolContext,
     ) -> std::result::Result<ToolOutput, AxiomError> {
         let (tx, rx) = oneshot::channel();
-        let args_json = serde_json::to_string(&args)
-            .map_err(|_| AxiomError::internal("failed to serialize tool arguments"))?;
-        let ctx_json = json!({
+        let ctx = json!({
             "session_id": ctx.session_id.get(),
             "turn_id": ctx.turn_id.get(),
             "invocation_id": ctx.invocation_id.get(),
             "tool_call_id": ctx.tool_call_id,
-        })
-        .to_string();
+        });
         let status = self.tsfn.call(
             Ok(ToolDispatch {
-                args_json,
-                ctx_json,
+                args,
+                ctx,
                 reply: tx,
             }),
             ThreadsafeFunctionCallMode::NonBlocking,
@@ -320,9 +317,18 @@ impl NativeRuntime {
         let tsfn = match env.create_threadsafe_function(
             &callback,
             1,
-            |ctx: ThreadSafeCallContext<(Option<String>, Option<String>)>| {
-                let (error_json, batch_json) = ctx.value;
-                Ok::<Vec<Option<String>>, napi::Error>(vec![error_json, batch_json])
+            |ctx: ThreadSafeCallContext<(Option<String>, Option<JsonValue>)>| {
+                let (error_json, batch) = ctx.value;
+                Ok::<Vec<Either<JsUnknown, JsonValue>>, napi::Error>(vec![
+                    Either::A(match error_json {
+                        Some(json) => ctx.env.create_string(&json)?.into_unknown(),
+                        None => ctx.env.get_null()?.into_unknown(),
+                    }),
+                    Either::B(match batch {
+                        Some(value) => value,
+                        None => JsonValue::Null,
+                    }),
+                ])
             },
         ) {
             Ok(tsfn) => tsfn,
@@ -333,7 +339,7 @@ impl NativeRuntime {
         };
         spawn(async move {
             let mut guard = stream.stream.lock().await;
-            let result: CoreResult<String> = if stream.closed.load(Ordering::SeqCst) {
+            let result: CoreResult<Vec<JsonValue>> = if stream.closed.load(Ordering::SeqCst) {
                 guard.take();
                 Err(AxiomError::invalid_state("event stream is closed"))
             } else if let Some(event_stream) = guard.as_mut() {
@@ -342,9 +348,7 @@ impl NativeRuntime {
                     _ = stream.cancel.cancelled() => Err(AxiomError::invalid_state("event stream is closed")),
                     batch = event_stream.next_batch() => match batch {
                         Ok(events) => {
-                            let refs: Vec<&axiom_core::Event> = events.iter().map(|e| &**e).collect();
-                            serde_json::to_string(&refs)
-                                .map_err(|_| AxiomError::internal("failed to serialize events"))
+                            events.iter().map(|e| parse_out(&**e)).collect::<CoreResult<Vec<_>>>()
                         }
                         Err(e) => Err(e),
                     }
@@ -359,7 +363,7 @@ impl NativeRuntime {
             stream.in_flight.store(false, Ordering::SeqCst);
             stream.idle.1.notify_all();
             let (error_json, batch_json) = match result {
-                Ok(json) => (None, Some(json)),
+                Ok(events) => (None, Some(JsonValue::Array(events))),
                 Err(e) => (
                     Some(serde_json::to_string(&e).unwrap_or_else(|_| {
                         "{\"code\":\"internal\",\"message\":\"error\"}".to_owned()
@@ -403,7 +407,7 @@ impl NativeRuntime {
             .create_threadsafe_function(
                 &handler,
                 64,
-                |ctx: ThreadSafeCallContext<ToolDispatch>| -> NapiResult<Vec<JsUnknown>> {
+                |ctx: ThreadSafeCallContext<ToolDispatch>| -> NapiResult<Vec<Either<JsUnknown, JsonValue>>> {
                     let reply = Mutex::new(Some(ctx.value.reply));
                     let done = ctx.env.create_function_from_closure(
                         "axiomToolDone",
@@ -425,9 +429,11 @@ impl NativeRuntime {
                             Ok(call.env.get_undefined()?.into_unknown())
                         },
                     )?;
-                    let args = ctx.env.create_string(&ctx.value.args_json)?.into_unknown();
-                    let ctx_json = ctx.env.create_string(&ctx.value.ctx_json)?.into_unknown();
-                    Ok(vec![done.into_unknown(), args, ctx_json])
+                    Ok(vec![
+                        Either::A(done.into_unknown()),
+                        Either::B(ctx.value.args),
+                        Either::B(ctx.value.ctx),
+                    ])
                 },
             )
             .map_err(|e| js_error(&env, AxiomError::internal(e.reason)))?;

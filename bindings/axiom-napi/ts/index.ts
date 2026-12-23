@@ -11,6 +11,7 @@ import type {
   RuntimeConfig,
   SessionConfig,
   StreamChunk,
+  ToolContext,
   ToolHandler,
   ToolOutput,
   ToolSpec,
@@ -156,21 +157,12 @@ class EventIterator implements AsyncIterableIterator<AxiomEvent> {
     const key = this.ensureStream();
     const promise = new Promise<AxiomEvent[]>((resolve, reject) => {
       try {
-        callNative(() => this.native.nextStreamBatch(key, (_nativeErr: unknown, errorJson: string | null, batchJson: string | null) => {
+        callNative(() => this.native.nextStreamBatch(key, (_nativeErr: unknown, errorJson: string | null, batch: AxiomEvent[] | null) => {
         if (errorJson !== null && errorJson !== undefined) {
           reject(nativeError(errorJson));
           return;
         }
-        if (batchJson === null || batchJson === undefined) {
-          resolve([]);
-          return;
-        }
-        try {
-          const parsed = JSON.parse(batchJson);
-          resolve(Array.isArray(parsed) ? parsed as AxiomEvent[] : []);
-        } catch {
-          reject(invalidState('invalid event batch JSON'));
-        }
+        resolve(Array.isArray(batch) ? batch : []);
         }));
       } catch (err) {
         reject(translateNativeError(err));
@@ -290,18 +282,9 @@ export class AgentRuntime {
     const wrapper = (
       _calleeError: unknown,
       done: (isError: boolean, payload: unknown) => void,
-      argsJson: string,
-      ctxJson: string,
+      args: unknown,
+      ctx: ToolContext,
     ) => {
-      let args: any;
-      let ctx: any;
-      try {
-        args = JSON.parse(argsJson);
-        ctx = JSON.parse(ctxJson);
-      } catch {
-        done(true, 'tool handler failed');
-        return;
-      }
       Promise.resolve()
         .then(() => handler(args, ctx))
         .then(
