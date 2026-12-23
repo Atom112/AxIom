@@ -520,7 +520,6 @@ async fn run_iteration(
         .provider_entry(&state.profile.provider_id)
         .ok_or_else(|| TurnEnd::Failed(AxiomError::not_found("provider not found")))?;
 
-    let max_retries = state.inner.config.retry.max_retries;
     let mut retries_done: u32 = 0;
     let (assembler, iteration_usage) = loop {
         if state.cancel.is_cancelled() {
@@ -643,7 +642,6 @@ async fn run_iteration(
                         ("error_code", Value::from(ProviderError::CODE)),
                     ],
                 );
-                let _ = max_retries;
                 return Err(TurnEnd::Failed(AxiomError::from(error)));
             }
         }

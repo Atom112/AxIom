@@ -9,8 +9,8 @@ use axiom_core::event::{
     TurnCompletedReason,
 };
 use axiom_core::{
-    AxiomError, ErrorCode, EventKind, InvocationId, SessionId, SpawnArgs, Tool, ToolContext,
-    ToolOutput, ToolSpec, TurnId, TurnInput,
+    AxiomError, ErrorCode, EventKind, SpawnArgs, Tool, ToolContext, ToolOutput, ToolSpec,
+    TurnInput,
 };
 use serde_json::Value;
 
@@ -301,21 +301,4 @@ impl Tool for SubagentTool {
         drop(permit);
         Ok(output)
     }
-}
-
-#[allow(dead_code)]
-pub(crate) fn child_outcome_reason(outcome: &TurnOutcome) -> Option<TurnCompletedReason> {
-    match outcome {
-        TurnOutcome::Completed { reason, .. } => Some(*reason),
-        _ => None,
-    }
-}
-
-#[allow(dead_code)]
-pub(crate) fn subagent_ids(
-    invocation: InvocationId,
-    child: SessionId,
-    turn: TurnId,
-) -> (InvocationId, SessionId, TurnId) {
-    (invocation, child, turn)
 }

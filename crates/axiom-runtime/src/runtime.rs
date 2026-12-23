@@ -8,10 +8,9 @@ use std::thread::JoinHandle;
 use axiom_core::config::validate_provider_config;
 use axiom_core::event::DiagnosticLevel;
 use axiom_core::{
-    AgentProfile, AxiomError, BridgeConfig, InvocationId, PromptSource, Provider, ProviderConfig,
-    ProviderError, RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig, SessionId,
-    SessionStore, StreamChunk, Tool, ToolContext, ToolOutput, ToolProvider, ToolSpec, TurnHook,
-    TurnId,
+    AgentProfile, AxiomError, BridgeConfig, InvocationId, PromptSource, Provider, ProviderError,
+    RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig, SessionId, SessionStore,
+    StreamChunk, Tool, ToolOutput, ToolProvider, ToolSpec, TurnHook, TurnId,
 };
 use axiom_providers::RetryPolicy;
 use serde_json::Value;
@@ -19,11 +18,7 @@ use tokio::runtime::Handle;
 use tokio::sync::{Semaphore, oneshot};
 
 use crate::bridge::{self, BridgeMap};
-use crate::event_bus::EventStream;
-use crate::session::{
-    Session, SessionState, TurnOutcome, allocate_id, emit_session_created, finish_active,
-    send_outcome,
-};
+use crate::session::{Session, SessionState, TurnOutcome, allocate_id, emit_session_created};
 use crate::store::{MemorySessionStore, run_on_internal};
 use crate::telemetry::{LogRecord, LogSink, Telemetry};
 use crate::tool::{RegisteredTool, ToolKind};
@@ -890,34 +885,4 @@ pub(crate) fn allocate_invocation_id(inner: &RuntimeInner) -> Result<InvocationI
 pub(crate) fn allocate_request_id(inner: &RuntimeInner) -> Result<RequestId> {
     let raw = allocate_id(&inner.next_request_id)?;
     RequestId::new(raw)
-}
-
-/// Hosts pausing on tools stored in a map; re-exported for subagent wiring.
-// Retained pending the dead-code audit (plan 012); do not remove here.
-#[allow(dead_code)]
-pub(crate) type ToolContextAlias = ToolContext;
-
-/// Internal helper to broadcast messages after a turn finishes (kept for unit tests).
-#[allow(dead_code)]
-pub(crate) fn finish_active_public(
-    runtime: &Arc<RuntimeInner>,
-    session: &Arc<SessionState>,
-    turn_id: TurnId,
-) {
-    finish_active(runtime, session, turn_id);
-}
-
-#[allow(dead_code)]
-pub(crate) fn send_outcome_public(session: &SessionState, turn_id: TurnId, outcome: TurnOutcome) {
-    send_outcome(session, turn_id, outcome);
-}
-
-/// Expose event stream type for re-exports.
-// Retained pending the dead-code audit (plan 012); do not remove here.
-#[allow(dead_code)]
-pub(crate) type Stream = EventStream;
-
-/// Compile-time check that ProviderConfig Debug never leaks secrets (used by tests).
-pub(crate) fn _debug_provider_config(config: &ProviderConfig) -> String {
-    format!("{config:?}")
 }

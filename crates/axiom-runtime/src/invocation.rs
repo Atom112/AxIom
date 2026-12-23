@@ -5,7 +5,7 @@ use std::sync::Arc;
 use axiom_core::event::{
     EventKind, SubagentFinishedData, SubagentFinishedStatus, ToolCompletedData,
 };
-use axiom_core::{AxiomError, ErrorCode, InvocationId, SessionId, ToolOutput, TurnId};
+use axiom_core::{ErrorCode, InvocationId, SessionId, ToolOutput, TurnId};
 
 use crate::runtime::SubagentLink;
 use crate::runtime::{ActiveInvocation, RuntimeInner};
@@ -171,14 +171,4 @@ pub(crate) fn cancel_child(inner: &RuntimeInner, link: &SubagentLink) {
     {
         let _ = Session { state: child }.cancel(child_turn);
     }
-}
-
-#[allow(dead_code)]
-pub(crate) fn invocation_error(code: ErrorCode, message: impl Into<String>) -> ToolOutput {
-    ToolOutput::failure(code, message)
-}
-
-#[allow(dead_code)]
-pub(crate) fn axiom_error(code: ErrorCode, message: impl Into<String>) -> AxiomError {
-    AxiomError::new(code, message)
 }
