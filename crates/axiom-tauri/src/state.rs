@@ -4,15 +4,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use axiom_core::event::{
-    Event, EventKind, SubagentStartedData, ToolCompletedData, ToolInvocationRequestedData,
-};
+use axiom_core::event::{Event, EventKind};
 use axiom_core::{
     AgentProfile, AxiomError, ErrorCode, InvocationId, Message, Result, SessionConfig, SessionId,
     ToolOutput, TurnId, TurnInput,
 };
 use axiom_runtime::{EventStream, Runtime};
-use serde_json::Value;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -384,9 +381,6 @@ impl AgentState {
         self.runtime.shutdown()
     }
 }
-
-#[allow(dead_code)]
-fn _type_checks(_: SubagentStartedData, _: ToolInvocationRequestedData, _: ToolCompletedData, _: Value) {}
 
 /// Error helper used by adapters that need a stable code.
 pub fn invalid_argument(message: impl Into<String>) -> AxiomError {

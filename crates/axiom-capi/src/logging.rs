@@ -1,7 +1,6 @@
 //! Adapter from the runtime log sink to the single permitted host callback.
 
 use std::ffi::CString;
-use std::os::raw::c_char;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -131,6 +130,3 @@ pub(crate) fn set_log_callback(handle: &axiom_runtime_t, callback: axiom_log_cal
         }
     }
 }
-
-#[allow(dead_code)]
-fn _callback_type(_: *const c_char) {}

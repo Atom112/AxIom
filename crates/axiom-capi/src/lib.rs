@@ -17,7 +17,7 @@ use std::sync::atomic::Ordering;
 use std::time::Duration;
 
 use axiom_core::{
-    AxiomError, BridgeConfig, ErrorCode, InvocationId, ProviderError, RequestId, Result,
+    AxiomError, BridgeConfig, InvocationId, ProviderError, RequestId, Result,
     RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use axiom_runtime::Runtime;
@@ -481,6 +481,3 @@ pub extern "C" fn axiom_string_free(ptr: *mut c_char) {
 pub extern "C" fn axiom_events_free(ptr: *mut c_char) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free_c_string(ptr)));
 }
-
-#[allow(dead_code)]
-fn _unused(_: ErrorCode) {}
