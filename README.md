@@ -1,105 +1,120 @@
 <p align="center">
   <picture>
     <source media="(prefers-color-scheme: dark)" srcset="docs/logos/axiom-mark-dark.svg">
-    <img src="docs/logos/axiom-mark.svg" alt="AxIom logo" width="96" height="96">
+    <img src="docs/logos/axiom-mark.svg" alt="AxIom" width="96" height="96">
   </picture>
 </p>
 
 <h1 align="center">AxIom</h1>
 
-<p align="center"><strong>In-process, embeddable agent runtime library</strong></p>
+<p align="center"><strong>Embeddable agent runtime for native and desktop applications</strong></p>
 
 <p align="center">
-  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a><br>
-
+  <strong>English</strong> · <a href="README.zh-CN.md">简体中文</a>
 </p>
 
-AxIom is an in-process, embeddable agent runtime library written in Rust, with a stable C ABI and
-first-class adapters for C++/Qt, Electron/Node, and Tauri v2. It owns cloud provider streaming
-(OpenAI-compatible Chat Completions and Anthropic Messages), retries, the agent/tool loop, sessions,
-bounded event streams, cancellation, subagents, extensions, host stores, provider bridges, and
-structured telemetry. It deliberately ships no UI, sandbox, RAG, database, MCP implementation, or local
-inference.
+AxIom is an in-process agent runtime written in Rust. It provides the complete model-to-tool loop —
+provider streaming, tool execution, sessions, cancellation, subagents, and observability — while leaving
+credentials, UI, storage, and application lifecycle under host control.
 
-- License: [Apache-2.0](LICENSE)
-- Agent guide and frozen contract: [AGENTS.md](AGENTS.md), [schema/config.v1.json](schema/config.v1.json), [schema/events.v1.json](schema/events.v1.json)
-- Embedding guide: [docs/embedding.md](docs/embedding.md)
-- Observability mapping: [docs/observability.md](docs/observability.md)
-- C ABI contract: [crates/axiom-capi/ABI.md](crates/axiom-capi/ABI.md)
-- Logos: [full logo (dark backgrounds)](docs/logos/axiom-dark.svg) · [app icon](docs/logos/axiom-icon.svg) · [mark (light backgrounds)](docs/logos/axiom-mark.svg) · [mark (dark backgrounds)](docs/logos/axiom-mark-dark.svg)
+One runtime exports a stable C ABI and first-class adapters for C++/Qt, Node/Electron, and Tauri v2, so
+the same agent behavior and event contract can power native desktop apps, Electron apps, Tauri apps, and
+Rust services.
 
-<h2 align="center">Workspace</h2>
+## Why AxIom
 
-| Path | Purpose |
+- **Host-owned by design** — AxIom runs inside your process. Your application keeps API keys, tools,
+  UI, persistence, and lifecycle decisions.
+- **Complete agent loop** — streaming provider calls, tool scheduling, iteration limits, usage
+  accounting, and staged history commit are handled by one runtime.
+- **Bounded, lossless events** — every session exposes ordered, replayable event streams with
+  backpressure instead of silent drops or unbounded queues.
+- **Cancellation everywhere** — cancelling a turn interrupts provider streams, retries, tool calls,
+  bridges, and child agents, then drains to a single terminal state.
+- **Composable subagents** — a built-in `axiom_spawn_subagent` tool with depth and concurrency limits,
+  independent child streams, and cascading cancellation.
+- **Extensible at every layer** — prompt sources, turn hooks, tool providers, custom stores, and
+  provider bridges plug into the same runtime without forking the main loop.
+- **Secure observability** — structured tracing and log sinks expose lifecycle metadata only; keys,
+  headers, prompts, tool arguments, and model output stay out of diagnostics.
+
+## Architecture
+
+```mermaid
+flowchart LR
+    Host["Host application<br/>UI · credentials · tools · storage"] --> Entry["Embedding surface<br/>Rust · C ABI / C++ / Qt · Node / Electron · Tauri"]
+    Entry --> Runtime["AxIom runtime<br/>turns · sessions · events · cancellation · subagents"]
+    Runtime --> Providers["Providers<br/>OpenAI-compatible · Anthropic · custom bridge"]
+    Runtime --> Tools["Tools<br/>Rust tools · host tools · extensions"]
+    Runtime --> Store["Host integration<br/>SessionStore · telemetry · log sink"]
+```
+
+AxIom deliberately ships no UI, sandbox, RAG pipeline, database, MCP implementation, or local inference.
+Those concerns stay in the host application or integrate through tools, prompts, and custom stores.
+
+## Capabilities
+
+| Area | What AxIom provides |
 |---|---|
-| `crates/axiom-core` | Wire model, errors, config, events, traits, schema export, contract-vector validation |
-| `crates/axiom-providers` | OpenAI-compatible and Anthropic streaming clients, SSE decoder, `RetryPolicy` |
-| `crates/axiom-runtime` | Runtime/Session/Turn/Iteration, bounded event bus, tools, bridges, extensions, subagents, store, telemetry |
-| `crates/axiom-capi` | Stable C ABI (`libaxiom`), cbindgen header, CMake packaging |
-| `crates/axiom-tauri` | Optional Tauri v2 `AgentState` and commands |
-| `bindings/axiom-napi` | Node/Electron addon and TypeScript API |
-| `bindings/axiom-qt` | Qt6 Core `AxiomClient` adapter |
-| `include/axiom` | Generated C header and C++17 RAII wrapper |
-| `tests/contracts` | Shared five-scenario contract vectors (text, tool, tool-error, cancel, subagent) |
-| `tests/{c,cpp,qt,consumer}` | C ABI smoke, C++ parity/RAII, Qt adapter, and external consumer tests |
-| `examples/` | Electron, Tauri, and Qt host examples |
-| `scripts/` | Name preflight, cross-language parity, release staging/verification, publication gate |
-| `docs/` | Embedding and observability guides plus logo assets |
+| Providers | OpenAI-compatible Chat Completions and Anthropic Messages streaming clients, SSE decoding, unified retry policy, cancellation-aware requests |
+| Agent loop | Sessions, turns, iterations, tool-call assembly, concurrency control, max iterations, cumulative usage, staged history persistence |
+| Events | Per-session contiguous sequence numbers, bounded replayable streams, resubscription cursors, backpressure, single-consumer enforcement |
+| Tools & extensions | Schema-validated tool registry, Rust and host tools, prompt sources, turn hooks, tool providers, custom `SessionStore` |
+| Subagents | Depth and concurrency limits, isolated child sessions and event streams, independent cancellation, parent/child summary events |
+| Integrations | Stable C ABI, C++17 RAII wrapper, Qt6 Core adapter, Node/Electron binding, Tauri v2 commands and state |
+| Observability | Unified tracing spans, structured log sink, sanitized diagnostic events, metrics-friendly usage and error metadata |
 
-<h2 align="center">Quick Verification (Windows x64 MSVC)</h2>
+## Supported providers
 
-```sh
-cargo test -p axiom-agent-core --lib --test contracts
-cargo test -p axiom-agent-providers --test retry --test streaming
-cargo test -p axiom-agent-runtime --test contracts --test sessions --test events --test turns --test tools --test bridge --test extensions --test store --test subagent --test telemetry
-cargo test -p axiom-agent-capi --test ffi --lib
-node scripts/names.mjs --check
+| Provider | Protocol | Highlights |
+|---|---|---|
+| OpenAI-compatible | Chat Completions (`/chat/completions`) | Streaming text, reasoning content, tool calls, usage, configurable gateways |
+| Anthropic | Messages (`/messages`) | Streaming text, thinking blocks with optional signed preservation, tool use/results, usage |
+| Custom | Rust `Provider` trait or host provider bridge | In-process providers or host-driven streaming across language boundaries |
+
+## Embedding surfaces
+
+| Surface | Entry point | Best for |
+|---|---|---|
+| Rust | `axiom_runtime::Runtime` | Native Rust services and custom agents |
+| C ABI | `libaxiom` + `include/axiom/axiom.h` | C and other language runtimes |
+| C++17 | `axiom::Runtime`, `axiom::Session`, `axiom::EventStream` | Native C++ hosts and CMake projects |
+| Qt6 Core | `AxiomClient` with queued signals and thread-pool tool execution | Qt desktop applications |
+| Node / Electron | `AgentRuntime`, `Session`, async event iterators | Node services and sandboxed Electron apps |
+| Tauri v2 | `AgentState` and `axiom_*` commands with IPC channels | Tauri desktop applications |
+
+## Getting started
+
+Prebuilt SDK archives with C/C++ headers, platform libraries, and CMake configuration are available on
+the [Releases](https://github.com/Atom112/AxIom/releases) page.
+
+C++ hosts can consume the SDK through CMake:
+
+```cmake
+find_package(AxIom CONFIG REQUIRED) # add COMPONENTS Qt to link AxIom::qt
+add_executable(my_agent main.cpp)
+target_link_libraries(my_agent PRIVATE AxIom::cpp)
 ```
 
-<h3 align="center">C ABI and C++/CMake</h3>
+From there, construct a runtime in the backend, register providers and tools, create a session, submit a
+turn, and consume the session's event stream. The [embedding guide](docs/embedding.md) covers complete
+integration flows for C ABI/C++, Qt, Node/Electron, and Tauri v2, including tool backfill, provider
+bridges, child streams, and shutdown ordering.
 
-Use an x64 MSVC developer environment for Ninja:
+## Documentation
 
-```sh
-cmake -S . -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=OFF
-cmake --build build/sdk
-ctest --test-dir build/sdk -R '^(c_|cpp_)' --no-tests=error --output-on-failure
-cmake --install build/sdk --prefix build/install
-cmake -S tests/consumer -B build/consumer -G Ninja -DAxIom_DIR:PATH=build/install/lib/cmake/AxIom
-cmake --build build/consumer
-ctest --test-dir build/consumer --no-tests=error --output-on-failure
-```
+- [Documentation index](docs/README.md) — how the local docs are organized and where each topic lives
+- [Architecture](docs/architecture.md) — runtime boundary, components, lifecycle, turns, events, and persistence
+- [Embedding guide](docs/embedding.md) — host integration patterns for every binding
+- [Providers](docs/providers.md) — built-in provider configuration, streaming, retry, and bridges
+- [Sessions and events](docs/sessions-and-events.md) — session configuration, turn execution, event contract, and backpressure
+- [Tools and extensions](docs/tools-and-extensions.md) — tool registry, host backfill, extensions, and subagents
+- [Observability](docs/observability.md) — tracing spans, log records, and OTel mapping
+- [Configuration schema](schema/config.v1.json) — runtime, provider, session, and profile configuration
+- [Event schema](schema/events.v1.json) — wire event envelope and payload definitions
+- [C ABI contract](crates/axiom-capi/ABI.md) — stable cross-language boundary and versioning rules
+- [Examples](examples/) — Electron, Tauri, and Qt host applications
 
-<h3 align="center">Node and Electron</h3>
+## License
 
-```sh
-npm --prefix bindings/axiom-napi ci
-npm --prefix bindings/axiom-napi run build
-npm --prefix bindings/axiom-napi test
-npm --prefix bindings/axiom-napi run parity
-npm --prefix bindings/axiom-napi run pack:platform
-npm --prefix examples/electron ci
-npm --prefix examples/electron run smoke
-```
-
-<h3 align="center">Cross-language Parity and Release Rehearsal</h3>
-
-```sh
-node scripts/parity.mjs
-node scripts/release.mjs --stage
-node scripts/release.mjs --verify
-```
-
-<h3 align="center">Qt and Tauri</h3>
-
-Qt (`AXIOM_BUILD_QT=ON`) and Tauri real-WebView smoke require their platform toolkits (Qt6 Core;
-WebView2/Xcode CLI/WebKitGTK) and are exercised in the CI matrix. The Qt example uses the installed
-`AxIom::qt` CMake component; the Tauri example links the local `axiom-agent-tauri` crate.
-
-<h2 align="center">Platform and Publication Status</h2>
-
-Linux x64 glibc 2.35 validation is performed on Ubuntu 22.04; macOS requires the corresponding CI
-runner and WebView toolchain. External publication (crates.io/npm/GitHub Release) is gated: nothing in
-this repository claims package names or publishes without explicit authorization and verified scope
-ownership (`release/names.json`). The current local selection uses the unscoped fallback npm family
-`axiom-agent-node` because `@axiom` scope ownership is unverified.
+AxIom is licensed under [Apache-2.0](LICENSE).

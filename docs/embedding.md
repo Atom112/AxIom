@@ -1,10 +1,107 @@
 # Embedding AxIom
 
-AxIom runs inside the host process. The host owns credentials, tools, UI, and lifecycle; AxIom owns the
-model loop, streaming events, cancellation, subagents, and persistence hooks. All entry points obey the
-same frozen v1 wire types (see `docs/adr/0001-v1.md`).
+AxIom runs inside the host process. The host owns credentials, tools, UI, storage, and lifecycle; AxIom
+owns the model loop, streaming events, cancellation, subagents, and persistence hooks. Every entry point
+obeys the same v1 wire types and event contract: see
+[`schema/config.v1.json`](../schema/config.v1.json), [`schema/events.v1.json`](../schema/events.v1.json),
+and [`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md).
 
-## 1. C ABI and C++ (Qt)
+## Entry points
+
+| Surface | Primary entry | Details |
+|---|---|---|
+| Rust direct | `axiom_runtime::Runtime`, `Session`, `EventStream` | This guide; [sessions-and-events.md](sessions-and-events.md) |
+| C ABI | `axiom_runtime_create`, `axiom_session_*`, `axiom_stream_*`, `axiom_tool_*`, `axiom_provider_*` | This guide; [`ABI.md`](../crates/axiom-capi/ABI.md) |
+| C++17 | `axiom::Runtime`, `axiom::Session`, `axiom::EventStream`, `axiom::Result<T>` | This guide; [`include/axiom/axiom.hpp`](../include/axiom/axiom.hpp) |
+| Qt6 | `AxiomClient` | This guide; [examples/qt/](../examples/qt/) |
+| Node / Electron | `AgentRuntime`, `Session`, async event iterators | This guide; [examples/electron/](../examples/electron/) |
+| Tauri v2 | `AgentState` and `axiom_*` commands | This guide; [examples/tauri/](../examples/tauri/) |
+
+## Rust embedding
+
+The runtime is constructed directly from `axiom_runtime`; `Runtime` owns its own Tokio worker pool on
+a manager thread, so hosts use the async runtime only for their own event pump. The snippet is an
+illustrative single-turn host using a no-key bridge provider; real hosts register native providers with
+`Runtime::register_provider` or configure built-in providers in `RuntimeConfig`.
+
+```rust
+use axiom_core::{
+    AgentProfile, BridgeConfig, EventKind, FinishReason, RuntimeConfig, SessionConfig, StreamChunk,
+    ToolOutput, ToolSpec, TurnInput, Usage,
+};
+use axiom_runtime::Runtime;
+
+#[tokio::main]
+async fn main() -> axiom_core::Result<()> {
+    let runtime = Runtime::new(RuntimeConfig::default())?;
+    runtime.register_provider_bridge(BridgeConfig { id: "script".into() })?;
+    runtime.register_host_tool(ToolSpec {
+        name: "echo".into(),
+        description: "Echo the provided text".into(),
+        parameters: serde_json::json!({
+            "type": "object",
+            "properties": { "text": { "type": "string" } },
+            "required": ["text"]
+        }),
+    })?;
+
+    let mut profile = AgentProfile::new("script", "fixture");
+    profile.tools = Some(vec!["echo".into()]);
+    let session_id = runtime.create_session(SessionConfig {
+        profile,
+        initial_messages: Vec::new(),
+    })?;
+    let session = runtime.session(session_id)?;
+    let mut stream = session.subscribe(0)?;
+    let _turn_id = session.submit(TurnInput { text: "echo me".into() })?;
+
+    while let Ok(batch) = stream.next_batch().await {
+        for event in batch {
+            match &event.kind {
+                EventKind::ProviderRequest(data) => {
+                    let request_id = data.request_id;
+                    runtime.provider_emit(
+                        request_id,
+                        StreamChunk::TextDelta { delta: "AxIom".into() },
+                    )?;
+                    runtime.provider_emit(
+                        request_id,
+                        StreamChunk::Usage {
+                            usage: Usage { input_tokens: 1, output_tokens: 1 },
+                        },
+                    )?;
+                    runtime.provider_emit(
+                        request_id,
+                        StreamChunk::Finish { reason: FinishReason::Stop },
+                    )?;
+                    runtime.provider_complete(request_id, None)?;
+                }
+                EventKind::ToolInvocationRequested(data) => {
+                    runtime.complete_tool(
+                        data.invocation_id,
+                        ToolOutput::success(serde_json::json!("ok")),
+                    )?;
+                }
+                EventKind::TurnCompleted(_)
+                | EventKind::TurnFailed(_)
+                | EventKind::TurnCancelled(_) => {
+                    runtime.shutdown()?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+    }
+    runtime.shutdown()?;
+    Ok(())
+}
+```
+
+Native Rust tools implement `axiom_core::Tool` and register with `Runtime::register_tool`; prompt
+sources, turn hooks, and dynamic tool providers use `register_prompt_source`, `register_turn_hook`, and
+`register_tool_provider`. See [tools-and-extensions.md](tools-and-extensions.md).
+
+## C ABI and C++
 
 Build and install the SDK:
 
@@ -15,13 +112,19 @@ ctest --test-dir build/sdk -R '^(c_|cpp_)' --no-tests=error --output-on-failure
 cmake --install build/sdk --prefix build/install
 ```
 
-Consume it from an external CMake project:
+For the Qt adapter also configure with `-DAXIOM_BUILD_QT=ON` and a Qt6 Core development kit.
+
+External projects consume the installed package through these targets:
+`AxIom::shared`, `AxIom::static`, `AxIom::cpp`, `AxIom::cpp_static`, and (with
+`COMPONENTS Qt`) `AxIom::qt`.
 
 ```cmake
 find_package(AxIom CONFIG REQUIRED) # add COMPONENTS Qt when linking AxIom::qt
 add_executable(host host.cpp)
 target_link_libraries(host PRIVATE AxIom::cpp) # or AxIom::cpp_static for static linking
 ```
+
+C++17 RAII host (illustrative; JSON parsing uses the host's chosen library):
 
 ```cpp
 #include "axiom/axiom.hpp"
@@ -31,44 +134,72 @@ int main() {
     auto created = axiom::Runtime::create("{}");
     if (!created.is_ok()) { std::fprintf(stderr, "%s\n", created.error.c_str()); return 1; }
     axiom::Runtime runtime = std::move(*created);
-    if (!runtime.register_provider_bridge("{\"id\":\"script\"}").is_ok()) return 2;
+
+    if (!runtime.register_provider_bridge(R"({"id":"script"})").is_ok()) return 2;
     if (!runtime.register_tool(R"({"name":"echo","description":"Echo","parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"]}})").is_ok()) return 3;
+
     auto sid = runtime.create_session(R"({"profile":{"provider_id":"script","model":"fixture","tools":["echo"]}})");
     if (!sid.is_ok()) return 4;
-    axiom::Session session = *runtime.session(*sid);
-    auto stream = session.subscribe(0);
-    if (!stream.is_ok()) return 5;
-    auto turn = session.submit(R"({"text":"echo me"})");
-    if (!turn.is_ok()) return 6;
+    auto session_result = runtime.session(*sid);
+    if (!session_result.is_ok()) return 5;
+    axiom::Session session = *session_result;
 
-    // Event pump: close the stream before releasing runtime ownership (EventStream does this in RAII).
+    auto stream_result = session.subscribe(0);
+    if (!stream_result.is_ok()) return 6;
+    axiom::EventStream stream = std::move(*stream_result);
+
+    auto turn = session.submit(R"({"text":"echo me"})");
+    if (!turn.is_ok()) return 7;
+
     for (;;) {
-        auto batch = stream->poll(250);
-        if (batch.code == 1) continue;              // timeout; no error
-        if (!batch.is_ok()) break;                  // closed/shutdown
-        // Parse *batch with the host JSON library, handle provider.request by calling
-        // runtime.provider_emit/provider_complete, and tool.invocation_requested by calling
-        // runtime.complete_tool(invocation_id, tool_output_json).
+        auto batch = stream.poll(250);
+        if (batch.code == 1) continue;   // poll timeout: no value, no error
+        if (!batch.is_ok()) break;       // closed or shutdown
+        // Parse *batch with the host JSON library. Answer provider.request through
+        // runtime.provider_emit/provider_complete and tool.invocation_requested through
+        // runtime.complete_tool(invocation_id, tool_output_json), then stop after the
+        // turn.completed/turn.failed/turn.cancelled event.
         break; // illustrative
     }
-    // Destroy order: stream.close() (or scope end) -> runtime.shutdown() -> runtime destructor.
+    // Destructor order: stream.close() (also done by ~EventStream) -> runtime.shutdown() -> wrappers.
+    (void)runtime.shutdown();
     return 0;
 }
 ```
 
 `Result<T>` carries `{int32_t code, std::string error, std::optional<T> value}`; poll timeout is
-`code == 1` with no value and no error. `Runtime`, `EventStream` are move-only; `Session` holds shared
-runtime ownership and does not delete the server-side session when destroyed. Error strings are copied
-from the TLS last-error immediately after each failing call.
+`code == 1` with no value and no error, and `Result<void>` is the no-value specialization.
+`axiom::Runtime` and `axiom::EventStream` are move-only; `axiom::Session` holds shared runtime ownership
+and its destructor does not delete the server-side session. Error strings are copied from the TLS
+last-error immediately after a failing call.
 
-For Qt, link `AxIom::qt` (`find_package(AxIom CONFIG REQUIRED COMPONENTS Qt)`), construct
-`AxiomClient(std::unique_ptr<axiom::Runtime>)`, call `registerHandler` for tools, `subscribe(session)`,
-connect `event`/`toolRequested`, and call `shutdown()`; wait for `closed()` before destroying the client.
-The Qt adapter polls each stream in its own `QThread` every 250 ms, converts batches through
-`Qt::QueuedConnection`, runs handlers on a dedicated `QThreadPool`, and never blocks or joins on the GUI
-thread.
+C ABI ownership and threading rules are fixed by [`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md):
+output strings are allocated by Rust and freed with `axiom_string_free` (list/export) or
+`axiom_events_free` (poll batches); `axiom_version` and `axiom_last_error` are borrowed; freeing `NULL`
+is safe; runtime handles may cross threads for non-destroy calls while streams are single-consumer; the
+host serializes close/free with all calls on the same handle and waits for an in-flight poll to exit
+before closing.
 
-## 2. Electron / Node
+## Qt6
+
+Link `AxIom::qt` with `find_package(AxIom CONFIG REQUIRED COMPONENTS Qt)`. Construct
+`AxiomClient(std::unique_ptr<axiom::Runtime>)`, register bridges/tools in the backend with
+`registerProviderBridge` / `registerHostTool`, create sessions with `createSession`, and register tool
+handlers with `registerHandler`. `subscribe(session, afterSeq)` starts at most one consumer worker
+`QThread` per session, polling with 250 ms timeouts and delivering `event(const QJsonObject&)` and
+manual `toolRequested(quint64 invocation, const QString& name, const QJsonObject& args)` through
+`Qt::QueuedConnection`. Each stream has at most one unconsumed forwarded batch before the next batch is
+read. Handlers run on a dedicated `QThreadPool` and complete through the thread-safe C ABI; when a
+handler is registered, no manual `toolRequested` signal is emitted, preventing double backfill.
+
+Call `shutdown()` to request interruption of stream workers and wait for the handler pool; `closed()` is
+emitted after workers and pool tasks finish and the runtime is released. Wait for `closed()` (or join
+destruction) before destroying the client. The full host pattern is in
+[examples/qt/main.cpp](../examples/qt/main.cpp).
+
+## Node and Electron
+
+Build and test the binding:
 
 ```sh
 npm --prefix bindings/axiom-napi ci
@@ -79,95 +210,178 @@ npm --prefix examples/electron ci
 npm --prefix examples/electron run smoke
 ```
 
+Node API (illustrative provider bridge loop):
+
 ```js
-const { AgentRuntime } = require('axiom-agent-node'); // or @axiom/agent when scope is verified
+const { AgentRuntime } = require('axiom-agent-node'); // or '@axiom/agent' when scope is verified
 
 const runtime = new AgentRuntime({});
 await runtime.registerProviderBridge({ id: 'script' });
 await runtime.registerTool(
-  { name: 'echo', description: 'Echo', parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] } },
-  async (args, ctx) => args.text, // runs on the JS thread through a bounded TSFN; errors become ToolOutput failures
+  {
+    name: 'echo',
+    description: 'Echo',
+    parameters: {
+      type: 'object',
+      properties: { text: { type: 'string' } },
+      required: ['text'],
+    },
+  },
+  async (args, ctx) => args.text, // dispatches on the JS thread; thrown errors become failed ToolOutput
 );
 const session = await runtime.createSession({
   profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] },
 });
-const iterator = session.events(); // AsyncIterable; one next in flight; batches fetched on demand
+
+const events = session.events(); // AsyncIterable; only one next() may be in flight
 const turnId = await session.submit({ text: 'echo me' });
-for await (const event of iterator) {
+for await (const event of events) {
   if (event.type === 'provider.request') {
     const id = event.data.request_id;
-    // emit StreamChunk objects; if providerEmit rejects with message provider_queue_full, yield and resend
+    // providerEmit throws an Error with code/message; on message 'provider_queue_full',
+    // yield (e.g. await setTimeout), then resend the same chunk.
     await runtime.providerEmit(id, { type: 'text_delta', delta: 'hello' });
+    await runtime.providerEmit(id, { type: 'usage', usage: { input_tokens: 1, output_tokens: 1 } });
     await runtime.providerEmit(id, { type: 'finish', reason: 'stop' });
     await runtime.providerComplete(id);
   }
-  if (event.type === 'turn.completed') break; // break calls iterator.return() and releases the cursor
+  if (event.type === 'tool.invocation_requested') {
+    // Manual host-tool path registered with registerHostTool(spec):
+    await runtime.completeTool(event.data.invocation_id, { is_error: false, result: 'ok' });
+  }
+  if (event.type === 'turn.completed' || event.type === 'turn.failed' || event.type === 'turn.cancelled') {
+    break; // breaking calls iterator.return() and releases the consumer cursor
+  }
 }
 const messages = await session.exportMessages();
-await session.delete?.(); // optional: await runtime.deleteSession(session.id)
+await runtime.deleteSession(session.id); // Session has no delete method; delete by ID on the runtime
 await runtime.shutdown();
 ```
 
-In Electron, load `axiom-agent-node` only in the main process. Preload uses `contextBridge` to expose
-only submit/cancel/subscribe/unsubscribe callbacks; keep `sandbox: true`, `contextIsolation: true`, and
-`nodeIntegration: false`. Forward only events for sessions owned by that window, stop pumps and revoke
-pending invocations on window destroy, and unpack `.node` from asar. `examples/electron` demonstrates a
-sandboxed main/preload/renderer split, a tool handler, a subagent child stream, cancellation, and a
-hidden-window smoke test.
+`Session` exposes `id`, `submit`, `cancel`, `events(afterSeq = 0)`, and `exportMessages`. `AgentRuntime`
+exposes `createSession`, `session`, `listSessions`, `deleteSession`, `registerTool`, `registerHostTool`,
+`unregisterTool`, `registerProviderBridge`, `providerEmit`, `providerComplete`, `completeTool`, and
+`shutdown`. The event iterator pulls batches on demand through `next_batch` (at most 64 events per pull)
+with a bounded native-to-JS callback and throws `invalid_state` if a second `next` is requested while
+one is in flight. A second `providerEmit` on a full queue raises `provider_queue_full`; yield and resend
+the same chunk rather than dropping it.
 
-## 3. Tauri v2
+Electron rules:
 
-`crates/axiom-tauri` compiles without the optional `tauri` feature (no WebView dependency). Enable
-`features = ["tauri"]` to get the commands `axiom_create`, `axiom_submit`, `axiom_subscribe`,
-`axiom_unsubscribe`, `axiom_cancel`, `axiom_complete_tool`, `axiom_export_messages`, and `axiom_delete`.
+- Load `axiom-agent-node` only in the main process. Preload exposes only submit/cancel/subscribe
+  callbacks, session lookup, and an example-only smoke-result hook through `contextBridge`; renderer
+  code never receives the runtime handle or credentials.
+- Keep `sandbox: true`, `contextIsolation: true`, and `nodeIntegration: false`. Forward only events for
+  sessions owned by the sending window; subscribe child streams by `child_session_id` on
+  `subagent.started`.
+- Stop event pumps and revoke/cancel pending work when a window is destroyed; close iterators on quit.
+- Packaging must keep `.node` outside asar (`asarUnpack`). `npm run smoke` passes `--no-sandbox` to the
+  Chromium launch in headless/CI environments; the renderer sandbox preference stays enabled.
+
+See [examples/electron/](../examples/electron/) and its [README](../examples/electron/README.md).
+
+## Tauri v2
+
+`crates/axiom-tauri` compiles without the optional `tauri` feature and introduces no WebView dependency.
+Enable `features = ["tauri"]` to build `AgentState` and the commands `axiom_create`, `axiom_submit`,
+`axiom_subscribe`, `axiom_unsubscribe`, `axiom_cancel`, `axiom_complete_tool`,
+`axiom_export_messages`, and `axiom_delete`.
+
+Backend setup (illustrative, matching [examples/tauri](../examples/tauri/)):
 
 ```rust
+use axiom_runtime::Runtime;
 use axiom_tauri::AgentState;
-use std::sync::Arc;
+use tauri::Manager;
 
-let runtime = axiom_runtime::Runtime::new(axiom_core::config::RuntimeConfig::default())?;
-// Register tools/providers in backend code only; never accept credentials or arbitrary config from the frontend.
-let state = AgentState::new(runtime);
-tauri::Builder::default()
-    .manage(state)
-    .invoke_handler(tauri::generate_handler![
-        axiom_tauri::axiom_create, axiom_tauri::axiom_submit, axiom_tauri::axiom_subscribe,
-        axiom_tauri::axiom_unsubscribe, axiom_tauri::axiom_cancel, axiom_tauri::axiom_complete_tool,
-        axiom_tauri::axiom_export_messages, axiom_tauri::axiom_delete,
-    ])
-    .run(tauri::generate_context!())?;
+fn run() {
+    // Register providers, bridges, and tools in backend code only; never accept credentials
+    // or arbitrary provider configuration from the frontend.
+    let runtime = Runtime::new(axiom_core::RuntimeConfig::default()).expect("create runtime");
+    let state = AgentState::new(runtime);
+    // Optional: observe forwarded batches (e.g. dispatch bridge requests) in the single consumer
+    // task instead of opening a second subscription:
+    // state.set_event_observer(Some(Arc::new(|batch| { /* dispatch provider.request */ })));
+
+    tauri::Builder::default()
+        .manage(state)
+        .invoke_handler(tauri::generate_handler![
+            axiom_tauri::axiom_create,
+            axiom_tauri::axiom_submit,
+            axiom_tauri::axiom_subscribe,
+            axiom_tauri::axiom_unsubscribe,
+            axiom_tauri::axiom_cancel,
+            axiom_tauri::axiom_complete_tool,
+            axiom_tauri::axiom_export_messages,
+            axiom_tauri::axiom_delete,
+        ])
+        .on_window_event(|window, event| {
+            if let tauri::WindowEvent::Destroyed = event {
+                let state = window.state::<AgentState>().inner().clone();
+                let label = window.label().to_owned();
+                tauri::async_runtime::spawn(async move {
+                    state.cleanup_window(&label).await;
+                });
+            }
+        })
+        .run(tauri::generate_context!())
+        .expect("run Tauri application");
+}
 ```
 
 Frontend (`@tauri-apps/api/core`):
 
 ```js
 import { invoke, Channel } from '@tauri-apps/api/core';
+
 const sessionId = await invoke('axiom_create', { config });
 const channel = new Channel();
 channel.onmessage = async (events) => { // install callback before subscribing
   for (const event of events) {
     if (event.type === 'tool.invocation_requested') {
-      await invoke('axiom_complete_tool', { invocationId: event.data.invocation_id, output: { is_error: false, result: 'ok' } });
+      await invoke('axiom_complete_tool', {
+        invocationId: event.data.invocation_id,
+        output: { is_error: false, result: 'ok' },
+      });
     }
     if (event.type === 'subagent.started') {
       const childId = event.data.child_session_id;
-      await invoke('axiom_subscribe', { sessionId: childId, afterSeq: 0, channel: newChildChannel });
+      const childChannel = new Channel();
+      childChannel.onmessage = (childEvents) => { /* handle child events */ };
+      await invoke('axiom_subscribe', { sessionId: childId, afterSeq: 0, onEvent: childChannel });
     }
   }
 };
-await invoke('axiom_subscribe', { sessionId, afterSeq: 0, channel });
+await invoke('axiom_subscribe', { sessionId, afterSeq: 0, onEvent: channel });
 await invoke('axiom_submit', { sessionId, input: { text: 'hello' } });
 ```
 
-Rust command parameters are camelCase from JS, while JSON payload fields stay snake_case per schema v1.
-Child sessions are bound to the parent window; the parent stream only reports child start/finish. Commands
-validate window ownership for submit/cancel/complete/export/delete. Stop subscription tasks and cancel
-active turns on window destroy (`AgentState::cleanup_window`), and call `shutdown()` on exit.
-`examples/tauri` runs a real WebView smoke with a Rust tool, a frontend tool fill, and a child stream.
+Command parameters are camelCase from JS (`sessionId`, `afterSeq`, `onEvent`, `invocationId`), while
+JSON payload fields stay snake_case per schema v1. `AgentState` binds each created session to the
+calling window; submit, cancel, complete-tool, export, delete, subscribe, and unsubscribe reject
+foreign-window sessions. Child sessions are bound to the parent window when `subagent.started` is
+observed; the host subscribes each child channel from its own `after_seq = 0`, and the parent stream
+never mirrors child events. On window destruction call `cleanup_window` (stops subscription tasks and
+cancels active turns owned by the window); on application exit call `AgentState::shutdown` after
+stopping subscriptions. See [examples/tauri/](../examples/tauri/).
 
-## Destruction checklist
+## Destruction and lifecycle checklist
 
-1. Stop submitting and cancel active turns you want to drain to terminal events.
-2. Close/unsubscribe every event stream (releases the single consumer cursor).
-3. Call `runtime.shutdown()` (idempotent; wakes poll/backpressure waiters and reaps the manager thread).
-4. Drop runtime/session/stream wrappers. Never race close/free with an in-flight poll on the same handle.
+1. Stop submitting new turns and cancel active turns you want to drain to terminal events.
+2. Close or unsubscribe every event stream (releases the single consumer cursor). For Node, call
+   `iterator.return()` or `runtime.shutdown()`. For Qt, wait for `closed()` after `shutdown()`. For
+   Tauri, await `cleanup_window` / `AgentState::shutdown`.
+3. Call `runtime.shutdown()` (idempotent; stops accepting work, cancels sessions, wakes poll/backpressure
+   waiters, and reaps the manager thread).
+4. Release runtime/session/stream wrappers. In the C ABI, never race close/free against an in-flight
+   poll on the same handle; wait for the poll call to return before closing the stream and freeing the
+   runtime. Free output strings with the matching free function exactly once.
+
+## Related documentation
+
+- [Architecture](architecture.md)
+- [Sessions and events](sessions-and-events.md)
+- [Providers](providers.md)
+- [Tools and extensions](tools-and-extensions.md)
+- [Observability](observability.md)
+- [Documentation index](README.md)
