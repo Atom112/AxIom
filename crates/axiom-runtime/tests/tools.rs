@@ -11,7 +11,7 @@ use axiom_core::{
 use serde_json::{Value, json};
 use support::*;
 
-async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {
+async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<Arc<axiom_core::Event>> {
     let mut out = Vec::new();
     loop {
         let event = pump.next(timeout).await;
@@ -320,7 +320,7 @@ async fn cancel_waiting_host_tool_and_late_completion_rejected() {
     let (mut events, trigger) = pump
         .next_where(Duration::from_secs(3), |e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
         .await;
-    let invocation_id = match trigger.kind {
+    let invocation_id = match &trigger.kind {
         EventKind::ToolInvocationRequested(d) => d.invocation_id,
         _ => unreachable!(),
     };

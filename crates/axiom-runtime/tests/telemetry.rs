@@ -141,7 +141,7 @@ fn spans_for_provider(capture: &Capture, provider_id: &str) -> (Option<SpanInfo>
     (Some(session), descendants)
 }
 
-async fn wait_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {
+async fn wait_terminal(pump: &mut Pump, timeout: Duration) -> Vec<Arc<axiom_core::Event>> {
     let mut events = Vec::new();
     loop {
         let event = pump.next(timeout).await;
@@ -292,7 +292,7 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
         .iter()
         .filter(|e| !matches!(e.kind, EventKind::Diagnostic(_)))
         .map(|e| {
-            let mut v = serde_json::to_value(e).unwrap();
+            let mut v = serde_json::to_value(&**e).unwrap();
             v.as_object_mut().unwrap().remove("seq");
             v.as_object_mut().unwrap().remove("ts_ms");
             v
@@ -364,7 +364,7 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
         .iter()
         .filter(|e| !matches!(e.kind, EventKind::Diagnostic(_)))
         .map(|e| {
-            let mut v = serde_json::to_value(e).unwrap();
+            let mut v = serde_json::to_value(&**e).unwrap();
             v.as_object_mut().unwrap().remove("seq");
             v.as_object_mut().unwrap().remove("ts_ms");
             v
@@ -390,7 +390,7 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
         .iter()
         .filter(|e| !matches!(e.kind, EventKind::Diagnostic(_)))
         .map(|e| {
-            let mut v = serde_json::to_value(e).unwrap();
+            let mut v = serde_json::to_value(&**e).unwrap();
             v.as_object_mut().unwrap().remove("seq");
             v.as_object_mut().unwrap().remove("ts_ms");
             // Ignore model/provider-id differences between the two runtimes.

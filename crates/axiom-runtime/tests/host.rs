@@ -19,7 +19,7 @@ use serde_json::json;
 use support::*;
 use tokio::sync::Notify;
 
-async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<axiom_core::Event> {
+async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<Arc<axiom_core::Event>> {
     let mut out = Vec::new();
     loop {
         let event = pump.next(timeout).await;
@@ -176,7 +176,7 @@ async fn run_host_tool_turn(
     session: &axiom_runtime::Session,
     pump: &mut Pump,
     provider: &ScriptedProvider,
-) -> Vec<axiom_core::Event> {
+) -> Vec<Arc<axiom_core::Event>> {
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
     session.submit(TurnInput { text: "go".into() }).unwrap();

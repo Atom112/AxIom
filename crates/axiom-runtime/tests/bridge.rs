@@ -1,5 +1,6 @@
 mod support;
 
+use std::sync::Arc;
 use std::time::Duration;
 
 use axiom_core::event::EventKind;
@@ -13,7 +14,7 @@ async fn next_matching(
     pump: &mut Pump,
     timeout: Duration,
     pred: impl Fn(&axiom_core::Event) -> bool,
-) -> (Vec<axiom_core::Event>, axiom_core::Event) {
+) -> (Vec<Arc<axiom_core::Event>>, Arc<axiom_core::Event>) {
     let deadline = tokio::time::Instant::now() + timeout;
     let mut all = Vec::new();
     loop {
@@ -31,8 +32,8 @@ async fn next_matching(
 async fn collect_terminal(
     pump: &mut Pump,
     timeout: Duration,
-    mut seen: Vec<axiom_core::Event>,
-) -> Vec<axiom_core::Event> {
+    mut seen: Vec<Arc<axiom_core::Event>>,
+) -> Vec<Arc<axiom_core::Event>> {
     loop {
         let event = pump.next(timeout).await;
         let done = is_terminal(&event);
@@ -46,7 +47,7 @@ async fn collect_terminal(
 async fn emit_recover(
     runtime: &axiom_runtime::Runtime,
     pump: &mut Pump,
-    events: &mut Vec<axiom_core::Event>,
+    events: &mut Vec<Arc<axiom_core::Event>>,
     req_id: RequestId,
     chunk: StreamChunk,
 ) -> bool {

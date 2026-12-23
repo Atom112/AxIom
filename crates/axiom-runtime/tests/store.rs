@@ -65,7 +65,7 @@ impl SessionStore for TestStore {
     }
 }
 
-async fn wait_terminal(pump: &mut Pump, timeout: Duration) -> axiom_core::Event {
+async fn wait_terminal(pump: &mut Pump, timeout: Duration) -> Arc<axiom_core::Event> {
     loop {
         let event = pump.next(timeout).await;
         if is_terminal(&event) {
@@ -74,7 +74,7 @@ async fn wait_terminal(pump: &mut Pump, timeout: Duration) -> axiom_core::Event 
     }
 }
 
-async fn wait_terminal_for(pump: &mut Pump, turn_id: axiom_core::TurnId, timeout: Duration) -> axiom_core::Event {
+async fn wait_terminal_for(pump: &mut Pump, turn_id: axiom_core::TurnId, timeout: Duration) -> Arc<axiom_core::Event> {
     loop {
         let event = pump.next(timeout).await;
         if is_terminal(&event) && event.turn_id == Some(turn_id) {

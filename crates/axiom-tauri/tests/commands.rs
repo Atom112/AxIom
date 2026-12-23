@@ -136,10 +136,13 @@ where F: FnMut() -> bool {
     check()
 }
 
-fn collect_sink() -> (Arc<Mutex<Vec<axiom_core::Event>>>, Arc<dyn Fn(Vec<axiom_core::Event>) -> std::result::Result<(), ()> + Send + Sync>) {
+fn collect_sink() -> (
+    Arc<Mutex<Vec<Arc<axiom_core::Event>>>>,
+    Arc<dyn Fn(Vec<Arc<axiom_core::Event>>) -> std::result::Result<(), ()> + Send + Sync>,
+) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let target = seen.clone();
-    let sink = Arc::new(move |batch: Vec<axiom_core::Event>| {
+    let sink = Arc::new(move |batch: Vec<Arc<axiom_core::Event>>| {
         target.lock().unwrap().extend(batch);
         Ok(())
     });
