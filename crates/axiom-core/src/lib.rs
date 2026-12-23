@@ -12,8 +12,9 @@ pub mod telemetry;
 pub mod traits;
 
 pub use config::{
-    AgentProfile, BridgeConfig, ProfileOverrides, ProviderConfig, ProviderKind, RetryConfig,
-    RuntimeConfig, SessionConfig, SpawnArgs, TurnInput, TurnPolicy,
+    AgentProfile, BridgeConfig, MAX_SESSION_CONTEXT_BYTES, MAX_TURN_INPUT_BYTES, ProfileOverrides,
+    ProviderConfig, ProviderKind, RetryConfig, RuntimeConfig, SessionConfig, SpawnArgs, TurnInput,
+    TurnPolicy,
 };
 pub use error::{AxiomError, ErrorCode, ProviderError, Result, ToolError};
 pub use event::{Event, EventBatch, EventKind};

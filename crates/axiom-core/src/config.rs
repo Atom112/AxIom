@@ -424,6 +424,12 @@ impl SessionConfig {
     }
 }
 
+/// Maximum accepted length of a turn input text, in bytes.
+pub const MAX_TURN_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum accepted length of the session-level context, in bytes.
+pub const MAX_SESSION_CONTEXT_BYTES: usize = 1024 * 1024;
+
 /// One user turn input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnInput {
@@ -435,6 +441,11 @@ impl TurnInput {
         if self.text.trim().is_empty() {
             return Err(AxiomError::invalid_argument(
                 "turn input text must not be blank",
+            ));
+        }
+        if self.text.len() > MAX_TURN_INPUT_BYTES {
+            return Err(AxiomError::invalid_argument(
+                "turn input exceeds maximum size",
             ));
         }
         Ok(())
