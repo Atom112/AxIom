@@ -2,7 +2,7 @@
 
 import type { AxiomEvent } from './events';
 import type { JsonObject, Message, ToolContext, ToolOutput, TurnInput, Usage } from './types';
-import type { Session } from './index';
+import type { AgentRuntime, Session } from './index';
 
 export type ActionRisk = 'read' | 'write' | 'destructive';
 
@@ -64,12 +64,14 @@ export class ControlledSession {
   private readonly outcomes = new Map<number, TurnOutcome>();
   private readonly waiters = new Map<number, (outcome: TurnOutcome) => void>();
   private iterator: AsyncIterator<AxiomEvent> | null = null;
+  private readonly childPumps = new Map<number, AsyncIterableIterator<AxiomEvent>>();
   private pumpStarted = false;
   private pumpPromise: Promise<void> | null = null;
   private closed = false;
 
   constructor(
     private readonly session: Session,
+    private readonly runtime: AgentRuntime,
     private readonly native: NativeControlRuntime,
     private readonly actions: ActionRegistry,
     private readonly options: ControlOptions = {},
@@ -103,8 +105,37 @@ export class ControlledSession {
       }
     }
     this.recordTerminal(event);
+    if (event.type === 'subagent.started') {
+      const childId = event.data.child_session_id;
+      if (!this.closed && !this.childPumps.has(childId)) {
+        const childSession = this.runtime.session(childId);
+        const iterator = childSession.events(0);
+        this.childPumps.set(childId, iterator);
+        void this.pumpChild(iterator);
+      }
+    } else if (event.type === 'subagent.finished') {
+      this.childPumps.delete(event.data.child_session_id);
+    }
     if (event.type === 'tool.invocation_requested') {
       void this.handleToolInvocation(event);
+    }
+  }
+
+  private async pumpChild(iterator: AsyncIterableIterator<AxiomEvent>): Promise<void> {
+    try {
+      for await (const event of iterator) {
+        if (this.closed) break;
+        this.dispatch(event);
+        if (
+          event.type === 'turn.completed'
+          || event.type === 'turn.failed'
+          || event.type === 'turn.cancelled'
+        ) {
+          break;
+        }
+      }
+    } catch {
+      // Child stream errors (e.g. child session deleted) end the pump silently.
     }
   }
 
@@ -267,6 +298,17 @@ export class ControlledSession {
         await iterator.return();
       } catch {
         // ignore close errors during teardown
+      }
+    }
+    const childIterators = [...this.childPumps.values()];
+    this.childPumps.clear();
+    for (const childIterator of childIterators) {
+      if (typeof childIterator.return === 'function') {
+        try {
+          await childIterator.return();
+        } catch {
+          // ignore close errors during teardown
+        }
       }
     }
   }

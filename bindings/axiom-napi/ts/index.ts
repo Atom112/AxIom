@@ -282,7 +282,7 @@ export class AgentRuntime {
     options: ControlOptions = {},
   ): Promise<ControlledSession> {
     const session = await this.createSession(config);
-    return new ControlledSession(session, this.native, this.actions, options);
+    return new ControlledSession(session, this, this.native, this.actions, options);
   }
 
   session(id: number): Session {
