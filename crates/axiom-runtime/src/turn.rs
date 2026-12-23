@@ -15,8 +15,8 @@ use axiom_core::{
     PromptSource, ProviderError, RequestId, Role, StreamChunk, Tool, ToolCall, ToolContext,
     ToolOutput, ToolProvider, ToolSpec, TurnContext, TurnHook, TurnId, Usage,
 };
-use futures::stream::{self, StreamExt};
 use futures::FutureExt;
+use futures::stream::{self, StreamExt};
 use serde_json::{Map, Value};
 use tokio::sync::oneshot;
 use tokio_util::sync::CancellationToken;
@@ -76,8 +76,7 @@ async fn run_turn(inner: Arc<RuntimeInner>, session: Arc<SessionState>, req: Tur
         &session.profile.provider_id,
         &session.profile.model,
     );
-    let turn_span =
-        crate::telemetry::turn_span(&session_span, session.id.get(), turn_id.get());
+    let turn_span = crate::telemetry::turn_span(&session_span, session.id.get(), turn_id.get());
     let end = run_turn_inner(&inner, &session, req, &turn_span)
         .instrument(turn_span.clone())
         .await;
@@ -113,7 +112,13 @@ async fn run_turn(inner: Arc<RuntimeInner>, session: Arc<SessionState>, req: Tur
         }
         TurnEnd::Failed(error) => {
             crate::invocation::fail_turn_cleanup(&inner, &session, turn_id).await;
-            let _ = crate::session::emit_turn_terminal(&inner, &session, turn_id, make_turn_failed(error.clone())).await;
+            let _ = crate::session::emit_turn_terminal(
+                &inner,
+                &session,
+                turn_id,
+                make_turn_failed(error.clone()),
+            )
+            .await;
             inner.log(
                 DiagnosticLevel::Warn,
                 "axiom.turn",
@@ -129,7 +134,13 @@ async fn run_turn(inner: Arc<RuntimeInner>, session: Arc<SessionState>, req: Tur
         }
         TurnEnd::Cancelled => {
             cancel_turn_cleanup(&inner, &session, turn_id).await;
-            let _ = crate::session::emit_turn_terminal(&inner, &session, turn_id, make_turn_cancelled(turn_id)).await;
+            let _ = crate::session::emit_turn_terminal(
+                &inner,
+                &session,
+                turn_id,
+                make_turn_cancelled(turn_id),
+            )
+            .await;
             inner.log(
                 DiagnosticLevel::Info,
                 "axiom.turn",
@@ -148,7 +159,13 @@ async fn run_turn(inner: Arc<RuntimeInner>, session: Arc<SessionState>, req: Tur
 async fn handle_panic(inner: &Arc<RuntimeInner>, session: &Arc<SessionState>, turn_id: TurnId) {
     crate::invocation::fail_turn_cleanup(inner, session, turn_id).await;
     let error = AxiomError::internal("turn task panicked");
-    let _ = crate::session::emit_turn_terminal(inner, session, turn_id, make_turn_failed(error.clone())).await;
+    let _ = crate::session::emit_turn_terminal(
+        inner,
+        session,
+        turn_id,
+        make_turn_failed(error.clone()),
+    )
+    .await;
     inner.log(
         DiagnosticLevel::Error,
         "axiom.turn",
@@ -202,10 +219,7 @@ async fn emit_terminal_checked(state: &TurnState<'_>, kind: EventKind) -> Result
     }
 }
 
-async fn with_cancel<F, T>(
-    cancel: &CancellationToken,
-    future: F,
-) -> Result<T, TurnEnd>
+async fn with_cancel<F, T>(cancel: &CancellationToken, future: F) -> Result<T, TurnEnd>
 where
     F: std::future::Future<Output = axiom_core::Result<T>>,
 {
@@ -243,7 +257,10 @@ async fn run_turn_inner(
         [
             ("session_id", Value::from(session.id.get())),
             ("turn_id", Value::from(turn_id.get())),
-            ("provider_id", Value::from(session.profile.provider_id.clone())),
+            (
+                "provider_id",
+                Value::from(session.profile.provider_id.clone()),
+            ),
             ("model", Value::from(session.profile.model.clone())),
         ],
     );
@@ -377,12 +394,8 @@ async fn run_turn_inner(
     let max_iterations = state.profile.max_iterations;
     let mut iteration: u32 = 1;
     loop {
-        let iter_span = crate::telemetry::iteration_span(
-            turn_span,
-            session.id.get(),
-            turn_id.get(),
-            iteration,
-        );
+        let iter_span =
+            crate::telemetry::iteration_span(turn_span, session.id.get(), turn_id.get(), iteration);
         let outcome = match run_iteration(&mut state, iteration, &iter_span)
             .instrument(iter_span.clone())
             .await
@@ -531,10 +544,11 @@ async fn run_iteration(
             Err(AttemptFailure::Retry { error, emitted_any }) => {
                 if !emitted_any {
                     let next_retry_no = retries_done + 1;
-                    if let Some(delay) = state
-                        .inner
-                        .retry
-                        .delay(&error, next_retry_no, jitter_unit())
+                    if let Some(delay) =
+                        state
+                            .inner
+                            .retry
+                            .delay(&error, next_retry_no, jitter_unit())
                     {
                         retries_done = next_retry_no;
                         let delay_ms = delay.as_millis().min(u64::MAX as u128) as u64;
@@ -548,10 +562,7 @@ async fn run_iteration(
                             let mut fields = Map::new();
                             fields.insert("attempt".into(), Value::from(retries_done));
                             fields.insert("delay_ms".into(), Value::from(delay_ms));
-                            fields.insert(
-                                "error_code".into(),
-                                Value::from(ProviderError::CODE),
-                            );
+                            fields.insert("error_code".into(), Value::from(ProviderError::CODE));
                             fields.insert(
                                 "provider_id".into(),
                                 Value::from(state.profile.provider_id.clone()),
@@ -583,7 +594,10 @@ async fn run_iteration(
                                 ("session_id", Value::from(state.session.id.get())),
                                 ("turn_id", Value::from(state.turn_id.get())),
                                 ("iteration", Value::from(iteration)),
-                                ("provider_id", Value::from(state.profile.provider_id.clone())),
+                                (
+                                    "provider_id",
+                                    Value::from(state.profile.provider_id.clone()),
+                                ),
                                 ("model", Value::from(state.profile.model.clone())),
                                 ("attempt", Value::from(retries_done)),
                                 ("delay_ms", Value::from(delay_ms)),
@@ -609,7 +623,10 @@ async fn run_iteration(
                         ("session_id", Value::from(state.session.id.get())),
                         ("turn_id", Value::from(state.turn_id.get())),
                         ("iteration", Value::from(iteration)),
-                        ("provider_id", Value::from(state.profile.provider_id.clone())),
+                        (
+                            "provider_id",
+                            Value::from(state.profile.provider_id.clone()),
+                        ),
                         ("model", Value::from(state.profile.model.clone())),
                         ("attempt", Value::from(attempt)),
                         ("error_code", Value::from(ProviderError::CODE)),
@@ -708,7 +725,10 @@ async fn run_provider_attempt(
             ("session_id", Value::from(state.session.id.get())),
             ("turn_id", Value::from(state.turn_id.get())),
             ("iteration", Value::from(iteration)),
-            ("provider_id", Value::from(state.profile.provider_id.clone())),
+            (
+                "provider_id",
+                Value::from(state.profile.provider_id.clone()),
+            ),
             ("model", Value::from(state.profile.model.clone())),
             ("attempt", Value::from(attempt)),
         ],
@@ -747,20 +767,17 @@ async fn run_provider_attempt(
                 provider_id: state.profile.provider_id.clone(),
                 request: request.clone(),
             });
-            if let Err(e) = emit_turn_event(
-                state.session,
-                state.turn_id,
-                event,
-                Some(state.cancel),
-            )
-            .await
+            if let Err(e) =
+                emit_turn_event(state.session, state.turn_id, event, Some(state.cancel)).await
             {
                 bridge::remove_bridge_request(&state.inner.bridge, req_id);
-                return Err(if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
-                    AttemptFailure::Cancelled
-                } else {
-                    AttemptFailure::Failed(e)
-                });
+                return Err(
+                    if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
+                        AttemptFailure::Cancelled
+                    } else {
+                        AttemptFailure::Failed(e)
+                    },
+                );
             }
             Ok(bridge::bridge_chunk_stream(
                 data_rx,
@@ -792,84 +809,84 @@ async fn run_provider_attempt(
             match next {
                 None => {
                     if assembler.finish_reason.is_none() {
-                        attempt_error = Some(ProviderError::new(
-                            "provider stream ended without finish",
-                        ));
+                        attempt_error =
+                            Some(ProviderError::new("provider stream ended without finish"));
                     }
                     break;
                 }
-                Some(Ok(chunk)) => {
-                    emitted_any = true;
-                    match chunk {
-                        StreamChunk::TextDelta { delta } => {
-                            assembler.text.push_str(&delta);
-                            let kind = make_text_delta(delta);
-                            match emit_turn_event(
-                                state.session,
-                                state.turn_id,
-                                kind,
-                                Some(state.cancel),
-                            )
-                            .await
-                            {
-                                Ok(_) => {}
-                                Err(e) => {
-                                    drop(chunk_stream);
-                                    if let Some(id) = bridge_req_id {
-                                        bridge::remove_bridge_request(&state.inner.bridge, id);
-                                    }
-                                    return Err(if e.code == ErrorCode::Cancelled
-                                        || state.cancel.is_cancelled()
+                Some(Ok(chunk)) => match chunk {
+                    StreamChunk::TextDelta { delta } => {
+                        emitted_any = true;
+                        assembler.text.push_str(&delta);
+                        let kind = make_text_delta(delta);
+                        match emit_turn_event(
+                            state.session,
+                            state.turn_id,
+                            kind,
+                            Some(state.cancel),
+                        )
+                        .await
+                        {
+                            Ok(_) => {}
+                            Err(e) => {
+                                drop(chunk_stream);
+                                if let Some(id) = bridge_req_id {
+                                    bridge::remove_bridge_request(&state.inner.bridge, id);
+                                }
+                                return Err(
+                                    if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled()
                                     {
                                         AttemptFailure::Cancelled
                                     } else {
                                         AttemptFailure::Failed(e)
-                                    });
-                                }
+                                    },
+                                );
                             }
-                        }
-                        StreamChunk::ReasoningDelta { delta } => {
-                            let kind = make_reasoning_delta(delta);
-                            match emit_turn_event(
-                                state.session,
-                                state.turn_id,
-                                kind,
-                                Some(state.cancel),
-                            )
-                            .await
-                            {
-                                Ok(_) => {}
-                                Err(e) => {
-                                    drop(chunk_stream);
-                                    if let Some(id) = bridge_req_id {
-                                        bridge::remove_bridge_request(&state.inner.bridge, id);
-                                    }
-                                    return Err(if e.code == ErrorCode::Cancelled
-                                        || state.cancel.is_cancelled()
-                                    {
-                                        AttemptFailure::Cancelled
-                                    } else {
-                                        AttemptFailure::Failed(e)
-                                    });
-                                }
-                            }
-                        }
-                        StreamChunk::ToolCallDelta {
-                            index,
-                            id,
-                            name,
-                            arguments_delta,
-                        } => assembler.apply_tool_delta(index, id, name, arguments_delta),
-                        StreamChunk::Usage { usage } => assembler.usage = Some(usage),
-                        StreamChunk::Finish { reason } => {
-                            assembler.finish_reason = Some(reason);
-                            break;
-                        }
-                        StreamChunk::AnthropicBlocks(blocks) => {
-                            assembler.anthropic_blocks = Some(blocks);
                         }
                     }
-                }
+                    StreamChunk::ReasoningDelta { delta } => {
+                        emitted_any = true;
+                        let kind = make_reasoning_delta(delta);
+                        match emit_turn_event(
+                            state.session,
+                            state.turn_id,
+                            kind,
+                            Some(state.cancel),
+                        )
+                        .await
+                        {
+                            Ok(_) => {}
+                            Err(e) => {
+                                drop(chunk_stream);
+                                if let Some(id) = bridge_req_id {
+                                    bridge::remove_bridge_request(&state.inner.bridge, id);
+                                }
+                                return Err(
+                                    if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled()
+                                    {
+                                        AttemptFailure::Cancelled
+                                    } else {
+                                        AttemptFailure::Failed(e)
+                                    },
+                                );
+                            }
+                        }
+                    }
+                    StreamChunk::ToolCallDelta {
+                        index,
+                        id,
+                        name,
+                        arguments_delta,
+                    } => assembler.apply_tool_delta(index, id, name, arguments_delta),
+                    StreamChunk::Usage { usage } => assembler.usage = Some(usage),
+                    StreamChunk::Finish { reason } => {
+                        assembler.finish_reason = Some(reason);
+                        break;
+                    }
+                    StreamChunk::AnthropicBlocks(blocks) => {
+                        assembler.anthropic_blocks = Some(blocks);
+                    }
+                },
                 Some(Err(error)) => {
                     if state.cancel.is_cancelled() {
                         if let Some(id) = bridge_req_id {
@@ -888,10 +905,7 @@ async fn run_provider_attempt(
     }
 
     if let Some(error) = attempt_error {
-        return Err(AttemptFailure::Retry {
-            error,
-            emitted_any,
-        });
+        return Err(AttemptFailure::Retry { error, emitted_any });
     }
     let usage = assembler.usage.unwrap_or_default();
     Ok((assembler, usage))
@@ -963,11 +977,8 @@ async fn run_tool_phase(
         };
         let mut short_circuit: Option<ToolOutput> = None;
         for hook in &state.hooks {
-            let hook_result = with_cancel(
-                state.cancel,
-                hook.on_tool_call(&tool_ctx, &mut call_mut),
-            )
-            .await;
+            let hook_result =
+                with_cancel(state.cancel, hook.on_tool_call(&tool_ctx, &mut call_mut)).await;
             let hook_result = match hook_result {
                 Ok(r) => r,
                 Err(end) => return Err(end),
@@ -1079,9 +1090,9 @@ async fn run_tool_phase(
 
     let mut tool_messages = Vec::with_capacity(n);
     for (pos, call) in tool_calls.iter().enumerate() {
-        let output = results[pos].take().ok_or_else(|| {
-            TurnEnd::Failed(AxiomError::internal("tool result was not produced"))
-        })?;
+        let output = results[pos]
+            .take()
+            .ok_or_else(|| TurnEnd::Failed(AxiomError::internal("tool result was not produced")))?;
         let serialized = serde_json::to_string(&output)
             .map_err(|_| TurnEnd::Failed(AxiomError::internal("failed to serialize ToolOutput")))?;
         tool_messages.push(Message {
@@ -1172,8 +1183,7 @@ async fn execute_prepared(
                     arguments: prepared.call.arguments.clone(),
                 });
                 if let Err(e) =
-                    emit_turn_event(state.session, state.turn_id, event, Some(state.cancel))
-                        .await
+                    emit_turn_event(state.session, state.turn_id, event, Some(state.cancel)).await
                 {
                     state
                         .inner
@@ -1181,11 +1191,13 @@ async fn execute_prepared(
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&invocation_id);
-                    return Err(if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
-                        AxiomError::cancelled("cancelled")
-                    } else {
-                        e
-                    });
+                    return Err(
+                        if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
+                            AxiomError::cancelled("cancelled")
+                        } else {
+                            e
+                        },
+                    );
                 }
                 match rx.await {
                     Ok(output) => output,
@@ -1263,7 +1275,12 @@ async fn finish_commit(
             staged.clone()
         }
     };
-    match state.inner.store.append(state.session.id, &append_msgs).await {
+    match state
+        .inner
+        .store
+        .append(state.session.id, &append_msgs)
+        .await
+    {
         Ok(()) => {
             {
                 let mut st = state
@@ -1295,4 +1312,3 @@ async fn finish_commit(
         }
     }
 }
-
