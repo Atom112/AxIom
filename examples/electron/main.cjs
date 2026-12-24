@@ -22,6 +22,8 @@ let controlledDenialSeen = false;
 let controlledContextSeen = false;
 let readCalls = 0;
 let writeCalls = 0;
+let slowCalls = 0;
+let controlledCancellationSeen = false;
 const approvals = { allow: 0, deny: 0 };
 const smokeResults = { renderer: null, controlled: null }; // aggregated smoke verdicts
 let controlledSetup = null; // setupControlledSession() promise; awaited by the demo runners
@@ -42,6 +44,12 @@ async function emitWithRetry(requestId, chunk) {
     }
   }
 }
+
+const rootProfile = {
+  provider_id: 'script',
+  model: 'fixture',
+  tools: ['axiom_spawn_subagent', 'echo'],
+};
 
 const echoSpec = {
   name: 'echo',
@@ -103,7 +111,10 @@ async function handleProviderRequest(sessionId, data) {
 //   2: model calls write_note (write action, approved in smoke mode).
 //   3: model calls write_note again (denied by the approval handler in smoke mode); the model sees
 //      the permission_denied tool result.
-//   4: model acknowledges the denial with plain text and the turn completes.
+//   4: model calls slow_note (auto-allowed); its handler emits tool.progress and the smoke driver
+//      cancels the invocation, so the model sees a cancelled tool result.
+//   5: model acknowledges the denial and the cancelled invocation with plain text and the turn
+//      completes.
 // The session context ("controlled-context") must be present as a system message in request 1.
 async function handleControlledProviderRequest(data) {
   const request = data.request || {};
@@ -134,10 +145,17 @@ async function handleControlledProviderRequest(data) {
     await emitCall('call_write', 'write_note', { text: 'approved note' });
   } else if (controlledRequests === 3) {
     await emitCall('call_write_2', 'write_note', { text: 'denied note' });
+  } else if (controlledRequests === 4) {
+    await emitCall('call_slow', 'slow_note', {});
   } else {
-    // The model must have seen the permission_denied tool result from request 3.
+    // The model must have seen the permission_denied and cancelled tool results.
     controlledDenialSeen = messages.some(
       (m) => m.role === 'tool' && (m.content || []).some((p) => (p.text || '').includes('permission_denied')),
+    );
+    controlledCancellationSeen = messages.some(
+      (m) => m.role === 'tool'
+        && m.tool_call_id === 'call_slow'
+        && (m.content || []).some((p) => (p.text || '').includes('cancelled')),
     );
     await emitText('controlled-done');
   }
@@ -331,12 +349,47 @@ async function setupControlledSession() {
       return `wrote: ${args.text}`;
     },
   });
+  // Long-running read action: reports progress through ctx.progress and stops promptly when the
+  // invocation's signal aborts (cancelled by the smoke driver via cancelInvocation). The timer is
+  // only a fallback for the interactive UI path where nothing cancels the invocation.
+  await runtime.registerAction({
+    name: 'slow_note',
+    title: 'Slow note',
+    description: 'Slow note that reports progress until cancelled',
+    risk: 'read',
+    parameters: {
+      type: 'object',
+      properties: {},
+      additionalProperties: false,
+    },
+    execute: async (_args, ctx) => {
+      slowCalls += 1;
+      await ctx.progress('working');
+      await ctx.progress('still-working');
+      await new Promise((resolve) => {
+        if (ctx.signal.aborted) {
+          resolve();
+          return;
+        }
+        const timer = setTimeout(() => {
+          ctx.signal.removeEventListener('abort', onAbort);
+          resolve();
+        }, 2000);
+        const onAbort = () => {
+          clearTimeout(timer);
+          resolve();
+        };
+        ctx.signal.addEventListener('abort', onAbort);
+      });
+      return 'slow-done';
+    },
+  });
   controlledSession = await runtime.createControlledSession(
     {
       profile: {
         provider_id: 'script',
         model: 'fixture',
-        tools: ['read_note', 'write_note'],
+        tools: ['read_note', 'write_note', 'slow_note'],
       },
     },
     {
@@ -372,8 +425,73 @@ async function setupControlledSession() {
   await controlledSession.setContext('controlled-context');
 }
 
+async function runRestoreSmoke(failures) {
+  const originalInfo = (await runtime.listSessionInfos()).find(
+    (info) => info.session_id === rootSessionId,
+  );
+  if (!originalInfo) {
+    failures.push('root session missing from listSessionInfos');
+    return;
+  }
+  const messages = await runtime.session(rootSessionId).exportMessages();
+  if (messages.length === 0) failures.push('root session exported no messages');
+  const restoreRuntime = new AgentRuntime({ event_capacity: 4096 });
+  try {
+    await restoreRuntime.registerProviderBridge({ id: 'script' });
+    const restored = await restoreRuntime.restoreSession({
+      session_id: rootSessionId,
+      profile: originalInfo.profile,
+      messages,
+    });
+    if (restored.id !== rootSessionId) {
+      failures.push(`restored session id ${restored.id} != ${rootSessionId}`);
+    }
+    const restoredMessages = await restored.exportMessages();
+    if (JSON.stringify(restoredMessages) !== JSON.stringify(messages)) {
+      failures.push('restored messages differ from exported messages');
+    }
+    const restoredInfo = (await restoreRuntime.listSessionInfos()).find(
+      (info) => info.session_id === rootSessionId,
+    );
+    if (!restoredInfo) {
+      failures.push('restored session missing from listSessionInfos');
+    } else if (JSON.stringify(restoredInfo.profile) !== JSON.stringify(originalInfo.profile)) {
+      failures.push('restored profile differs from saved profile');
+    }
+  } finally {
+    await restoreRuntime.shutdown();
+  }
+}
+
 async function runControlledSmoke() {
-  const outcome = await controlledSession.run({ text: 'controlled demo' });
+  let slowProgressSeen = false;
+  let slowProgressBeforeCompletion = false;
+  let slowCancelRequested = false;
+  let slowCompleted = null;
+  let slowCancelError = null;
+  const unsubscribe = controlledSession.onEvent((event) => {
+    if (event.type === 'tool.progress' && event.data.tool_call_id === 'call_slow') {
+      if (event.data.delta === 'working') {
+        slowProgressSeen = true;
+        if (slowCompleted === null) slowProgressBeforeCompletion = true;
+        if (!slowCancelRequested) {
+          slowCancelRequested = true;
+          controlledSession.cancelInvocation(event.data.invocation_id).catch(reportFailure);
+        }
+      }
+    } else if (event.type === 'tool.completed' && event.data.tool_call_id === 'call_slow') {
+      slowCompleted = event.data;
+      if (event.data.is_error !== true || !event.data.error || event.data.error.code !== 'cancelled') {
+        slowCancelError = event.data;
+      }
+    }
+  });
+  let outcome;
+  try {
+    outcome = await controlledSession.run({ text: 'controlled demo' });
+  } finally {
+    unsubscribe();
+  }
   const failures = [];
   if (outcome.status !== 'completed') {
     failures.push(`outcome status ${outcome.status}`);
@@ -383,11 +501,23 @@ async function runControlledSmoke() {
   }
   if (!controlledContextSeen) failures.push('session context was not injected');
   if (!controlledDenialSeen) failures.push('model never saw the permission_denied tool result');
+  if (!controlledCancellationSeen) failures.push('model never saw the cancelled tool result');
   if (readCalls !== 1) failures.push(`read action calls: ${readCalls}`);
   if (writeCalls !== 1) failures.push(`write action calls: ${writeCalls}`);
+  if (slowCalls !== 1) failures.push(`slow action calls: ${slowCalls}`);
   if (approvals.allow !== 1) failures.push(`approved requests: ${approvals.allow}`);
   if (approvals.deny !== 1) failures.push(`denied requests: ${approvals.deny}`);
-  if (controlledRequests !== 4) failures.push(`provider requests: ${controlledRequests}`);
+  if (controlledRequests !== 5) failures.push(`provider requests: ${controlledRequests}`);
+  if (!slowProgressSeen) failures.push('slow_note tool.progress "working" was not observed');
+  if (!slowProgressBeforeCompletion) {
+    failures.push('tool.progress did not precede the slow_note completion');
+  }
+  if (!slowCancelRequested) failures.push('slow_note invocation was never cancelled');
+  if (!slowCompleted) failures.push('slow_note tool.completed was not observed');
+  else if (slowCancelError) {
+    failures.push(`slow_note completed without cancelled error: ${JSON.stringify(slowCancelError)}`);
+  }
+  await runRestoreSmoke(failures);
   smokeResults.controlled = failures.length
     ? { ok: false, error: failures.join('; ') }
     : { ok: true, error: null };
@@ -405,10 +535,7 @@ async function createWindow() {
     return args.text;
   });
   const session = await runtime.createSession({
-    profile: {
-      provider_id: 'script', model: 'fixture',
-      tools: ['axiom_spawn_subagent', 'echo'],
-    },
+    profile: rootProfile,
   });
   rootSessionId = session.id;
   owners.set(rootSessionId, -1); // assigned to the window after creation
