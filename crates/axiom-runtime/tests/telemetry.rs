@@ -6,7 +6,9 @@ use std::time::Duration;
 
 use async_trait::async_trait;
 use axiom_core::event::{DiagnosticLevel, EventKind};
-use axiom_core::{AxiomError, Message, PromptSource, Result, ToolOutput, TurnContext, TurnInput};
+use axiom_core::{
+    AxiomError, ContextBudget, Message, PromptSource, Result, ToolOutput, TurnContext, TurnInput,
+};
 use axiom_runtime::LogRecord;
 use serde_json::{Value, json};
 use support::*;
@@ -533,4 +535,101 @@ impl PushText for ScriptedProvider {
     fn push_or_default_text(&self, text: &str) {
         self.push(text_items(text, 1, 1));
     }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn trimmed_turn_diagnostic_and_log_fields_are_allow_listed_and_content_free() {
+    let sentinel = "SENTINEL-TELEMETRY-BUDGET-41d2";
+    let provider = ScriptedProvider::new("p-tele-budget");
+    let mut cfg = turn_config();
+    cfg.diagnostics = true;
+    let runtime = runtime_with(cfg);
+    runtime.register_provider(provider.clone()).unwrap();
+    let records: Arc<Mutex<Vec<LogRecord>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_records = records.clone();
+    runtime.set_log_sink(Some(Arc::new(move |record: &LogRecord| {
+        sink_records.lock().unwrap().push(record.clone());
+    })));
+    let mut prof = profile("p-tele-budget", "model-tele-budget");
+    prof.tools = Some(Vec::new());
+    prof.context_budget = Some(ContextBudget {
+        max_input_tokens: 50,
+    });
+    let initial = vec![
+        Message::user(format!("u1 {sentinel} {}", "o".repeat(300))),
+        Message::assistant(format!("a1 {sentinel} {}", "o".repeat(300))),
+        Message::user(format!("u2 {sentinel} {}", "o".repeat(300))),
+        Message::assistant(format!("a2 {sentinel} {}", "o".repeat(300))),
+        Message::user(format!("new {sentinel}")),
+        Message::assistant("new-a"),
+    ];
+    let sid = runtime
+        .create_session(axiom_core::SessionConfig {
+            profile: prof,
+            initial_messages: initial,
+        })
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(text_items("ok", 1, 1));
+    session
+        .submit(TurnInput {
+            text: format!("go {sentinel}"),
+        })
+        .unwrap();
+    let events = wait_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+
+    let captured = records.lock().unwrap().clone();
+    let trimmed: Vec<&LogRecord> = captured
+        .iter()
+        .filter(|r| r.target == "axiom.context_budget" && r.message == "history trimmed")
+        .collect();
+    assert_eq!(trimmed.len(), 1);
+    for (key, value) in &trimmed[0].fields {
+        assert!(
+            axiom_core::telemetry::is_allowed_field(key),
+            "field {key} not on allow-list"
+        );
+        if let Value::String(s) = value {
+            assert!(!s.contains(sentinel));
+        }
+    }
+    assert_eq!(trimmed[0].fields["dropped_messages"], json!(4));
+    assert_eq!(trimmed[0].fields["budget_tokens"], json!(50));
+    let record_json = serde_json::to_string(&trimmed[0].fields).unwrap();
+    assert!(!record_json.contains(sentinel));
+    for record in &captured {
+        let joined = format!(
+            "{} {} {}",
+            record.target,
+            record.message,
+            serde_json::to_string(&record.fields).unwrap()
+        );
+        assert!(!joined.contains(sentinel), "log record leaked content");
+    }
+
+    let diagnostic = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::Diagnostic(data) => Some(data.clone()),
+            _ => None,
+        })
+        .expect("trimmed turn emits a diagnostic when diagnostics = true");
+    assert_eq!(diagnostic.level, DiagnosticLevel::Info);
+    assert_eq!(diagnostic.target, "axiom.context_budget");
+    assert_eq!(diagnostic.message, "history trimmed");
+    for key in diagnostic.fields.keys() {
+        assert!(
+            axiom_core::telemetry::is_allowed_field(key),
+            "field {key} not on allow-list"
+        );
+    }
+    assert_eq!(diagnostic.fields["dropped_messages"], json!(4));
+    assert_eq!(diagnostic.fields["budget_tokens"], json!(50));
+    let diag_json = serde_json::to_string(&diagnostic.fields).unwrap();
+    assert!(!diag_json.contains(sentinel), "diagnostic leaked content");
 }

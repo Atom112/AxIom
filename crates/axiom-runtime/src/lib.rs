@@ -4,6 +4,7 @@
 //! and interact through session event streams and handle completions.
 
 mod bridge;
+mod budget;
 #[doc(hidden)]
 pub mod contract;
 mod event_bus;
