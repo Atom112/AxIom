@@ -344,12 +344,16 @@ internally and drives host actions and approvals:
   the runtime's `action_register`/`action_unregister` exports plus the JS handler map. Actions run on
   the JS thread; a thrown error becomes a failed `ToolOutput` (`internal`).
 - `options.approval` is an async `(request) => boolean` handler; `options.autoAllow` lists risks that
-  run without asking and defaults to `['read']`. These options register a runtime-owned `on_tool_call`
-  approval hook with `approval_policy`; the controlled session's pump answers the resulting
-  `hook.request`s through `hookRespond`. A gated action whose handler returns `false` or throws is
-  answered with a `permission_denied` / `denied by user` output (so the turn continues and the model
-  can adjust); a gated action with no handler is answered with `permission_denied` /
-  `approval required`. `close()` unregisters the session's hook.
+  run without asking and defaults to `['read']`. Controlled sessions share ONE runtime-owned
+  `on_tool_call` approval hook per `AgentRuntime` (registered with `auto_allow: []` on the first
+  controlled session and unregistered when the last one closes), so an action invocation emits a
+  single `hook.request` regardless of how many controlled sessions the runtime hosts. The
+  controlled session that owns the turn's session stream answers the request and applies its OWN
+  `autoAllow` policy before consulting its approval handler: auto-allowed risks are answered allow
+  without prompting; a gated action whose handler returns `false` or throws is answered with a
+  `permission_denied` / `denied by user` output (so the turn continues and the model can adjust); a
+  gated action with no handler is answered with `permission_denied` / `approval required`. `close()`
+  releases that session's claim on the shared hook.
 - Submit work with `await session.run(input)`, which resolves to the turn outcome
   (`completed`/`failed`/`cancelled`) instead of a turn ID; `submit` and `cancel` remain available for
   fire-and-forget flows. Stream UI updates through `onEvent(listener)` (returns an unsubscribe

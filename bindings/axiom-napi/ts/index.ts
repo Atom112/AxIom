@@ -266,6 +266,8 @@ export class Session {
 export class AgentRuntime {
   private readonly native: any;
   private readonly actions = new ActionRegistry();
+  private approvalHookId: number | null = null;
+  private readonly approvalHookUsers = new Set<object>();
 
   constructor(config: RuntimeConfig = {}) {
     const binding = loadNative();
@@ -371,6 +373,43 @@ export class AgentRuntime {
 
   async hookRespond(requestId: number, response: HookResponse): Promise<void> {
     callNative(() => this.native.hookRespond(requestId, response));
+  }
+
+  /**
+   * Internal: claims the shared controlled-session approval hook. One
+   * `on_tool_call` hook is registered per runtime and gates every registered
+   * action; the answering ControlledSession applies its own `autoAllow` policy.
+   */
+  registerControlledApprovalHook(user: object): void {
+    if (this.approvalHookUsers.has(user)) return;
+    this.approvalHookUsers.add(user);
+    if (this.approvalHookId !== null) return;
+    try {
+      this.approvalHookId = callNative<number>(() =>
+        this.native.registerHook({
+          kind: 'on_tool_call',
+          approval_policy: { auto_allow: [] },
+        }),
+      );
+    } catch (err) {
+      this.approvalHookUsers.delete(user);
+      throw err;
+    }
+  }
+
+  /** Internal: releases a claim; unregisters the shared hook when the last session closes. */
+  async releaseControlledApprovalHook(user: object): Promise<void> {
+    if (!this.approvalHookUsers.delete(user)) return;
+    if (this.approvalHookUsers.size > 0) return;
+    const hookId = this.approvalHookId;
+    this.approvalHookId = null;
+    if (hookId !== null) {
+      try {
+        await this.unregisterHook(hookId);
+      } catch {
+        // ignore teardown errors
+      }
+    }
   }
 
   async registerProviderBridge(config: BridgeConfig): Promise<void> {

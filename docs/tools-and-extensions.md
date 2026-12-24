@@ -178,8 +178,10 @@ traits above directly; every ABI-based host uses the same runtime path:
   the UI thread or a worker.
 
 Host bindings are thin wrappers over these exports: Node exposes `AgentRuntime.registerHook`,
-`unregisterHook`, `hookRespond` and drives `ControlledSession` approvals through the runtime hook
-bridge; Qt exposes `AxiomClient.registerHook`, `unregisterHook`, `respondHook`, and the
+`unregisterHook`, `hookRespond`; all `ControlledSession`s on one `AgentRuntime` share a single
+runtime-owned approval hook (registered on the first session, unregistered when the last closes),
+and the session answering a `hook.request` applies its own `autoAllow` policy before consulting its
+approval handler. Qt exposes `AxiomClient.registerHook`, `unregisterHook`, `respondHook`, and the
 `hookRequested` signal, with `registerAction`/`setInteractiveApproval`/`resolveApproval`/
 `approvalRequested` kept as aliases over the same path. See [embedding.md](embedding.md). When
 interactive approval is off, Qt write/destructive actions are denied with `permission_denied` and

@@ -77,7 +77,7 @@ export class ControlledSession {
   private pumpStarted = false;
   private pumpPromise: Promise<void> | null = null;
   private closed = false;
-  private hookId: number | null = null;
+  private hookClaimed = false;
 
   constructor(
     private readonly session: Session,
@@ -89,13 +89,11 @@ export class ControlledSession {
     this.id = session.id;
   }
 
-  /** Registers the runtime-owned approval hook for this controlled session. */
+  /** Claims the runtime's shared controlled-session approval hook. */
   async initialize(): Promise<void> {
-    if (this.hookId !== null) return;
-    this.hookId = await this.runtime.registerHook({
-      kind: 'on_tool_call',
-      approval_policy: { auto_allow: this.options.autoAllow ?? ['read'] },
-    });
+    if (this.hookClaimed) return;
+    this.runtime.registerControlledApprovalHook(this);
+    this.hookClaimed = true;
   }
 
   private ensurePump(): void {
@@ -203,26 +201,39 @@ export class ControlledSession {
     }
   }
 
+  private async denyHookSafe(requestId: number, message: string): Promise<void> {
+    await this.hookRespondSafe(requestId, {
+      result: {
+        output: {
+          is_error: true,
+          error: { code: 'permission_denied', message },
+        },
+      },
+    });
+  }
+
   private async handleHookRequest(
     event: Extract<AxiomEvent, { type: 'hook.request' }>,
   ): Promise<void> {
-    if (this.closed) return;
     const data = event.data;
     if (data.kind !== 'on_tool_call') return;
     const payload = data.payload;
     const call = payload.call;
     const approval = payload.approval;
+    // Plain on_tool_call requests (no approval metadata) are owned by other hook users.
     if (!call || !approval) return;
+    if (this.closed) {
+      await this.denyHookSafe(data.request_id, 'denied by user');
+      return;
+    }
+    const autoAllow = this.options.autoAllow ?? ['read'];
+    if (autoAllow.includes(approval.risk)) {
+      await this.hookRespondSafe(data.request_id, { result: {} });
+      return;
+    }
     const approvalHandler = this.options.approval;
     if (!approvalHandler) {
-      await this.hookRespondSafe(data.request_id, {
-        result: {
-          output: {
-            is_error: true,
-            error: { code: 'permission_denied', message: 'approval required' },
-          },
-        },
-      });
+      await this.denyHookSafe(data.request_id, 'approval required');
       return;
     }
     let allowed = false;
@@ -240,18 +251,14 @@ export class ControlledSession {
     } catch {
       allowed = false;
     }
-    if (this.closed) return;
+    if (this.closed) {
+      await this.denyHookSafe(data.request_id, 'denied by user');
+      return;
+    }
     if (allowed) {
       await this.hookRespondSafe(data.request_id, { result: {} });
     } else {
-      await this.hookRespondSafe(data.request_id, {
-        result: {
-          output: {
-            is_error: true,
-            error: { code: 'permission_denied', message: 'denied by user' },
-          },
-        },
-      });
+      await this.denyHookSafe(data.request_id, 'denied by user');
     }
   }
 
@@ -358,14 +365,9 @@ export class ControlledSession {
         }
       }
     }
-    const hookId = this.hookId;
-    this.hookId = null;
-    if (hookId !== null) {
-      try {
-        await this.runtime.unregisterHook(hookId);
-      } catch {
-        // ignore unregister errors during teardown
-      }
+    if (this.hookClaimed) {
+      this.hookClaimed = false;
+      await this.runtime.releaseControlledApprovalHook(this);
     }
   }
 }

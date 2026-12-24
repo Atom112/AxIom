@@ -495,3 +495,136 @@ test('thrown approval handler answers deny rather than failing the turn', async 
   await session.close();
   await rt.shutdown();
 });
+
+test('shared approval hook across multiple controlled sessions prompts once', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  let calls = 0;
+  await rt.registerAction({
+    name: 'echo',
+    title: 'Echo file',
+    risk: 'write',
+    description: 'Echo',
+    parameters: echoSchema.parameters,
+    execute: async (args) => {
+      calls += 1;
+      return `done-${calls}-${args.text}`;
+    },
+  });
+  const driveToolTurn = (responseText) => (event) => {
+    if (event.type !== 'provider.request') return;
+    const rid = event.data.request_id;
+    const messages = event.data.request.messages || [];
+    const lastRole = messages.length > 0 ? messages[messages.length - 1].role : '';
+    void (async () => {
+      if (lastRole === 'user') {
+        await rt.providerEmit(rid, {
+          type: 'tool_call_delta',
+          index: 0,
+          id: `call_${rid}`,
+          name: 'echo',
+          arguments_delta: JSON.stringify({ text: 'hi' }),
+        });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await rt.providerComplete(rid);
+      } else {
+        await rt.providerEmit(rid, { type: 'text_delta', delta: responseText });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await rt.providerComplete(rid);
+      }
+    })();
+  };
+  let approvalsA = 0;
+  let approvalsB = 0;
+  const eventsA = [];
+  const eventsB = [];
+  const sessionA = await rt.createControlledSession(
+    { profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] } },
+    {
+      approval: async () => {
+        approvalsA += 1;
+        return false;
+      },
+    },
+  );
+  sessionA.onEvent((event) => eventsA.push(event));
+  const sessionB = await rt.createControlledSession(
+    { profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] } },
+    {
+      approval: async (request) => {
+        approvalsB += 1;
+        assert.equal(request.tool_name, 'echo');
+        return true;
+      },
+    },
+  );
+  const driverB = driveToolTurn('done');
+  sessionB.onEvent((event) => {
+    eventsB.push(event);
+    driverB(event);
+  });
+
+  const first = await sessionB.run({ text: 'go' });
+  assert.equal(first.status, 'completed');
+  assert.equal(approvalsB, 1);
+  assert.equal(approvalsA, 0);
+  assert.equal(calls, 1);
+  assert.equal(eventsB.filter((e) => e.type === 'hook.request').length, 1);
+  assert.equal(eventsA.filter((e) => e.type === 'hook.request').length, 0);
+  const completedB = eventsB.find((e) => e.type === 'tool.completed');
+  assert.ok(completedB);
+  assert.equal(completedB.data.is_error, false);
+  assert.equal(completedB.data.result, 'done-1-hi');
+
+  // Closing one controlled session keeps the shared hook for the remaining one.
+  await sessionA.close();
+  const second = await sessionB.run({ text: 'again' });
+  assert.equal(second.status, 'completed');
+  assert.equal(approvalsB, 2);
+  assert.equal(calls, 2);
+  assert.equal(eventsB.filter((e) => e.type === 'hook.request').length, 2);
+
+  // Closing the last controlled session unregisters the shared hook: an action on a
+  // plain (non-controlled) session is no longer gated and emits no hook.request.
+  await sessionB.close();
+  const plain = await rt.createSession({
+    profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] },
+  });
+  const plainEvents = [];
+  let toolInvoked = false;
+  await plain.submit({ text: 'go' });
+  for await (const event of plain.events()) {
+    plainEvents.push(event);
+    if (event.type === 'provider.request') {
+      const rid = event.data.request_id;
+      const messages = event.data.request.messages || [];
+      const lastRole = messages.length > 0 ? messages[messages.length - 1].role : '';
+      if (lastRole === 'user') {
+        await rt.providerEmit(rid, {
+          type: 'tool_call_delta',
+          index: 0,
+          id: 'call_plain',
+          name: 'echo',
+          arguments_delta: JSON.stringify({ text: 'raw' }),
+        });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await rt.providerComplete(rid);
+      } else {
+        await rt.providerEmit(rid, { type: 'text_delta', delta: 'plain-done' });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await rt.providerComplete(rid);
+      }
+    } else if (event.type === 'tool.invocation_requested') {
+      toolInvoked = true;
+      await rt.completeTool(event.data.invocation_id, { is_error: false, result: 'raw-ok' });
+    } else if (event.type === 'turn.completed') {
+      break;
+    } else if (event.type === 'turn.failed') {
+      throw new Error(`plain turn failed: ${JSON.stringify(event.data.error)}`);
+    }
+  }
+  assert.equal(toolInvoked, true);
+  assert.equal(plainEvents.filter((e) => e.type === 'hook.request').length, 0);
+  assert.equal(calls, 2);
+  await rt.shutdown();
+});
