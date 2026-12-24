@@ -863,12 +863,13 @@ async fn cancel_invocation_errors() {
     runtime
         .complete_tool(inv, ToolOutput::success("A"))
         .unwrap();
-    let cancel_result = runtime.cancel_invocation(sid, inv);
-    let cancel_ok = match cancel_result {
-        Ok(()) => true,
-        Err(e) if e.code == ErrorCode::NotFound => false,
+    // Accept both legal orderings: the cancel fired the token first (Ok) or the driver
+    // already consumed the submitted result and cleared the active entry (not_found).
+    match runtime.cancel_invocation(sid, inv) {
+        Ok(()) => {}
+        Err(e) if e.code == ErrorCode::NotFound => {}
         Err(e) => panic!("unexpected cancel error: {e:?}"),
-    };
+    }
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let completed: Vec<_> = events
         .iter()
