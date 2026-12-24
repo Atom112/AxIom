@@ -6,6 +6,7 @@ use axiom_core::event::{
     EventKind, SubagentFinishedData, SubagentFinishedStatus, ToolCompletedData,
 };
 use axiom_core::{ErrorCode, InvocationId, SessionId, ToolOutput, TurnId};
+use tokio_util::sync::CancellationToken;
 
 use crate::runtime::SubagentLink;
 use crate::runtime::{ActiveInvocation, RuntimeInner};
@@ -17,6 +18,8 @@ pub(crate) fn register_active(
     session_id: SessionId,
     turn_id: TurnId,
     tool_call_id: String,
+    cancel: CancellationToken,
+    is_host: bool,
 ) {
     inner
         .active_invocations
@@ -28,6 +31,8 @@ pub(crate) fn register_active(
                 session_id,
                 turn_id,
                 tool_call_id,
+                cancel,
+                is_host,
             },
         );
 }
