@@ -73,3 +73,24 @@ export interface AgentProfile {
 export interface SessionConfig { profile: AgentProfile; initial_messages?: Message[]; }
 export interface SessionRestore { session_id: number; profile: AgentProfile; messages: Message[]; }
 export interface SessionInfo { session_id: number; profile: AgentProfile; }
+
+export type HookKind =
+  | 'prompt_source'
+  | 'before_iteration'
+  | 'on_tool_call'
+  | 'after_iteration'
+  | 'tool_provider';
+export type ActionRisk = 'read' | 'write' | 'destructive';
+export interface ApprovalPolicyConfig { auto_allow?: ActionRisk[]; }
+export interface HookConfig { kind: HookKind; approval_policy?: ApprovalPolicyConfig; }
+export interface ActionConfig { tool: ToolSpec; title?: string; risk: ActionRisk; }
+export interface HookRequestPayload {
+  invocation_id?: number;
+  tool_call_id?: string;
+  call?: { id: string; name: string; arguments: JsonObject };
+  approval?: { title: string; risk: ActionRisk };
+}
+export interface HookResponse {
+  result?: unknown;
+  error?: { code: string; message: string };
+}

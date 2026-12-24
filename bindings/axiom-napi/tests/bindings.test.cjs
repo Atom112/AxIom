@@ -441,3 +441,102 @@ test('tool progress and per-invocation cancel keep the turn running', async () =
   assert.equal(messages[messages.length - 1].content[0].text, 'done');
   await rt.shutdown();
 });
+
+test('host hooks deliver hook.request and accept out-of-band responses', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  await rt.registerHostTool(echoSpec);
+  const promptHook = await rt.registerHook({ kind: 'prompt_source' });
+  const toolHook = await rt.registerHook({ kind: 'on_tool_call' });
+  assert.ok(promptHook > 0 && toolHook > promptHook);
+  await assert.rejects(
+    () => rt.registerHook({ kind: 'before_iteration' }),
+    (e) => e.code === 'invalid_argument',
+  );
+  await assert.rejects(
+    () => rt.registerHook({ kind: 'on_tool_call', approval_policy: {}, extra: 1 }),
+    (e) => e.code === 'invalid_argument',
+  );
+  const session = await rt.createSession({
+    profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] },
+  });
+  const events = [];
+  const hookKinds = [];
+  let requests = 0;
+  let invocationArgs = null;
+  await session.submit({ text: 'go' });
+  for await (const event of session.events()) {
+    events.push(event);
+    if (event.type === 'provider.request') {
+      requests += 1;
+      const rid = event.data.request_id;
+      if (requests === 1) {
+        const system = event.data.request.messages.find((m) => m.role === 'system');
+        assert.equal(system.content[0].text, 'NODE-SYS');
+        await rt.providerEmit(rid, {
+          type: 'tool_call_delta',
+          index: 0,
+          id: 'call_1',
+          name: 'echo',
+          arguments_delta: JSON.stringify({ text: 'orig' }),
+        });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await rt.providerComplete(rid);
+      } else {
+        await rt.providerEmit(rid, { type: 'text_delta', delta: 'done' });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await rt.providerComplete(rid);
+      }
+    } else if (event.type === 'hook.request') {
+      hookKinds.push(event.data.kind);
+      if (event.data.kind === 'prompt_source') {
+        assert.equal(event.data.hook_id, promptHook);
+        await assert.rejects(
+          () => rt.hookRespond(event.data.request_id, { result: { arguments: {} } }),
+          (e) => e.code === 'invalid_argument',
+        );
+        await rt.hookRespond(event.data.request_id, {
+          result: {
+            fragments: [
+              {
+                role: 'system',
+                content: [{ type: 'text', text: 'NODE-SYS' }],
+                tool_calls: [],
+              },
+            ],
+          },
+        });
+        await assert.rejects(
+          () => rt.hookRespond(event.data.request_id, { result: { fragments: [] } }),
+          (e) => e.code === 'not_found',
+        );
+      } else if (event.data.kind === 'on_tool_call') {
+        assert.equal(event.data.hook_id, toolHook);
+        assert.equal(event.data.payload.call.arguments.text, 'orig');
+        await rt.hookRespond(event.data.request_id, {
+          result: { arguments: { text: 'rewritten' } },
+        });
+      }
+    } else if (event.type === 'tool.invocation_requested') {
+      invocationArgs = event.data.arguments;
+      await rt.completeTool(event.data.invocation_id, { is_error: false, result: 'ran' });
+    } else if (event.type === 'turn.completed') {
+      break;
+    }
+  }
+  assert.deepEqual(invocationArgs, { text: 'rewritten' });
+  assert.deepEqual(hookKinds, ['prompt_source', 'on_tool_call']);
+  const types = events.map((e) => e.type);
+  const hookIndexes = types.map((t, i) => (t === 'hook.request' ? i : -1)).filter((i) => i >= 0);
+  assert.ok(hookIndexes[0] > types.indexOf('turn.started'));
+  assert.ok(hookIndexes[0] < types.indexOf('iteration.started'));
+  assert.ok(hookIndexes[1] > types.indexOf('message.completed'));
+  assert.ok(hookIndexes[1] < types.indexOf('tool.invocation_requested'));
+  const history = JSON.stringify(await session.exportMessages());
+  assert.ok(!history.includes('NODE-SYS'));
+  await rt.unregisterHook(promptHook);
+  await assert.rejects(() => rt.unregisterHook(promptHook), (e) => e.code === 'not_found');
+  await assert.rejects(() => rt.hookRespond(0, { result: {} }), (e) => e.code === 'invalid_argument');
+  await assert.rejects(() => rt.hookRespond(9999, { result: {} }), (e) => e.code === 'not_found');
+  await rt.shutdown();
+});

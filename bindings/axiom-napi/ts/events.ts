@@ -3,6 +3,8 @@
 import type {
   AgentProfile,
   ChatRequest,
+  HookKind,
+  HookRequestPayload,
   JsonObject,
   Message,
   ProviderError,
@@ -50,6 +52,13 @@ export type ToolCompletedData = {
   invocation_id: number;
   tool_call_id: string;
 } & ToolOutput;
+
+export interface HookRequestData {
+  hook_id: number;
+  request_id: number;
+  kind: HookKind;
+  payload: HookRequestPayload;
+}
 
 export interface ProviderRequestData {
   request_id: number;
@@ -108,6 +117,7 @@ export type EventType =
   | 'tool.invocation_requested'
   | 'tool.progress'
   | 'tool.completed'
+  | 'hook.request'
   | 'provider.request'
   | 'provider.retry'
   | 'turn.completed'
@@ -127,6 +137,7 @@ export type EventTypeMap = {
   'tool.invocation_requested': ToolInvocationRequestedData;
   'tool.progress': ToolProgressData;
   'tool.completed': ToolCompletedData;
+  'hook.request': HookRequestData;
   'provider.request': ProviderRequestData;
   'provider.retry': ProviderRetryData;
   'turn.completed': TurnCompletedData;

@@ -1,12 +1,21 @@
 // High-level action registry, approvals, and turn runner over a single internal event pump.
+// Approval decisions are owned by the runtime hook bridge; this module only answers hook.request
+// events and executes registered JS action handlers.
 
 import type { AxiomEvent } from './events';
-import type { JsonObject, Message, ToolContext, ToolOutput, TurnInput, Usage } from './types';
+import type {
+  ActionRisk,
+  HookResponse,
+  JsonObject,
+  Message,
+  ToolContext,
+  ToolOutput,
+  TurnInput,
+  Usage,
+} from './types';
 import type { AgentRuntime, Session } from './index';
 
-export type ActionRisk = 'read' | 'write' | 'destructive';
-
-export interface ActionDefinition<Args = any> {
+export interface ActionDefinition<Args = unknown> {
   name: string;
   title?: string;
   description: string;
@@ -23,7 +32,7 @@ export interface ApprovalRequest {
   tool_name: string;
   title: string;
   risk: ActionRisk;
-  arguments: any;
+  arguments: unknown;
 }
 
 export type ApprovalHandler = (request: ApprovalRequest) => Promise<boolean> | boolean;
@@ -68,6 +77,7 @@ export class ControlledSession {
   private pumpStarted = false;
   private pumpPromise: Promise<void> | null = null;
   private closed = false;
+  private hookId: number | null = null;
 
   constructor(
     private readonly session: Session,
@@ -77,6 +87,15 @@ export class ControlledSession {
     private readonly options: ControlOptions = {},
   ) {
     this.id = session.id;
+  }
+
+  /** Registers the runtime-owned approval hook for this controlled session. */
+  async initialize(): Promise<void> {
+    if (this.hookId !== null) return;
+    this.hookId = await this.runtime.registerHook({
+      kind: 'on_tool_call',
+      approval_policy: { auto_allow: this.options.autoAllow ?? ['read'] },
+    });
   }
 
   private ensurePump(): void {
@@ -115,6 +134,9 @@ export class ControlledSession {
       }
     } else if (event.type === 'subagent.finished') {
       this.childPumps.delete(event.data.child_session_id);
+    }
+    if (event.type === 'hook.request') {
+      void this.handleHookRequest(event);
     }
     if (event.type === 'tool.invocation_requested') {
       void this.handleToolInvocation(event);
@@ -173,6 +195,66 @@ export class ControlledSession {
     }
   }
 
+  private async hookRespondSafe(requestId: number, response: HookResponse): Promise<void> {
+    try {
+      await this.runtime.hookRespond(requestId, response);
+    } catch {
+      // Late/duplicate responses (not_found) and transport errors do not affect the pump.
+    }
+  }
+
+  private async handleHookRequest(
+    event: Extract<AxiomEvent, { type: 'hook.request' }>,
+  ): Promise<void> {
+    if (this.closed) return;
+    const data = event.data;
+    if (data.kind !== 'on_tool_call') return;
+    const payload = data.payload;
+    const call = payload.call;
+    const approval = payload.approval;
+    if (!call || !approval) return;
+    const approvalHandler = this.options.approval;
+    if (!approvalHandler) {
+      await this.hookRespondSafe(data.request_id, {
+        result: {
+          output: {
+            is_error: true,
+            error: { code: 'permission_denied', message: 'approval required' },
+          },
+        },
+      });
+      return;
+    }
+    let allowed = false;
+    try {
+      allowed = await approvalHandler({
+        session_id: event.session_id,
+        turn_id: event.turn_id ?? 0,
+        invocation_id: payload.invocation_id ?? 0,
+        tool_call_id: payload.tool_call_id ?? call.id,
+        tool_name: call.name,
+        title: approval.title,
+        risk: approval.risk,
+        arguments: call.arguments,
+      });
+    } catch {
+      allowed = false;
+    }
+    if (this.closed) return;
+    if (allowed) {
+      await this.hookRespondSafe(data.request_id, { result: {} });
+    } else {
+      await this.hookRespondSafe(data.request_id, {
+        result: {
+          output: {
+            is_error: true,
+            error: { code: 'permission_denied', message: 'denied by user' },
+          },
+        },
+      });
+    }
+  }
+
   private async handleToolInvocation(
     event: Extract<AxiomEvent, { type: 'tool.invocation_requested' }>,
   ): Promise<void> {
@@ -185,41 +267,6 @@ export class ControlledSession {
         error: { code: 'not_found', message: 'no action registered for tool' },
       });
       return;
-    }
-    const risk: ActionRisk = action.risk ?? 'write';
-    const autoAllow = this.options.autoAllow ?? ['read'];
-    if (!autoAllow.includes(risk)) {
-      const approval = this.options.approval;
-      if (!approval) {
-        await this.completeToolSafe(data.invocation_id, {
-          is_error: true,
-          error: { code: 'permission_denied', message: 'approval required' },
-        });
-        return;
-      }
-      let allowed = false;
-      try {
-        allowed = await approval({
-          session_id: event.session_id,
-          turn_id: event.turn_id ?? 0,
-          invocation_id: data.invocation_id,
-          tool_call_id: data.tool_call_id,
-          tool_name: data.tool_name,
-          title: action.title ?? action.name,
-          risk,
-          arguments: data.arguments,
-        });
-      } catch {
-        allowed = false;
-      }
-      if (this.closed) return;
-      if (!allowed) {
-        await this.completeToolSafe(data.invocation_id, {
-          is_error: true,
-          error: { code: 'permission_denied', message: 'denied by user' },
-        });
-        return;
-      }
     }
     let result: unknown;
     try {
@@ -309,6 +356,15 @@ export class ControlledSession {
         } catch {
           // ignore close errors during teardown
         }
+      }
+    }
+    const hookId = this.hookId;
+    this.hookId = null;
+    if (hookId !== null) {
+      try {
+        await this.runtime.unregisterHook(hookId);
+      } catch {
+        // ignore unregister errors during teardown
       }
     }
   }

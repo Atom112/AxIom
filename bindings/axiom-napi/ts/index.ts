@@ -6,6 +6,8 @@ declare const process: any;
 
 import type {
   BridgeConfig,
+  HookConfig,
+  HookResponse,
   Message,
   ProviderError,
   RuntimeConfig,
@@ -280,7 +282,9 @@ export class AgentRuntime {
     options: ControlOptions = {},
   ): Promise<ControlledSession> {
     const session = await this.createSession(config);
-    return new ControlledSession(session, this, this.native, this.actions, options);
+    const controlled = new ControlledSession(session, this, this.native, this.actions, options);
+    await controlled.initialize();
+    return controlled;
   }
 
   session(id: number): Session {
@@ -340,17 +344,33 @@ export class AgentRuntime {
     ) {
       throw invalidArgument('action parameters must be a JSON object');
     }
-    await this.registerHostTool({
-      name: action.name,
-      description: action.description,
-      parameters: action.parameters,
-    });
+    callNative(() => this.native.actionRegister({
+      tool: {
+        name: action.name,
+        description: action.description,
+        parameters: action.parameters,
+      },
+      title: action.title ?? '',
+      risk: action.risk ?? 'write',
+    }));
     this.actions.set(action);
   }
 
   async unregisterAction(name: string): Promise<void> {
-    await this.unregisterTool(name);
+    callNative(() => this.native.actionUnregister(name));
     this.actions.delete(name);
+  }
+
+  async registerHook(config: HookConfig): Promise<number> {
+    return callNative<number>(() => this.native.registerHook(config));
+  }
+
+  async unregisterHook(hookId: number): Promise<void> {
+    callNative(() => this.native.unregisterHook(hookId));
+  }
+
+  async hookRespond(requestId: number, response: HookResponse): Promise<void> {
+    callNative(() => this.native.hookRespond(requestId, response));
   }
 
   async registerProviderBridge(config: BridgeConfig): Promise<void> {

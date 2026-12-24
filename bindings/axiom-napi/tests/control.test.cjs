@@ -445,3 +445,53 @@ test('controlled session pumps subagent child host actions', async () => {
     await rt.shutdown();
   }
 });
+
+test('thrown approval handler answers deny rather than failing the turn', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  let calls = 0;
+  let approvals = 0;
+  await rt.registerAction({
+    name: 'echo',
+    title: 'Echo file',
+    risk: 'write',
+    description: 'Echo',
+    parameters: echoSchema.parameters,
+    execute: async () => {
+      calls += 1;
+      return 'should-not-run';
+    },
+  });
+  const session = await rt.createControlledSession(
+    { profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] } },
+    {
+      approval: async () => {
+        approvals += 1;
+        throw new Error('approval handler exploded');
+      },
+    },
+  );
+  const events = [];
+  const driver = driveScript(rt, 'recovered');
+  session.onEvent((event) => {
+    events.push(event);
+    driver.handle(event);
+  });
+  const outcome = await session.run({ text: 'go' });
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.final_message.content[0].text, 'recovered');
+  assert.equal(calls, 0);
+  assert.equal(approvals, 1);
+  const completed = events.find((e) => e.type === 'tool.completed');
+  assert.ok(completed);
+  assert.equal(completed.data.is_error, true);
+  assert.equal(completed.data.error.code, 'permission_denied');
+  assert.equal(completed.data.error.message, 'denied by user');
+  const requests = events.filter((e) => e.type === 'provider.request');
+  assert.equal(requests.length, 2);
+  const toolMessage = requests[1].data.request.messages.find((m) => m.role === 'tool');
+  assert.ok(toolMessage);
+  assert.ok(toolMessage.content[0].text.includes('denied by user'));
+  await session.close();
+  await rt.shutdown();
+});
