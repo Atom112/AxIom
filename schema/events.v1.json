@@ -12,6 +12,16 @@
     "AgentProfile": {
       "description": "Conversation profile captured at session creation.",
       "properties": {
+        "context_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "max_iterations": {
           "default": 16,
           "format": "uint32",
@@ -126,6 +136,20 @@
           "$ref": "#/$defs/image"
         }
       ]
+    },
+    "ContextBudget": {
+      "description": "Optional input-token budget for request trimming.",
+      "properties": {
+        "max_input_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_input_tokens"
+      ],
+      "type": "object"
     },
     "DeltaData": {
       "description": "Data for `text.delta` and `reasoning.delta`.",

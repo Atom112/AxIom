@@ -32,6 +32,8 @@ pub const ALLOWED_FIELDS: &[&str] = &[
     "duration_ms",
     "input_tokens",
     "output_tokens",
+    "dropped_messages",
+    "budget_tokens",
     "status",
     "error_code",
     "level",
