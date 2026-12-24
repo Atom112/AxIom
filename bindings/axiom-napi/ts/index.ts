@@ -244,6 +244,10 @@ export class Session {
     return callNative(() => this.native.cancel(this.id, turnId));
   }
 
+  async cancelInvocation(invocationId: number): Promise<void> {
+    return callNative(() => this.native.cancelInvocation(this.id, invocationId));
+  }
+
   async setContext(text: string | null): Promise<void> {
     return callNative(() => this.native.setSessionContext(this.id, text));
   }
@@ -363,6 +367,10 @@ export class AgentRuntime {
 
   async completeTool(invocationId: number, output: ToolOutput): Promise<void> {
     callNative(() => this.native.completeTool(invocationId, output));
+  }
+
+  async toolProgress(invocationId: number, delta: string): Promise<void> {
+    callNative(() => this.native.toolProgress(invocationId, delta));
   }
 
   async shutdown(): Promise<void> {
