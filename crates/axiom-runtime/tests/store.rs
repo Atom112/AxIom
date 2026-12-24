@@ -507,3 +507,123 @@ async fn concurrent_duplicate_restore_yields_single_session() {
     );
     assert!(runtime.list_sessions().contains(&sid));
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn import_session_round_trip_and_failures() {
+    // 1. Create a session on the default store and run one turn to completion.
+    let provider = ScriptedProvider::new("p");
+    let runtime = Runtime::new(turn_config()).unwrap();
+    runtime.register_provider(provider.clone()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(Vec::new());
+    let sid = runtime.create_session(session_config(prof.clone())).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(text_items("first reply", 2, 3));
+    session
+        .submit(TurnInput {
+            text: "first input".into(),
+        })
+        .unwrap();
+    let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
+    let exported = session.export_messages();
+    assert_eq!(exported.len(), 2);
+    drop(pump);
+    runtime.shutdown().unwrap();
+
+    // 2. Fresh runtime with the same provider id imports the session with its preserved ID.
+    let provider2 = ScriptedProvider::new("p");
+    let runtime2 = Runtime::new(turn_config()).unwrap();
+    runtime2.register_provider(provider2.clone()).unwrap();
+    let imported = runtime2
+        .import_session(sid, prof.clone(), exported.clone())
+        .unwrap();
+    assert_eq!(imported, sid);
+
+    // 3. The imported session exposes the exported history and profile.
+    let session2 = runtime2.session(sid).unwrap();
+    assert_eq!(session2.export_messages(), exported);
+    assert_eq!(session2.profile(), prof);
+
+    // 4. `session.created` is the first event on the restored stream, with the imported profile.
+    let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
+    let first = pump2.next(Duration::from_secs(3)).await;
+    assert_eq!(first.seq, 1);
+    match &first.kind {
+        EventKind::SessionCreated(d) => {
+            assert_eq!(d.session_id, sid);
+            assert_eq!(d.profile, prof);
+        }
+        other => panic!("expected session.created, got {other:?}"),
+    }
+
+    // 5. A new turn's provider request carries the imported history then the new user input.
+    provider2.push(text_items("second reply", 1, 1));
+    session2
+        .submit(TurnInput {
+            text: "second input".into(),
+        })
+        .unwrap();
+    let terminal2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
+    assert!(matches!(terminal2.kind, EventKind::TurnCompleted(_)));
+    let requests = provider2.requests();
+    assert_eq!(requests.len(), 1);
+    let req_msgs = &requests[0].messages;
+    assert_eq!(req_msgs.len(), exported.len() + 1);
+    assert_eq!(&req_msgs[..exported.len()], exported.as_slice());
+    assert_eq!(req_msgs.last().unwrap().text(), "second input");
+    assert_eq!(session2.export_messages().len(), 4);
+
+    // 6. Duplicate import of the same ID is rejected with invalid_state.
+    assert_eq!(
+        runtime2
+            .import_session(sid, prof.clone(), exported.clone())
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidState
+    );
+
+    // 7. Invalid history is rejected with invalid_argument and releases the reservation.
+    let bad_id = SessionId::new(900).unwrap();
+    let bad_history = vec![Message::assistant("orphan")];
+    assert_eq!(
+        runtime2
+            .import_session(bad_id, prof.clone(), bad_history.clone())
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    assert_eq!(
+        runtime2.session(bad_id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    // Reservation released: retry reports invalid history again, not "already being restored".
+    assert_eq!(
+        runtime2
+            .import_session(bad_id, prof.clone(), bad_history)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+
+    // High-water mark: creating a new session after importing ID N yields an ID > N.
+    let new_sid = runtime2.create_session(session_config(prof.clone())).unwrap();
+    assert!(new_sid.get() > sid.get());
+    drop(pump2);
+
+    // 8. A custom-store runtime rejects import_session and points to restore_session.
+    let custom = Runtime::with_store(turn_config(), Arc::new(TestStore::default())).unwrap();
+    custom
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let err = custom
+        .import_session(sid, prof, exported)
+        .expect_err("custom store must reject import_session");
+    assert_eq!(err.code, ErrorCode::InvalidState);
+    assert!(
+        err.message.contains("restore_session"),
+        "message should point to restore_session, got {:?}",
+        err.message
+    );
+}

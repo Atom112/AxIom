@@ -210,6 +210,11 @@ impl Session {
         self.state.bus.subscribe(after_seq)
     }
 
+    /// Returns a snapshot of the session's profile.
+    pub fn profile(&self) -> AgentProfile {
+        self.state.profile.clone()
+    }
+
     /// Returns a snapshot of the committed message history (including imported initial messages).
     pub fn export_messages(&self) -> Vec<Message> {
         self.state

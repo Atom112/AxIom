@@ -23,6 +23,14 @@ impl MemorySessionStore {
             .unwrap_or_else(|e| e.into_inner())
             .remove(&id);
     }
+
+    /// Inserts or replaces the committed history for `id` without awaiting.
+    pub(crate) fn put_sync(&self, id: SessionId, messages: Vec<Message>) {
+        self.sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .insert(id, messages);
+    }
 }
 
 #[async_trait]
