@@ -71,3 +71,5 @@ export interface AgentProfile {
   turn_policy?: 'reject' | 'fifo';
 }
 export interface SessionConfig { profile: AgentProfile; initial_messages?: Message[]; }
+export interface SessionRestore { session_id: number; profile: AgentProfile; messages: Message[]; }
+export interface SessionInfo { session_id: number; profile: AgentProfile; }

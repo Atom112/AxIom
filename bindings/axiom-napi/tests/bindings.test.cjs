@@ -91,6 +91,48 @@ test('bridge and manual host tool flow preserves events and history', async () =
   await rt.shutdown();
 });
 
+test('restoreSession and listSessionInfos round-trip a session', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  const profile = { provider_id: 'script', model: 'fixture', tools: [] };
+  const session = await rt.createSession({ profile });
+  assert.equal(session.id, 1);
+  await session.submit({ text: 'remember me' });
+  for await (const event of session.events()) {
+    if (event.type === 'provider.request') {
+      const rid = event.data.request_id;
+      await rt.providerEmit(rid, { type: 'text_delta', delta: 'saved' });
+      await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 2, output_tokens: 1 } });
+      await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+      await rt.providerComplete(rid);
+    } else if (event.type === 'turn.completed') {
+      break;
+    }
+  }
+  const exported = await session.exportMessages();
+  assert.equal(exported.length, 2);
+  await rt.shutdown();
+
+  const rt2 = new AgentRuntime({});
+  await rt2.registerProviderBridge({ id: 'script' });
+  const restore = { session_id: session.id, profile, messages: exported };
+  const restored = await rt2.restoreSession(restore);
+  assert.equal(restored.id, session.id);
+  assert.deepEqual(await restored.exportMessages(), exported);
+  const infos = await rt2.listSessionInfos();
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0].session_id, session.id);
+  assert.equal(infos[0].profile.provider_id, 'script');
+  assert.equal(infos[0].profile.model, 'fixture');
+  assert.equal(infos[0].profile.system_prompt, '');
+  assert.deepEqual(infos[0].profile.tools, []);
+  await assert.rejects(
+    () => rt2.restoreSession(restore),
+    (e) => e.code === 'invalid_state',
+  );
+  await rt2.shutdown();
+});
+
 test('registerTool dispatches async handlers once, converts results and failures', async () => {
   const rt = new AgentRuntime({});
   await rt.registerProviderBridge({ id: 'script' });
