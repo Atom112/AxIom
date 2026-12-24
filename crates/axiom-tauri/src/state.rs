@@ -210,6 +210,43 @@ impl AgentState {
         result
     }
 
+    /// Emits a `tool.progress` delta for an invocation owned by this window.
+    pub fn tool_progress_for(
+        &self,
+        window: &str,
+        invocation_id: InvocationId,
+        delta: &str,
+    ) -> Result<()> {
+        let info = {
+            let inner = self.lock();
+            inner
+                .pending
+                .get(&invocation_id)
+                .map(|p| PendingInvocation {
+                    session_id: p.session_id,
+                    window: p.window.clone(),
+                })
+        };
+        let info = info.ok_or_else(|| AxiomError::not_found("invocation not found"))?;
+        if info.window != window {
+            return Err(AxiomError::not_found(
+                "invocation not found for this window",
+            ));
+        }
+        self.runtime.tool_progress(invocation_id, delta)
+    }
+
+    /// Cancels one active invocation on a window-owned session.
+    pub fn cancel_invocation_for(
+        &self,
+        window: &str,
+        session_id: SessionId,
+        invocation_id: InvocationId,
+    ) -> Result<()> {
+        self.ensure_owner(window, session_id)?;
+        self.runtime.cancel_invocation(session_id, invocation_id)
+    }
+
     /// Deletes an idle window-owned session, then stops its subscription task.
     pub async fn delete_for(&self, window: &str, session_id: SessionId) -> Result<()> {
         self.ensure_owner(window, session_id)?;
