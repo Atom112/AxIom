@@ -547,6 +547,7 @@ impl Tool for ProgressTool {
 struct PendingTool {
     started: Arc<tokio::sync::Notify>,
     invocation: Arc<std::sync::Mutex<Option<axiom_core::InvocationId>>>,
+    delta: Option<&'static str>,
 }
 
 #[async_trait]
@@ -565,6 +566,9 @@ impl Tool for PendingTool {
         ctx: ToolContext,
     ) -> std::result::Result<ToolOutput, AxiomError> {
         *self.invocation.lock().unwrap() = Some(ctx.invocation_id);
+        if let Some(delta) = self.delta {
+            ctx.progress.emit(delta).unwrap();
+        }
         self.started.notify_one();
         std::future::pending::<std::result::Result<ToolOutput, AxiomError>>().await
     }
@@ -750,6 +754,7 @@ async fn cancel_invocation_rust_tool() {
         .register_tool(Arc::new(PendingTool {
             started: started.clone(),
             invocation: invocation.clone(),
+            delta: None,
         }))
         .unwrap();
     let mut prof = profile("p", "m");
@@ -925,4 +930,135 @@ async fn progress_queue_full_reported() {
         events.last().unwrap().kind,
         EventKind::TurnCompleted(_)
     ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn progress_after_result_submission_is_rejected() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime.register_host_tool(echo_spec()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["echo".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
+    provider.push(text_items("done", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "submit".into(),
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    let mut invocation_id = None;
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        if let EventKind::ToolInvocationRequested(d) = &event.kind {
+            invocation_id = Some(d.invocation_id);
+            runtime
+                .complete_tool(d.invocation_id, ToolOutput::success("A"))
+                .unwrap();
+            let late = runtime.tool_progress(d.invocation_id, "late").unwrap_err();
+            assert_eq!(late.code, ErrorCode::NotFound);
+        }
+        let done = is_terminal(&event);
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    let inv = invocation_id.expect("invocation requested");
+    let completed_seq = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if d.invocation_id == inv => Some(e.seq),
+            _ => None,
+        })
+        .expect("tool.completed emitted");
+    for event in &events {
+        if let EventKind::ToolProgress(d) = &event.kind {
+            assert_eq!(d.invocation_id, inv);
+            assert!(
+                event.seq < completed_seq,
+                "progress {} must precede tool.completed {completed_seq}",
+                event.seq
+            );
+        }
+    }
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_progress_precedes_turn_cancel_cleanup() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let invocation = Arc::new(std::sync::Mutex::new(None));
+    runtime
+        .register_tool(Arc::new(PendingTool {
+            started: started.clone(),
+            invocation: invocation.clone(),
+            delta: Some("queued"),
+        }))
+        .unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["stuck".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "stuck", &json!({}), 1, 1));
+    provider.push(text_items("never", 1, 1));
+    let turn = session
+        .submit(TurnInput {
+            text: "cancel".into(),
+        })
+        .unwrap();
+    started.notified().await;
+    let inv = invocation.lock().unwrap().unwrap();
+    session.cancel(turn).unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    let mut progress_seqs = Vec::new();
+    let mut completed_seq = None;
+    for event in &events {
+        match &event.kind {
+            EventKind::ToolProgress(d) if d.invocation_id == inv => {
+                assert_eq!(d.delta, "queued");
+                progress_seqs.push(event.seq);
+            }
+            EventKind::ToolCompleted(d) if d.invocation_id == inv => {
+                assert!(d.output.is_error);
+                assert_eq!(d.output.error.as_ref().unwrap().code, ErrorCode::Cancelled);
+                completed_seq = Some(event.seq);
+            }
+            _ => {}
+        }
+    }
+    let terminal_seqs: Vec<u64> = events
+        .iter()
+        .filter(|e| is_terminal(e))
+        .map(|e| e.seq)
+        .collect();
+    assert_eq!(terminal_seqs.len(), 1, "exactly one terminal event");
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCancelled(_)
+    ));
+    assert!(!events.iter().any(|e| matches!(
+        e.kind,
+        EventKind::TurnCompleted(_) | EventKind::TurnFailed(_)
+    )));
+    let completed_seq = completed_seq.expect("cancelled tool.completed emitted");
+    assert!(!progress_seqs.is_empty(), "queued progress was published");
+    for seq in &progress_seqs {
+        assert!(
+            *seq < completed_seq,
+            "progress after cancelled tool.completed"
+        );
+        assert!(*seq < terminal_seqs[0], "progress after terminal event");
+    }
 }

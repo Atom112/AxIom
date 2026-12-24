@@ -47,9 +47,11 @@ the profile's `tool_concurrency` window; completion order does not change histor
   delta must be non-empty and at most `MAX_TOOL_PROGRESS_DELTA_BYTES` (16 KiB), else `invalid_argument`;
   a full progress queue returns `invalid_state` with message `tool_progress_queue_full` and the caller
   must yield and resend the same delta. Progress is accepted only while the invocation is active
-  (`not_found` afterward). Every `tool.progress` for an invocation is published before that
-  invocation's `tool.completed` because the turn driver flushes the progress queue before completing
-  it. Binding surfaces: C ABI `axiom_tool_progress`, C++ `Runtime::tool_progress`, Node
+  (`not_found` afterward; for a host invocation, `not_found` as soon as `complete_tool` has accepted
+  the result). Every `tool.progress` for an invocation is published before that invocation's
+  `tool.completed`: the turn driver removes the active entry and flushes the progress queue before
+  completing it, and turn cancellation/failure cleanup flushes before emitting cancellation or
+  failure events. Binding surfaces: C ABI `axiom_tool_progress`, C++ `Runtime::tool_progress`, Node
   `AgentRuntime.toolProgress`, Tauri `axiom_tool_progress`.
 - Per-invocation cancellation: `Session::cancel_invocation(invocation_id)` (or
   `Runtime::cancel_invocation(session_id, invocation_id)`) cancels one active invocation — Rust or

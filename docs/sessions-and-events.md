@@ -87,7 +87,7 @@ there is no turn. The JSON Schema for a single event and `EventBatch` lives in
 | `reasoning.delta` | `delta` (display-only; not persisted to normal history) |
 | `message.completed` | `message` (full assistant message) |
 | `tool.invocation_requested` | `invocation_id`, `tool_call_id`, `tool_name`, `arguments` (host tools only) |
-| `tool.progress` | `invocation_id`, `tool_call_id`, `delta` (optional; emitted by host tools via `tool_progress` and Rust tools via `ctx.progress.emit`; `delta` is non-empty and at most `MAX_TOOL_PROGRESS_DELTA_BYTES` = 16 KiB; a full queue returns `invalid_state` `tool_progress_queue_full` — yield and resend the same delta; always precedes that invocation's `tool.completed`) |
+| `tool.progress` | `invocation_id`, `tool_call_id`, `delta` (optional; emitted by host tools via `tool_progress` and Rust tools via `ctx.progress.emit`; `delta` is non-empty and at most `MAX_TOOL_PROGRESS_DELTA_BYTES` = 16 KiB; a full queue returns `invalid_state` `tool_progress_queue_full` — yield and resend the same delta; accepted only while the invocation is active, and a host invocation rejects progress once `complete_tool` has accepted its result; always precedes that invocation's `tool.completed` and any turn terminal event) |
 | `tool.completed` | `invocation_id`, `tool_call_id`, plus flattened `ToolOutput` (`is_error` with `result` or `error`) |
 | `provider.request` | `request_id`, `provider_id`, `request` (`ChatRequest`; bridge providers only) |
 | `provider.retry` | `attempt` (1-based), `delay_ms`, `error` (`ProviderError`) |

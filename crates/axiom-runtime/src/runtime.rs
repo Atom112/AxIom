@@ -876,32 +876,46 @@ impl Runtime {
     /// Emits a `tool.progress` delta for an active invocation.
     ///
     /// Progress is only accepted while the invocation is active; after completion this returns
-    /// `not_found`. Deltas are validated (`invalid_argument` when empty or larger than
-    /// `MAX_TOOL_PROGRESS_DELTA_BYTES`) before the invocation lookup. A full progress queue
-    /// returns `invalid_state` with message `tool_progress_queue_full`; the caller must yield and
-    /// resend the same delta. Progress events for an invocation always precede that invocation's
-    /// `tool.completed` because the turn driver flushes the progress queue before completing it.
+    /// `not_found`. For a host invocation, progress is accepted only while its result is still
+    /// pending, so a delta submitted after `complete_tool` returns `not_found` even before the
+    /// turn driver processes the result. Deltas are validated (`invalid_argument` when empty or
+    /// larger than `MAX_TOOL_PROGRESS_DELTA_BYTES`) before the invocation lookup. A full progress
+    /// queue returns `invalid_state` with message `tool_progress_queue_full`; the caller must
+    /// yield and resend the same delta. Progress events for an invocation always precede that
+    /// invocation's `tool.completed` because the active-entry lookup and the `Emit` enqueue happen
+    /// under the same lock that the turn driver holds when removing the entry, and the driver
+    /// flushes the progress queue after removal and before emitting `tool.completed`.
     pub fn tool_progress(&self, invocation_id: InvocationId, delta: &str) -> Result<()> {
         progress::validate_delta(delta)?;
-        let (session_id, turn_id, tool_call_id) = {
-            let active = self
+        // Hold the active-invocation lock across the pending check and the non-blocking enqueue
+        // so `Emit` and the driver's `complete_active` + `Flush` are serialized: an invocation
+        // either enqueues before the barrier or observes the removed entry and returns not_found.
+        let active = self
+            .inner
+            .active_invocations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let inv = active
+            .get(&invocation_id)
+            .ok_or_else(|| AxiomError::not_found("invocation not found"))?;
+        if inv.is_host {
+            let pending = self
                 .inner
-                .active_invocations
+                .pending_invocations
                 .lock()
                 .unwrap_or_else(|e| e.into_inner());
-            let inv = active
-                .get(&invocation_id)
-                .ok_or_else(|| AxiomError::not_found("invocation not found"))?;
-            (inv.session_id, inv.turn_id, inv.tool_call_id.clone())
-        };
-        let session = self.inner.session_state(session_id)?;
+            if !pending.contains_key(&invocation_id) {
+                return Err(AxiomError::not_found("invocation not found"));
+            }
+        }
+        let session = self.inner.session_state(inv.session_id)?;
         self.inner
             .progress_tx
             .try_send(ProgressCommand::Emit {
                 session,
-                turn_id,
+                turn_id: inv.turn_id,
                 invocation_id,
-                tool_call_id,
+                tool_call_id: inv.tool_call_id.clone(),
                 delta: delta.to_owned(),
             })
             .map_err(|e| match e {

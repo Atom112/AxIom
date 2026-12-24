@@ -1096,7 +1096,16 @@ async fn run_tool_phase(
             };
             match result {
                 Ok(completion) => {
+                    // Remove the active entry before the flush barrier: a `tool_progress` holds
+                    // the active lock across enqueueing, so once the entry is gone no `Emit` can
+                    // be enqueued after the `Flush` command, and a call after this returns
+                    // `not_found`. This runs in the driver (not `execute_prepared`) so a turn
+                    // cancellation that aborts `execute_prepared` leaves the entry for
+                    // `cancel_turn_cleanup`, which emits the cancellation-form `tool.completed`.
                     complete_active(state.inner, completion.invocation_id);
+                    // Ordering barrier: every progress event queued for this invocation is
+                    // published before its `tool.completed`.
+                    crate::progress::flush(&state.inner.progress_tx).await;
                     results[completion.pos] = Some(completion.output.clone());
                     emit_terminal_checked(
                         state,
@@ -1281,9 +1290,6 @@ async fn execute_prepared(
                 ),
             ],
         );
-        // Ordering barrier: every progress event queued for this invocation is published
-        // before the driver emits its `tool.completed`.
-        crate::progress::flush(&state.inner.progress_tx).await;
         Ok(ToolCompletion {
             pos,
             invocation_id,
