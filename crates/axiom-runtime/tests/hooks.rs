@@ -120,7 +120,11 @@ struct NativeRewrite;
 
 #[async_trait]
 impl TurnHook for NativeRewrite {
-    async fn before_iteration(&self, _ctx: &IterationContext, _req: &mut ChatRequest) -> Result<()> {
+    async fn before_iteration(
+        &self,
+        _ctx: &IterationContext,
+        _req: &mut ChatRequest,
+    ) -> Result<()> {
         Ok(())
     }
 
@@ -204,13 +208,17 @@ async fn host_hooks_match_native_prompt_source_and_argument_rewrite() {
     );
     assert_eq!(invocation_args, vec![json!({"text": "rewritten"})]);
 
-    let prompt_hook_seq = event_seq(&host_events, |e| {
-        matches!(&e.kind, EventKind::HookRequest(d) if d.kind == HookKind::PromptSource)
+    let prompt_hook_seq = event_seq(
+        &host_events,
+        |e| matches!(&e.kind, EventKind::HookRequest(d) if d.kind == HookKind::PromptSource),
+    );
+    let tool_hook_seq = event_seq(
+        &host_events,
+        |e| matches!(&e.kind, EventKind::HookRequest(d) if d.kind == HookKind::OnToolCall),
+    );
+    let turn_started = event_seq(&host_events, |e| {
+        matches!(e.kind, EventKind::TurnStarted(_))
     });
-    let tool_hook_seq = event_seq(&host_events, |e| {
-        matches!(&e.kind, EventKind::HookRequest(d) if d.kind == HookKind::OnToolCall)
-    });
-    let turn_started = event_seq(&host_events, |e| matches!(e.kind, EventKind::TurnStarted(_)));
     let iteration_started = event_seq(&host_events, |e| {
         matches!(e.kind, EventKind::IterationStarted(_))
     });
@@ -256,7 +264,9 @@ async fn host_hooks_match_native_prompt_source_and_argument_rewrite() {
     let native = runtime_with(turn_config());
     native.register_provider(native_provider.clone()).unwrap();
     native.register_host_tool(echo_spec()).unwrap();
-    native.register_prompt_source(Arc::new(NativePrompt)).unwrap();
+    native
+        .register_prompt_source(Arc::new(NativePrompt))
+        .unwrap();
     native.register_turn_hook(Arc::new(NativeRewrite)).unwrap();
     let native_sid = native
         .create_session(session_config(profile("p", "m")))
@@ -265,7 +275,9 @@ async fn host_hooks_match_native_prompt_source_and_argument_rewrite() {
     let mut native_pump = Pump::new(native_session.subscribe(0).unwrap());
     native_provider.push(tool_items("call_1", "echo", &json!({"text": "orig"}), 1, 1));
     native_provider.push(text_items("done", 1, 1));
-    native_session.submit(TurnInput { text: "go".into() }).unwrap();
+    native_session
+        .submit(TurnInput { text: "go".into() })
+        .unwrap();
     let native_events = drive(
         &native,
         &mut native_pump,
@@ -699,13 +711,7 @@ async fn unanswered_prompt_source_is_cancelled_and_late_response_is_not_found() 
         events.last().unwrap().kind,
         EventKind::TurnCancelled(_)
     ));
-    assert_eq!(
-        events
-            .iter()
-            .filter(|e| is_terminal(e))
-            .count(),
-        1
-    );
+    assert_eq!(events.iter().filter(|e| is_terminal(e)).count(), 1);
     assert!(
         events
             .iter()
@@ -794,10 +800,7 @@ async fn hook_respond_validates_before_consuming_and_reports_errors() {
         )
         .unwrap();
     let duplicate = runtime
-        .hook_respond(
-            pending.request_id,
-            fragments_response(json!([])),
-        )
+        .hook_respond(pending.request_id, fragments_response(json!([])))
         .unwrap_err();
     assert_eq!(duplicate.code, ErrorCode::NotFound);
     loop {
@@ -866,10 +869,7 @@ async fn backpressure_pauses_before_hook_request_and_drains_in_order() {
     // No consumer advance yet: the bus holds session.created + turn.started and the turn pauses
     // before hook.request can be enqueued.
     tokio::time::sleep(Duration::from_millis(150)).await;
-    let first = stream
-        .poll(Duration::ZERO)
-        .unwrap()
-        .expect("queued events");
+    let first = stream.poll(Duration::ZERO).unwrap().expect("queued events");
     let first_types: Vec<_> = first.iter().map(|e| e.kind.type_name()).collect();
     assert_eq!(first_types, vec!["session.created", "turn.started"]);
 
@@ -982,7 +982,11 @@ async fn unregister_affects_only_future_turns_and_shutdown_clears_requests() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("one", 1, 1));
     provider.push(text_items("two", 1, 1));
-    session.submit(TurnInput { text: "first".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "first".into(),
+        })
+        .unwrap();
 
     let mut events = Vec::new();
     let pending = loop {
@@ -1022,7 +1026,11 @@ async fn unregister_affects_only_future_turns_and_shutdown_clears_requests() {
     ));
 
     // Second turn: the unregistered hook is not snapshotted (no hook.request).
-    session.submit(TurnInput { text: "second".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "second".into(),
+        })
+        .unwrap();
     let events = drive(
         &runtime,
         &mut pump,
@@ -1075,10 +1083,7 @@ async fn unregister_affects_only_future_turns_and_shutdown_clears_requests() {
     };
     runtime.shutdown().unwrap();
     let err = runtime
-        .hook_respond(
-            pending.request_id,
-            fragments_response(json!([])),
-        )
+        .hook_respond(pending.request_id, fragments_response(json!([])))
         .unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidState);
 }

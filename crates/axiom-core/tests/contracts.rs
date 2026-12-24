@@ -657,7 +657,8 @@ fn sample_events() -> Vec<Event> {
                 tool_call_id: "c".into(),
                 output: ToolOutput::success("ok"),
             }),
-        ),        ev(
+        ),
+        ev(
             Some(tid),
             EventKind::ProviderRequest(ProviderRequestData {
                 request_id: rid,
@@ -721,7 +722,6 @@ fn sample_events() -> Vec<Event> {
                 fields: Default::default(),
             }),
         ),
-
         ev(
             Some(tid),
             EventKind::HookRequest(HookRequestData {
@@ -859,16 +859,23 @@ fn hook_request_roundtrip_and_malformed_payloads() {
         json!({"hook_id": 0, "request_id": 2, "kind": "prompt_source", "payload": {}}),
         json!({"hook_id": 1, "request_id": 2, "kind": "bogus", "payload": {}}),
     ] {
-        assert!(!prompt_v.is_valid(&bad), "schema accepted bad hook request: {bad}");
+        assert!(
+            !prompt_v.is_valid(&bad),
+            "schema accepted bad hook request: {bad}"
+        );
     }
-    assert!(serde_json::from_value::<HookRequestData>(json!({
-        "hook_id": 1, "request_id": 2, "kind": "bogus", "payload": {}
-    }))
-    .is_err());
-    assert!(serde_json::from_value::<HookRequestData>(json!({
-        "hook_id": 1, "request_id": 2, "kind": "prompt_source"
-    }))
-    .is_err());
+    assert!(
+        serde_json::from_value::<HookRequestData>(json!({
+            "hook_id": 1, "request_id": 2, "kind": "bogus", "payload": {}
+        }))
+        .is_err()
+    );
+    assert!(
+        serde_json::from_value::<HookRequestData>(json!({
+            "hook_id": 1, "request_id": 2, "kind": "prompt_source"
+        }))
+        .is_err()
+    );
 }
 
 #[test]
@@ -887,7 +894,10 @@ fn hook_config_action_config_and_response_validation() {
     let on_tool = json!({"kind": "on_tool_call", "approval_policy": {"auto_allow": ["write"]}});
     assert!(hook_v.is_valid(&on_tool));
     let parsed: HookConfig = serde_json::from_value(on_tool).unwrap();
-    assert_eq!(parsed.approval_policy.unwrap().auto_allow, vec![ActionRiskConfig::Write]);
+    assert_eq!(
+        parsed.approval_policy.unwrap().auto_allow,
+        vec![ActionRiskConfig::Write]
+    );
     let default_policy: HookConfig =
         serde_json::from_value(json!({"kind": "on_tool_call", "approval_policy": {}})).unwrap();
     assert_eq!(
@@ -902,18 +912,17 @@ fn hook_config_action_config_and_response_validation() {
         json!({"kind": "after_iteration", "approval_policy": {"auto_allow": []}}),
         json!({"kind": "bogus"}),
     ] {
-        assert!(!hook_v.is_valid(&bad), "schema accepted bad HookConfig: {bad}");
+        assert!(
+            !hook_v.is_valid(&bad),
+            "schema accepted bad HookConfig: {bad}"
+        );
         assert!(
             serde_json::from_value::<HookConfig>(bad.clone()).is_err(),
             "serde accepted bad HookConfig: {bad}"
         );
         let _ = bad;
     }
-    for kind in [
-        "before_iteration",
-        "after_iteration",
-        "tool_provider",
-    ] {
+    for kind in ["before_iteration", "after_iteration", "tool_provider"] {
         assert!(hook_v.is_valid(&json!({"kind": kind})));
         assert!(serde_json::from_value::<HookConfig>(json!({"kind": kind})).is_ok());
     }
@@ -944,7 +953,11 @@ fn hook_config_action_config_and_response_validation() {
     let err = json!({"error": {"code": "invalid_argument", "message": "blocked"}});
     assert!(response_v.is_valid(&err));
     assert_eq!(
-        serde_json::from_value::<HookResponse>(err).unwrap().error.unwrap().code,
+        serde_json::from_value::<HookResponse>(err)
+            .unwrap()
+            .error
+            .unwrap()
+            .code,
         ErrorCode::InvalidArgument
     );
     for bad in [
@@ -955,7 +968,10 @@ fn hook_config_action_config_and_response_validation() {
         json!([]),
         json!("x"),
     ] {
-        assert!(!response_v.is_valid(&bad), "schema accepted bad HookResponse: {bad}");
+        assert!(
+            !response_v.is_valid(&bad),
+            "schema accepted bad HookResponse: {bad}"
+        );
         assert!(
             serde_json::from_value::<HookResponse>(bad.clone()).is_err(),
             "serde accepted bad HookResponse: {bad}"

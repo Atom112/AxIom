@@ -696,7 +696,10 @@ impl<'de> Deserialize<'de> for HookResponse {
                 "hook response must be a JSON object",
             ));
         };
-        if let Some(key) = map.keys().find(|k| k.as_str() != "result" && k.as_str() != "error") {
+        if let Some(key) = map
+            .keys()
+            .find(|k| k.as_str() != "result" && k.as_str() != "error")
+        {
             return Err(serde::de::Error::custom(format!(
                 "unknown hook response field {key:?}"
             )));

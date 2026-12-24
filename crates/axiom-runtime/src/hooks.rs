@@ -16,7 +16,9 @@ use axiom_core::{
 use serde_json::{Value, json};
 use tokio::sync::oneshot;
 
-use crate::host::{ActionRisk, ApprovalDecision, ApprovalHandler, ApprovalHook, ApprovalPolicy, ApprovalRequest};
+use crate::host::{
+    ActionRisk, ApprovalDecision, ApprovalHandler, ApprovalHook, ApprovalPolicy, ApprovalRequest,
+};
 use crate::runtime::{Runtime, RuntimeInner};
 use crate::session::{allocate_id, emit_turn_event};
 
@@ -123,13 +125,15 @@ async fn request_hook(
     });
     if let Err(error) = emit_turn_event(&session, turn_id, event, cancel).await {
         remove_pending(inner, request_id);
-        return Err(if error.code == ErrorCode::Cancelled
-            || cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
-        {
-            AxiomError::cancelled("cancelled")
-        } else {
-            error
-        });
+        return Err(
+            if error.code == ErrorCode::Cancelled
+                || cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled)
+            {
+                AxiomError::cancelled("cancelled")
+            } else {
+                error
+            },
+        );
     }
     match rx.await {
         Ok(Ok(value)) => Ok(value),
@@ -139,7 +143,9 @@ async fn request_hook(
             if cancel.is_some_and(tokio_util::sync::CancellationToken::is_cancelled) {
                 Err(AxiomError::cancelled("cancelled"))
             } else {
-                Err(AxiomError::invalid_state("hook request is no longer active"))
+                Err(AxiomError::invalid_state(
+                    "hook request is no longer active",
+                ))
             }
         }
     }
@@ -258,12 +264,12 @@ impl axiom_core::PromptSource for HostPromptSource {
             json!({}),
         )
         .await?;
-        let object = value
-            .as_object()
-            .ok_or_else(|| AxiomError::invalid_argument("prompt_source result must be an object"))?;
-        let fragments = object
-            .get("fragments")
-            .ok_or_else(|| AxiomError::invalid_argument("prompt_source result requires fragments"))?;
+        let object = value.as_object().ok_or_else(|| {
+            AxiomError::invalid_argument("prompt_source result must be an object")
+        })?;
+        let fragments = object.get("fragments").ok_or_else(|| {
+            AxiomError::invalid_argument("prompt_source result requires fragments")
+        })?;
         serde_json::from_value::<Vec<Message>>(fragments.clone()).map_err(|e| {
             AxiomError::invalid_argument(format!("invalid prompt_source fragments: {e}"))
         })
@@ -336,9 +342,9 @@ fn validate_result_for_kind(kind: HookKind, value: &Value) -> Result<()> {
                     "unknown prompt_source result field {key:?}"
                 )));
             }
-            let fragments = object
-                .get("fragments")
-                .ok_or_else(|| AxiomError::invalid_argument("prompt_source result requires fragments"))?;
+            let fragments = object.get("fragments").ok_or_else(|| {
+                AxiomError::invalid_argument("prompt_source result requires fragments")
+            })?;
             serde_json::from_value::<Vec<Message>>(fragments.clone()).map_err(|e| {
                 AxiomError::invalid_argument(format!("invalid prompt_source fragments: {e}"))
             })?;
@@ -405,13 +411,12 @@ impl Runtime {
                         inner: Arc::downgrade(self.inner()),
                         hook_id,
                     });
-                    let approval = ApprovalHook::new(
+                    ApprovalHook::new(
                         handler,
                         ApprovalPolicy {
                             auto_allow: policy.auto_allow.into_iter().map(action_risk).collect(),
                         },
-                    );
-                    approval
+                    )
                 });
                 if let Some(approval) = &approval {
                     let actions = self
@@ -538,7 +543,9 @@ impl Runtime {
         }
         let title = action.display_title().to_owned();
         if title.len() > 1024 {
-            return Err(AxiomError::invalid_argument("action title exceeds maximum size"));
+            return Err(AxiomError::invalid_argument(
+                "action title exceeds maximum size",
+            ));
         }
         let risk = action_risk(action.risk);
         self.register_host_tool(action.tool)?;
@@ -573,7 +580,9 @@ impl Runtime {
             return Err(AxiomError::invalid_state("runtime is shut down"));
         }
         if name.trim().is_empty() {
-            return Err(AxiomError::invalid_argument("action name must not be empty"));
+            return Err(AxiomError::invalid_argument(
+                "action name must not be empty",
+            ));
         }
         {
             let actions = self
