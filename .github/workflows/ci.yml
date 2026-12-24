@@ -30,21 +30,31 @@ jobs:
             platform: linux-x64-gnu
     runs-on: ${{ matrix.os }}
     steps:
-      - uses: actions/checkout@v4
-      - uses: actions/setup-node@v4
+      - uses: actions/checkout@11d5960a326750d5838078e36cf38b85af677262 # v4
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020 # v4
         with:
           node-version: 22
-      - uses: dtolnay/rust-toolchain@stable
+          cache: 'npm'
+          cache-dependency-path: |
+            bindings/axiom-napi/package-lock.json
+            examples/electron/package-lock.json
+            examples/tauri/package-lock.json
+      - uses: dtolnay/rust-toolchain@e3de266d830a87de7ef0d2a8fd0427848d6e58f1 # stable
         with:
           components: rustfmt, clippy
+      - uses: Swatinem/rust-cache@v2
+        with:
+          workspaces: |
+            . -> target
+            examples/tauri/src-tauri
       - name: Configure MSVC developer environment
         if: runner.os == 'Windows'
-        uses: ilammy/msvc-dev-cmd@v1
+        uses: ilammy/msvc-dev-cmd@0b201ec74fa43914dc39ae48a89fd1d8cb592756 # v1
         with:
           arch: x64
       - name: Install Qt 6 (Windows/macOS)
         if: runner.os != 'Linux'
-        uses: jurplel/install-qt-action@v4
+        uses: jurplel/install-qt-action@b344308e4483fc892e0d27b3cd1b173ebdd95f06 # v4
         with:
           version: '6.8.3'
           arch: ${{ matrix.qt_arch }}
@@ -56,14 +66,23 @@ jobs:
           sudo apt-get install -y cmake ninja-build qt6-base-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus-x11 libgl1-mesa-dri
       - name: Install cbindgen
         run: cargo install cbindgen --locked
+      - name: Format and lint
+        shell: bash
+        run: |
+          . scripts/ci/git_bash_env.sh
+          cargo fmt --all -- --check
+          cargo clippy --workspace --all-targets -- -D warnings
       - name: Rust contracts and unit/integration tests
         shell: bash
         run: |
           . scripts/ci/git_bash_env.sh
+          cargo metadata --no-deps --format-version 1 > /dev/null
+          node scripts/names.mjs --check
+          cargo test -p axiom-agent-core --lib
           cargo test -p axiom-agent-core --lib --test contracts
           cargo run -p axiom-agent-core --example export_schema -- --check
           cargo test -p axiom-agent-providers --test retry --test streaming
-          cargo test -p axiom-agent-runtime --test contracts --test sessions --test events --test turns --test tools --test bridge --test extensions --test store --test subagent --test telemetry
+          cargo test -p axiom-agent-runtime --test contracts --test sessions --test events --test turns --test tools --test bridge --test extensions --test host --test store --test subagent --test telemetry
           cargo test -p axiom-agent-capi --lib --test ffi
           cargo test -p axiom-agent-tauri --features tauri --test commands
       - name: Verify generated C header
@@ -121,7 +140,7 @@ jobs:
         run: |
           . scripts/ci/git_bash_env.sh
           node scripts/release.mjs --stage
-      - uses: actions/upload-artifact@v4
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
         with:
           name: staging-${{ matrix.platform }}
           path: |

@@ -3,9 +3,12 @@
 ## Tool registration and validation
 
 `ToolSpec = { name, description, parameters }`. A tool name must be non-empty, and `parameters` must be
-a valid JSON Schema object that declares `"type": "object"`. Registration compiles the argument schema;
-invalid schemas or duplicate tool names return `invalid_argument`. `unregister_tool` removes a tool by
-name; an absent name returns `not_found` and an empty name returns `invalid_argument`.
+a valid JSON Schema object that declares `"type": "object"`. Tool parameter schemas must be
+self-contained: `$ref` URLs pointing at remote resources (e.g. `https://…`) are not fetched or
+resolved, and a schema containing one fails registration with `invalid_argument`. Registration
+compiles the argument schema; invalid schemas or duplicate tool names return `invalid_argument`.
+`unregister_tool` removes a tool by name; an absent name returns `not_found` and an empty name
+returns `invalid_argument`.
 
 The runtime registers the built-in `axiom_spawn_subagent` Rust tool automatically. Like any registry
 entry it can be removed with `unregister_tool` and replaced by another registration of the same name.
@@ -73,6 +76,57 @@ cancellation.
 
 An extension's own `Err` terminates the turn: staged history is discarded and the turn fails (or is
 cancelled when the error code is `cancelled`). Ordinary failed `ToolOutput` values continue the loop.
+
+## Actions and approvals
+
+An action is a tool plus human-facing metadata: a display `title` and an `ActionRisk`
+(`Read`, `Write`, or `Destructive`). `ApprovalHook` (in
+[`crates/axiom-runtime/src/host.rs`](../crates/axiom-runtime/src/host.rs)) is a `TurnHook` that gates
+registered tool names through a host-supplied `ApprovalHandler`:
+
+- Register once per runtime with `Runtime::register_approval_hook(handler, policy)`, which registers
+  the hook and returns the shared `ApprovalHook` for action registration. The hook is snapshotted at
+  the start of the next turn like any turn hook. `ApprovalPolicy::auto_allow` lists risks that run
+  without consulting the handler; the default policy auto-allows `[Read]`.
+- Register actions with `hook.register_action(name, title, risk)` (metadata only; rejects duplicate
+  names, and a blank title falls back to the name), or the one-call helpers
+  `Runtime::register_host_action(hook, tool, title, risk)` and
+  `Runtime::register_tool_action(hook, tool, title, risk)`, which register the host/Rust tool and its
+  metadata together and roll back the tool registration when the metadata is rejected.
+- `on_tool_call` consults the policy: auto-allowed risks and unregistered tools (including
+  `axiom_spawn_subagent` and plain host/Rust tools) pass through; gated risks await
+  `handler.approve(ApprovalRequest)`, which receives the session, turn, invocation, and tool-call
+  IDs, tool name, title, risk, and arguments. The await is cancellable with the turn.
+- `ApprovalDecision::Deny` short-circuits execution into a failed `ToolOutput`
+  (`permission_denied`, message `denied by user`) emitted as `tool.completed` without running the
+  tool. The denial is written to tool history like any failed result, so the model sees it and can
+  adjust. An `Err` from the handler terminates the turn like any extension error.
+
+```rust
+use std::sync::Arc;
+
+use axiom_runtime::host::{ActionRisk, ApprovalDecision, ApprovalPolicy, ApprovalRequest};
+
+struct Prompt; // host UI: returns Allow after asking the user
+#[async_trait::async_trait]
+impl axiom_runtime::host::ApprovalHandler for Prompt {
+    async fn approve(&self, _req: ApprovalRequest) -> axiom_core::Result<ApprovalDecision> {
+        Ok(ApprovalDecision::Allow)
+    }
+}
+
+let hook = runtime.register_approval_hook(
+    Arc::new(Prompt),
+    ApprovalPolicy { auto_allow: vec![ActionRisk::Read] },
+)?;
+runtime.register_host_action(&hook, note_spec, "Edit note", ActionRisk::Write)?;
+```
+
+Host bindings offer the same flow at their own level: Node `AgentRuntime.createControlledSession`
+with `registerAction`/`ControlledSession` (see [embedding.md](embedding.md)), and Qt
+`AxiomClient.registerAction` with `setInteractiveApproval`/`resolveApproval` and the
+`approvalRequested` signal. When interactive approval is off, Qt actions with a non-`Read` risk are
+denied immediately with `permission_denied`.
 
 ## Subagents
 

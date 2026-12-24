@@ -3,11 +3,12 @@
 //! `Runtime` owns a dedicated Tokio worker pool on a manager thread; host calls return quickly
 //! and interact through session event streams and handle completions.
 
+mod bridge;
 #[doc(hidden)]
 pub mod contract;
-mod bridge;
 mod event_bus;
 mod extensions;
+pub mod host;
 mod invocation;
 mod iteration;
 mod runtime;

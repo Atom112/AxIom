@@ -73,6 +73,11 @@
 #define AXIOM_ERROR_ABI_MISMATCH -8
 
 /**
+ * Error code: permission denied.
+ */
+#define AXIOM_ERROR_PERMISSION_DENIED -9
+
+/**
  * Opaque runtime handle.
  */
 typedef struct axiom_runtime_t axiom_runtime_t;
@@ -166,6 +171,15 @@ AXIOM_API
 int32_t axiom_session_cancel(struct axiom_runtime_t *runtime,
                              uint64_t session_id,
                              uint64_t turn_id);
+
+/**
+ * Sets or clears the temporary session-level system context; `context = NULL` clears it.
+ * Effective from the next turn that starts and never persisted to history.
+ */
+AXIOM_API
+int32_t axiom_session_set_context(struct axiom_runtime_t *runtime,
+                                  uint64_t session_id,
+                                  const char *context);
 
 /**
  * Exports committed messages as a JSON array string (free with `axiom_string_free`).

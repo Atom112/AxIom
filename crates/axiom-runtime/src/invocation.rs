@@ -2,12 +2,14 @@
 
 use std::sync::Arc;
 
-use axiom_core::event::{EventKind, SubagentFinishedData, SubagentFinishedStatus, ToolCompletedData};
-use axiom_core::{AxiomError, ErrorCode, InvocationId, SessionId, ToolOutput, TurnId};
+use axiom_core::event::{
+    EventKind, SubagentFinishedData, SubagentFinishedStatus, ToolCompletedData,
+};
+use axiom_core::{ErrorCode, InvocationId, SessionId, ToolOutput, TurnId};
 
+use crate::runtime::SubagentLink;
 use crate::runtime::{ActiveInvocation, RuntimeInner};
 use crate::session::{Session, SessionState, emit_terminal_event};
-use crate::runtime::SubagentLink;
 
 pub(crate) fn register_active(
     inner: &RuntimeInner,
@@ -84,10 +86,10 @@ pub(crate) async fn cancel_turn_cleanup(
                 .remove(&id)
         };
         if let Some(link) = link {
-            if let Some(child_turn) = link.child_turn_id {
-                if let Ok(child) = inner.session_state(link.child_session_id) {
-                    let _ = Session { state: child }.cancel(child_turn);
-                }
+            if let Some(child_turn) = link.child_turn_id
+                && let Ok(child) = inner.session_state(link.child_session_id)
+            {
+                let _ = Session { state: child }.cancel(child_turn);
             }
             let _ = emit_terminal_event(
                 session,
@@ -164,19 +166,9 @@ pub(crate) async fn fail_turn_cleanup(
 
 /// Helper to cancel a child turn from a subagent link.
 pub(crate) fn cancel_child(inner: &RuntimeInner, link: &SubagentLink) {
-    if let Some(child_turn) = link.child_turn_id {
-        if let Ok(child) = inner.session_state(link.child_session_id) {
-            let _ = Session { state: child }.cancel(child_turn);
-        }
+    if let Some(child_turn) = link.child_turn_id
+        && let Ok(child) = inner.session_state(link.child_session_id)
+    {
+        let _ = Session { state: child }.cancel(child_turn);
     }
-}
-
-#[allow(dead_code)]
-pub(crate) fn invocation_error(code: ErrorCode, message: impl Into<String>) -> ToolOutput {
-    ToolOutput::failure(code, message)
-}
-
-#[allow(dead_code)]
-pub(crate) fn axiom_error(code: ErrorCode, message: impl Into<String>) -> AxiomError {
-    AxiomError::new(code, message)
 }

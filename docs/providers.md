@@ -105,14 +105,18 @@ their own retries.
 
 - Retryable failures: HTTP `429`, HTTP `5xx`, and network failures (`ProviderError::is_retryable`).
   Other HTTP statuses and protocol errors are not retried.
+- HTTP timeouts: connections time out after 30 seconds of connection establishment, and a stream that
+  produces no bytes for 5 minutes fails with a retryable network error (`stream idle timeout`).
+  There is no total-request timeout, so healthy long generations are never aborted by elapsed time.
 - Backoff for retry number `retry_no` (1-based):
   `floor(min(max_delay_ms, base_delay_ms * 2^(retry_no - 1)) * jitter)` with saturating arithmetic and
   uniform `jitter` in `[0, 1)`. If the response carries a valid numeric `Retry-After` header (seconds),
   the delay is raised to at least that value in milliseconds.
 - Before each retry the runtime emits `provider.retry {attempt, delay_ms, error}` and performs a
   cancellable sleep. Retries do not increase the iteration count.
-- A stream may only be reopened before the first chunk is delivered. Once any chunk has been emitted,
-  failure results in `turn.failed` with no replay.
+- A stream may only be reopened before the first host-visible delta event is emitted. Chunks that
+  produce no event (usage, tool-call deltas, finish) stay internal to the assembler and do not block
+  reopening; once a delta event has been emitted, failure results in `turn.failed` with no replay.
 - `ProviderError` serializes with fixed `code: "provider_error"` plus optional `status`, `network`, and
   `retry_after_ms`. Error messages are constructed from status/network classification only; response
   bodies, query strings, and headers are never included.

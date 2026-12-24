@@ -1,0 +1,73 @@
+// Shared wire and configuration types for the AxIom Node/Electron bindings.
+
+export type JsonObject = { [key: string]: any };
+
+export interface RuntimeConfig {
+  worker_threads?: number;
+  event_capacity?: number;
+  max_subagent_depth?: number;
+  max_concurrent_subagents?: number;
+  providers?: ProviderConfig[];
+  retry?: { max_retries?: number; base_delay_ms?: number; max_delay_ms?: number };
+  diagnostics?: boolean;
+}
+
+export interface ProviderConfig {
+  id: string;
+  kind: 'openai-compatible' | 'anthropic';
+  api_key: string;
+  base_url?: string;
+  headers?: Record<string, string>;
+  preserve_thinking?: boolean;
+}
+
+export interface BridgeConfig { id: string; }
+export interface TurnInput { text: string; }
+export interface ToolSpec { name: string; description: string; parameters: JsonObject; }
+export interface ToolContext {
+  session_id: number;
+  turn_id: number;
+  invocation_id: number;
+  tool_call_id: string;
+}
+export type ToolHandler = (args: any, ctx: ToolContext) => Promise<any> | any;
+export interface ToolOutputSuccess { is_error: false; result: any; }
+export interface ToolOutputFailure { is_error: true; error: { code: string; message: string }; }
+export type ToolOutput = ToolOutputSuccess | ToolOutputFailure;
+export type StreamChunk = JsonObject;
+export interface ProviderError {
+  code: 'provider_error';
+  message: string;
+  status?: number;
+  network?: boolean;
+  retry_after_ms?: number;
+}
+export interface Usage {
+  input_tokens: number;
+  output_tokens: number;
+}
+export interface Message {
+  role: 'system' | 'user' | 'assistant' | 'tool';
+  content: Array<{ type: 'text'; text: string }>;
+  tool_calls: Array<{ id: string; name: string; arguments: any }>;
+  tool_call_id?: string;
+  name?: string;
+  anthropic_blocks?: any[];
+}
+export interface ChatRequest {
+  model: string;
+  messages: Message[];
+  tools: ToolSpec[];
+  params: JsonObject;
+}
+export interface AgentProfile {
+  provider_id: string;
+  model: string;
+  system_prompt?: string;
+  params?: JsonObject;
+  tools?: string[];
+  max_iterations?: number;
+  tool_concurrency?: number;
+  turn_policy?: 'reject' | 'fifo';
+}
+export interface SessionConfig { profile: AgentProfile; initial_messages?: Message[]; }

@@ -410,7 +410,9 @@ impl<'de> Deserialize<'de> for Event {
     }
 }
 
-fn parse<T: serde::de::DeserializeOwned, E: serde::de::Error>(data: Value) -> std::result::Result<T, E> {
+fn parse<T: serde::de::DeserializeOwned, E: serde::de::Error>(
+    data: Value,
+) -> std::result::Result<T, E> {
     serde_json::from_value(data).map_err(E::custom)
 }
 
@@ -420,11 +422,7 @@ impl JsonSchema for Event {
     }
 
     fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        fn variant(
-            generator: &mut SchemaGenerator,
-            type_name: &str,
-            data: Value,
-        ) -> Value {
+        fn variant(generator: &mut SchemaGenerator, type_name: &str, data: Value) -> Value {
             let _ = generator;
             serde_json::json!({
                 "type": "object",

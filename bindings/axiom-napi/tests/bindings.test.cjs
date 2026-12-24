@@ -302,3 +302,26 @@ test('ID and entry validation errors carry stable codes', async () => {
   assert.throws(() => new AgentRuntime({ providers: [{ id: 'a', kind: 'gemini', api_key: 'k' }] }));
   await rt.shutdown();
 });
+
+test('orphaned in-flight pull settles when the iterator is returned', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  const session = await rt.createSession({ profile: { provider_id: 'script', model: 'fixture', tools: [] } });
+  await session.submit({ text: 'orphan' });
+  const iterator = session.events();
+  // Drain replayed events up to the pending provider request; the next pull then
+  // blocks natively until more events arrive (which never happens here).
+  let event = await iterator.next();
+  while (!event.done && event.value.type !== 'provider.request') {
+    event = await iterator.next();
+  }
+  assert.equal(event.value.type, 'provider.request');
+  const pending = iterator.next();
+  await iterator.return();
+  const timeout = sleep(2000).then(() => {
+    throw new Error('orphaned pull did not settle within 2s');
+  });
+  const settled = await Promise.race([pending, timeout]);
+  assert.deepEqual(settled, { done: true, value: undefined });
+  await rt.shutdown();
+});

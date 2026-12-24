@@ -95,6 +95,20 @@ function wireNormalUi() {
     const id = await window.axiom.rootSession();
     await window.axiom.submit(id, { text: 'smoke subagent' });
   };
+  // Controlled-session approvals arrive from the main process; the renderer only renders
+  // the request and resolves it (in a real host this would be a dialog with Allow/Deny).
+  window.axiom.onApproval((request) => {
+    log(`approval: ${request.title} (${request.risk})`);
+    const allow = window.confirm(`${request.title}\nTool: ${request.tool_name}\nRisk: ${request.risk}`);
+    window.axiom.resolveApproval(request.invocation_id, allow).catch(() => {});
+  });
+  document.getElementById('controlled').onclick = async () => {
+    const id = await window.axiom.controlledSession();
+    window.axiom.subscribe(id, 0, (_sid, event) => {
+      if (event.type === 'text.delta') log(event.data.delta);
+    });
+    await window.axiom.submit(id, { text: 'controlled demo' });
+  };
 }
 
 if (smoke) {

@@ -41,16 +41,43 @@ fn only_retryable_errors_and_attempt_bounds_yield_delays() {
 fn exponential_cap_jitter_floor_and_retry_after() {
     let p = policy(10, 100, 800);
     // cap = min(800, 100 * 2^(n-1)); jitter 0.5 => floor(cap * 0.5)
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 1, 0.5), Some(Duration::from_millis(50)));
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 2, 0.5), Some(Duration::from_millis(100)));
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 3, 0.5), Some(Duration::from_millis(200)));
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 4, 0.5), Some(Duration::from_millis(400)));
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 5, 0.5), Some(Duration::from_millis(400))); // capped at 800
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 1, 0.0), Some(Duration::from_millis(0)));
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 1, 0.9999), Some(Duration::from_millis(99)));
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 1, 1.0), Some(Duration::from_millis(100)));
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 1, 0.5),
+        Some(Duration::from_millis(50))
+    );
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 2, 0.5),
+        Some(Duration::from_millis(100))
+    );
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 3, 0.5),
+        Some(Duration::from_millis(200))
+    );
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 4, 0.5),
+        Some(Duration::from_millis(400))
+    );
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 5, 0.5),
+        Some(Duration::from_millis(400))
+    ); // capped at 800
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 1, 0.0),
+        Some(Duration::from_millis(0))
+    );
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 1, 0.9999),
+        Some(Duration::from_millis(99))
+    );
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 1, 1.0),
+        Some(Duration::from_millis(100))
+    );
     // Unknown jitter falls back to 0.
-    assert_eq!(p.delay(&ProviderError::http(429, "x"), 1, f64::NAN), Some(Duration::from_millis(0)));
+    assert_eq!(
+        p.delay(&ProviderError::http(429, "x"), 1, f64::NAN),
+        Some(Duration::from_millis(0))
+    );
 
     // Retry-After is a lower bound, even above the exponential cap.
     let ra = ProviderError::http(429, "x").with_retry_after_ms(Some(500));
@@ -68,9 +95,15 @@ fn saturating_arithmetic_does_not_overflow() {
     let d = p.delay(&ProviderError::http(429, "x"), 64, 0.5).unwrap();
     assert!(d.as_secs() > 100);
     let p2 = policy(64, 1000, 0);
-    assert_eq!(p2.delay(&ProviderError::http(429, "x"), 1, 0.5), Some(Duration::from_millis(0)));
+    assert_eq!(
+        p2.delay(&ProviderError::http(429, "x"), 1, 0.5),
+        Some(Duration::from_millis(0))
+    );
     let p3 = policy(64, 0, 1000);
-    assert_eq!(p3.delay(&ProviderError::http(429, "x"), 3, 0.5), Some(Duration::from_millis(0)));
+    assert_eq!(
+        p3.delay(&ProviderError::http(429, "x"), 3, 0.5),
+        Some(Duration::from_millis(0))
+    );
     let ra = ProviderError::http(429, "x").with_retry_after_ms(Some(u64::MAX));
     assert_eq!(p2.delay(&ra, 1, 0.5), Some(Duration::from_millis(u64::MAX)));
 }

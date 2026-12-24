@@ -140,7 +140,8 @@
         "provider_error",
         "cancelled",
         "internal",
-        "abi_mismatch"
+        "abi_mismatch",
+        "permission_denied"
       ],
       "type": "string"
     },

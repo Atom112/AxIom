@@ -4,15 +4,12 @@
 use std::collections::{HashMap, HashSet};
 use std::sync::{Arc, Mutex};
 
-use axiom_core::event::{
-    Event, EventKind, SubagentStartedData, ToolCompletedData, ToolInvocationRequestedData,
-};
+use axiom_core::event::{Event, EventKind};
 use axiom_core::{
     AgentProfile, AxiomError, ErrorCode, InvocationId, Message, Result, SessionConfig, SessionId,
     ToolOutput, TurnId, TurnInput,
 };
 use axiom_runtime::{EventStream, Runtime};
-use serde_json::Value;
 use tokio::task::JoinHandle;
 use tokio_util::sync::CancellationToken;
 
@@ -27,10 +24,10 @@ struct PendingInvocation {
 }
 
 /// Observer invoked synchronously while the single consumer task forwards a batch.
-pub type Observer = Arc<dyn Fn(&[Event]) + Send + Sync>;
+pub type Observer = Arc<dyn Fn(&[Arc<Event>]) + Send + Sync>;
 
 /// Event batch sink used by the Tauri `Channel` adapter (or test sinks).
-pub type Sink = Arc<dyn Fn(Vec<Event>) -> std::result::Result<(), ()> + Send + Sync>;
+pub type Sink = Arc<dyn Fn(Vec<Arc<Event>>) -> std::result::Result<(), ()> + Send + Sync>;
 
 #[derive(Default)]
 struct StateInner {
@@ -89,7 +86,12 @@ impl AgentState {
     }
 
     /// Submits a turn on a window-owned session.
-    pub fn submit_for(&self, window: &str, session_id: SessionId, input: TurnInput) -> Result<TurnId> {
+    pub fn submit_for(
+        &self,
+        window: &str,
+        session_id: SessionId,
+        input: TurnInput,
+    ) -> Result<TurnId> {
         self.ensure_owner(window, session_id)?;
         let session = self.runtime.session(session_id)?;
         let turn_id = session.submit(input)?;
@@ -109,10 +111,10 @@ impl AgentState {
             owned
         };
         if !owned {
-            if let Err(err) = session.cancel(turn_id) {
-                if !matches!(err.code, ErrorCode::NotFound | ErrorCode::InvalidState) {
-                    return Err(err);
-                }
+            if let Err(err) = session.cancel(turn_id)
+                && !matches!(err.code, ErrorCode::NotFound | ErrorCode::InvalidState)
+            {
+                return Err(err);
             }
             return Err(AxiomError::not_found("session not found for this window"));
         }
@@ -123,6 +125,17 @@ impl AgentState {
     pub fn cancel_for(&self, window: &str, session_id: SessionId, turn_id: TurnId) -> Result<()> {
         self.ensure_owner(window, session_id)?;
         self.runtime.session(session_id)?.cancel(turn_id)
+    }
+
+    /// Sets or clears the temporary session context for a window-owned session.
+    pub fn set_context_for(
+        &self,
+        window: &str,
+        session_id: SessionId,
+        context: Option<String>,
+    ) -> Result<()> {
+        self.ensure_owner(window, session_id)?;
+        self.runtime.session(session_id)?.set_context(context)
     }
 
     /// Exports committed messages of a window-owned session.
@@ -141,14 +154,19 @@ impl AgentState {
         output.validate()?;
         let info = {
             let inner = self.lock();
-            inner.pending.get(&invocation_id).map(|p| PendingInvocation {
-                session_id: p.session_id,
-                window: p.window.clone(),
-            })
+            inner
+                .pending
+                .get(&invocation_id)
+                .map(|p| PendingInvocation {
+                    session_id: p.session_id,
+                    window: p.window.clone(),
+                })
         };
         let info = info.ok_or_else(|| AxiomError::not_found("invocation not found"))?;
         if info.window != window {
-            return Err(AxiomError::not_found("invocation not found for this window"));
+            return Err(AxiomError::not_found(
+                "invocation not found for this window",
+            ));
         }
         let result = self.runtime.complete_tool(invocation_id, output);
         self.lock().pending.remove(&invocation_id);
@@ -200,13 +218,9 @@ impl AgentState {
                 .await;
         });
         let mut inner = self.lock();
-        inner.subscriptions.insert(
-            session_id,
-            Subscription {
-                cancel,
-                join,
-            },
-        );
+        inner
+            .subscriptions
+            .insert(session_id, Subscription { cancel, join });
         Ok(())
     }
 
@@ -241,7 +255,7 @@ impl AgentState {
         drop(stream);
     }
 
-    fn observe_events(&self, window: &str, session_id: SessionId, batch: &[Event]) {
+    fn observe_events(&self, window: &str, session_id: SessionId, batch: &[Arc<Event>]) {
         let mut inner = self.lock();
         for event in batch {
             match &event.kind {
@@ -255,7 +269,9 @@ impl AgentState {
                             .insert(turn_id);
                     }
                 }
-                EventKind::TurnCompleted(_) | EventKind::TurnFailed(_) | EventKind::TurnCancelled(_) => {
+                EventKind::TurnCompleted(_)
+                | EventKind::TurnFailed(_)
+                | EventKind::TurnCancelled(_) => {
                     match event.turn_id {
                         Some(turn_id) => {
                             if let Some(turns) = inner.active_turns.get_mut(&session_id) {
@@ -374,15 +390,15 @@ impl AgentState {
     }
 }
 
-#[allow(dead_code)]
-fn _type_checks(_: SubagentStartedData, _: ToolInvocationRequestedData, _: ToolCompletedData, _: Value) {}
-
 /// Error helper used by adapters that need a stable code.
 pub fn invalid_argument(message: impl Into<String>) -> AxiomError {
     AxiomError::new(ErrorCode::InvalidArgument, message)
 }
 
 /// Re-exported helper for host setup.
-pub fn profile_with_provider(provider_id: impl Into<String>, model: impl Into<String>) -> AgentProfile {
+pub fn profile_with_provider(
+    provider_id: impl Into<String>,
+    model: impl Into<String>,
+) -> AgentProfile {
     AgentProfile::new(provider_id, model)
 }

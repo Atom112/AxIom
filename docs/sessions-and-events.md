@@ -35,11 +35,14 @@ Each session runs one turn at a time through a serial driver:
 -> optional tool phase -> next `iteration.started` or a single terminal event.
 
 - The user input is staged once per turn. Temporary prompt fragments from extensions are not persisted.
+- Turn input text is limited to 4 MiB (4,194,304 bytes) and the session-level context to 1 MiB
+  (1,048,576 bytes), counted in bytes; inputs exceeding either limit are rejected at entry with
+  `invalid_argument`.
 - Each request is built from the session system prompt, extension fragments, committed history, and
   staged messages for the current turn.
 - Retryable provider failures emit `provider.retry` and perform a cancellable sleep without adding an
-  iteration. Exhausted retries, failure after a chunk was emitted, or a stream without a finish result in
-  `turn.failed`.
+  iteration. Exhausted retries, failure after a host-visible delta event was emitted, or a stream
+  without a finish result in `turn.failed`.
 - `message.completed` carries the assembled assistant message. Empty arguments in tool-call deltas are
   treated as `{}`; invalid or duplicate call IDs or non-object arguments fail the turn with
   `provider_error` without executing partial calls.
@@ -56,6 +59,15 @@ Each session runs one turn at a time through a serial driver:
 Hand-written contract vectors in [`tests/contracts/`](../tests/contracts/) (`text.json`, `tool.json`,
 `tool-error.json`, `cancel.json`, `subagent.json`) show the exact event ordering, payloads, and history
 for each scenario.
+
+**Session context.** `Session::set_context(Option<String>)` installs a temporary system message that is
+injected into every request after the profile system prompt. It is effective for turns that start
+after the call (a running turn keeps the context it was built with) and is never persisted to committed
+history or `initial_messages` imports, so it does not appear in `export_messages`. Passing `None` or
+whitespace-only text clears it; no event is emitted for set or clear. Binding names: `set_context`
+(Rust `Session`, also `clear_context` in C++), `setContext` (Node `Session`/`ControlledSession` and
+Qt `AxiomClient`), `axiom_set_context` (Tauri command), and `axiom_session_set_context` (C ABI; see
+[`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md)).
 
 ## Event contract
 

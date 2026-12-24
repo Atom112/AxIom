@@ -21,6 +21,8 @@ struct TestStore {
     appended: Mutex<Vec<(SessionId, Vec<Message>)>>,
     fail_append: AtomicBool,
     fail_delete: AtomicBool,
+    load_gate: Option<Gate>,
+    append_gate: Option<Gate>,
 }
 
 impl TestStore {
@@ -33,6 +35,9 @@ impl TestStore {
 impl SessionStore for TestStore {
     async fn load(&self, id: SessionId) -> Result<Vec<Message>> {
         self.load_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = &self.load_gate {
+            gate.wait().await;
+        }
         self.data
             .lock()
             .unwrap()
@@ -43,6 +48,9 @@ impl SessionStore for TestStore {
 
     async fn append(&self, id: SessionId, msgs: &[Message]) -> Result<()> {
         self.append_calls.fetch_add(1, Ordering::SeqCst);
+        if let Some(gate) = &self.append_gate {
+            gate.wait().await;
+        }
         if self.fail_append.load(Ordering::SeqCst) {
             return Err(AxiomError::internal("disk full"));
         }
@@ -65,7 +73,7 @@ impl SessionStore for TestStore {
     }
 }
 
-async fn wait_terminal(pump: &mut Pump, timeout: Duration) -> axiom_core::Event {
+async fn wait_terminal(pump: &mut Pump, timeout: Duration) -> Arc<axiom_core::Event> {
     loop {
         let event = pump.next(timeout).await;
         if is_terminal(&event) {
@@ -74,7 +82,11 @@ async fn wait_terminal(pump: &mut Pump, timeout: Duration) -> axiom_core::Event 
     }
 }
 
-async fn wait_terminal_for(pump: &mut Pump, turn_id: axiom_core::TurnId, timeout: Duration) -> axiom_core::Event {
+async fn wait_terminal_for(
+    pump: &mut Pump,
+    turn_id: axiom_core::TurnId,
+    timeout: Duration,
+) -> Arc<axiom_core::Event> {
     loop {
         let event = pump.next(timeout).await;
         if is_terminal(&event) && event.turn_id == Some(turn_id) {
@@ -110,18 +122,30 @@ async fn initial_messages_written_once_and_restored_session_continues() {
 
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("new", 2, 3));
-    session.submit(TurnInput { text: "hello".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "hello".into(),
+        })
+        .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
     assert_eq!(store.append_calls.load(Ordering::SeqCst), 1);
     let first_append = store.appended.lock().unwrap()[0].1.clone();
-    assert_eq!(first_append.len(), 4, "initial messages + turn appended once");
+    assert_eq!(
+        first_append.len(),
+        4,
+        "initial messages + turn appended once"
+    );
     assert_eq!(first_append[0], initial[0]);
     assert_eq!(first_append[3].text(), "new");
     assert_eq!(session.export_messages().len(), 4);
 
     provider.push(text_items("again", 1, 1));
-    session.submit(TurnInput { text: "second".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "second".into(),
+        })
+        .unwrap();
     let _ = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(store.append_calls.load(Ordering::SeqCst), 2);
     assert_eq!(store.appended.lock().unwrap()[1].1.len(), 2);
@@ -136,7 +160,10 @@ async fn initial_messages_written_once_and_restored_session_continues() {
     assert_eq!(restored, sid);
     assert_eq!(store.load_calls.load(Ordering::SeqCst), 1);
     assert_eq!(
-        runtime2.restore_session(sid, profile_p.clone()).unwrap_err().code,
+        runtime2
+            .restore_session(sid, profile_p.clone())
+            .unwrap_err()
+            .code,
         ErrorCode::InvalidState
     );
     let session2 = runtime2.session(sid).unwrap();
@@ -146,11 +173,19 @@ async fn initial_messages_written_once_and_restored_session_continues() {
     assert!(matches!(first.kind, EventKind::SessionCreated(_)));
     assert_eq!(first.seq, 1);
     provider2.push(text_items("more", 1, 1));
-    session2.submit(TurnInput { text: "third".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "third".into(),
+        })
+        .unwrap();
     let terminal2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(matches!(terminal2.kind, EventKind::TurnCompleted(_)));
     assert_eq!(store.append_calls.load(Ordering::SeqCst), 3);
-    assert_eq!(store.appended.lock().unwrap()[2].1.len(), 2, "restored session does not rewrite initial");
+    assert_eq!(
+        store.appended.lock().unwrap()[2].1.len(),
+        2,
+        "restored session does not rewrite initial"
+    );
     assert_eq!(session2.export_messages().len(), 8);
     // Session ID high-water mark advanced past the restored ID.
     let new_sid = runtime2
@@ -166,30 +201,50 @@ async fn initial_messages_written_once_and_restored_session_continues() {
 async fn restore_failures_release_reservation_and_validate_history() {
     let store = Arc::new(TestStore::default());
     let runtime = Runtime::with_store(turn_config(), store.clone()).unwrap();
-    runtime.register_provider(ScriptedProvider::new("p")).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
     let prof = profile("p", "m");
     let missing_id = SessionId::new(99).unwrap();
     assert_eq!(
-        runtime.restore_session(missing_id, prof.clone()).unwrap_err().code,
+        runtime
+            .restore_session(missing_id, prof.clone())
+            .unwrap_err()
+            .code,
         ErrorCode::NotFound
     );
     // Reservation was released: after store data appears, restore succeeds.
     let history = vec![Message::user("u"), Message::assistant("a")];
     store.put(missing_id, history.clone());
-    assert_eq!(runtime.restore_session(missing_id, prof.clone()).unwrap(), missing_id);
-    assert_eq!(runtime.session(missing_id).unwrap().export_messages(), history);
+    assert_eq!(
+        runtime.restore_session(missing_id, prof.clone()).unwrap(),
+        missing_id
+    );
+    assert_eq!(
+        runtime.session(missing_id).unwrap().export_messages(),
+        history
+    );
 
     // Invalid stored history is rejected and not visible.
     let bad_id = SessionId::new(50).unwrap();
     store.put(bad_id, vec![Message::assistant("orphan")]);
     assert_eq!(
-        runtime.restore_session(bad_id, prof.clone()).unwrap_err().code,
+        runtime
+            .restore_session(bad_id, prof.clone())
+            .unwrap_err()
+            .code,
         ErrorCode::InvalidArgument
     );
-    assert_eq!(runtime.session(bad_id).unwrap_err().code, ErrorCode::NotFound);
+    assert_eq!(
+        runtime.session(bad_id).unwrap_err().code,
+        ErrorCode::NotFound
+    );
     // Reservation released: retry reports invalid history again, not "already being restored".
     assert_eq!(
-        runtime.restore_session(bad_id, prof.clone()).unwrap_err().code,
+        runtime
+            .restore_session(bad_id, prof.clone())
+            .unwrap_err()
+            .code,
         ErrorCode::InvalidArgument
     );
     // Restoring an already registered ID rejects.
@@ -207,12 +262,18 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     runtime.register_provider(provider.clone()).unwrap();
     let mut prof = profile("p", "m");
     prof.tools = Some(Vec::new());
-    let sid = runtime.create_session(session_config(prof.clone())).unwrap();
+    let sid = runtime
+        .create_session(session_config(prof.clone()))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     store.fail_append.store(true, Ordering::SeqCst);
     provider.push(text_items("lost", 1, 1));
-    session.submit(TurnInput { text: "fail".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "fail".into(),
+        })
+        .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     match &terminal.kind {
         EventKind::TurnFailed(d) => assert_eq!(d.error.code, ErrorCode::Internal),
@@ -221,7 +282,11 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     assert!(session.export_messages().is_empty());
     store.fail_append.store(false, Ordering::SeqCst);
     provider.push(text_items("saved", 1, 1));
-    session.submit(TurnInput { text: "retry".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "retry".into(),
+        })
+        .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
     assert_eq!(session.export_messages().len(), 2);
@@ -229,17 +294,31 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
 
     // Async delete: busy check, store failure keeps session usable, success removes it.
     provider.push_delayed(150, text_items("busy", 1, 1));
-    let busy_turn = session.submit(TurnInput { text: "active".into() }).unwrap();
-    assert_eq!(runtime.delete_session_async(sid).unwrap_err().code, ErrorCode::SessionBusy);
+    let busy_turn = session
+        .submit(TurnInput {
+            text: "active".into(),
+        })
+        .unwrap();
+    assert_eq!(
+        runtime.delete_session_async(sid).unwrap_err().code,
+        ErrorCode::SessionBusy
+    );
     let mut pump2 = Pump::new(session.subscribe(0).unwrap());
     let _ = wait_terminal_for(&mut pump2, busy_turn, Duration::from_secs(3)).await;
     drop(pump2);
     store.fail_delete.store(true, Ordering::SeqCst);
-    assert_eq!(runtime.delete_session_async(sid).unwrap_err().code, ErrorCode::Internal);
+    assert_eq!(
+        runtime.delete_session_async(sid).unwrap_err().code,
+        ErrorCode::Internal
+    );
     assert!(runtime.session(sid).is_ok());
     // Still usable after failed deletion.
     provider.push(text_items("still", 1, 1));
-    let alive_turn = session.submit(TurnInput { text: "alive".into() }).unwrap();
+    let alive_turn = session
+        .submit(TurnInput {
+            text: "alive".into(),
+        })
+        .unwrap();
     let mut pump3 = Pump::new(session.subscribe(0).unwrap());
     let _ = wait_terminal_for(&mut pump3, alive_turn, Duration::from_secs(3)).await;
     drop(pump3);
@@ -247,7 +326,12 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     runtime.delete_session_async(sid).unwrap();
     assert_eq!(runtime.session(sid).unwrap_err().code, ErrorCode::NotFound);
     assert_eq!(
-        session.submit(TurnInput { text: "after".into() }).unwrap_err().code,
+        session
+            .submit(TurnInput {
+                text: "after".into()
+            })
+            .unwrap_err()
+            .code,
         ErrorCode::InvalidState
     );
     assert!(runtime.list_sessions().is_empty());
@@ -256,12 +340,17 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn invalid_initial_messages_rejected_at_creation() {
     let runtime = Runtime::new(turn_config()).unwrap();
-    runtime.register_provider(ScriptedProvider::new("p")).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
     let bad = axiom_core::SessionConfig {
         profile: profile("p", "m"),
         initial_messages: vec![Message::assistant("orphan")],
     };
-    assert_eq!(runtime.create_session(bad).unwrap_err().code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        runtime.create_session(bad).unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
     let missing_provider = axiom_core::SessionConfig {
         profile: profile("nope", "m"),
         initial_messages: Vec::new(),
@@ -271,4 +360,150 @@ async fn invalid_initial_messages_rejected_at_creation() {
         ErrorCode::NotFound
     );
     let _ = ToolOutput::success(1);
+}
+
+/// §2.4 cancel-vs-commit arbitration: `cancel` must reject with `invalid_state` once the turn
+/// has entered the Committing phase, and the turn must still complete exactly once.
+///
+/// `finish_commit` sets `phase = Committing` under the session lock *before* awaiting
+/// `store.append`, so parking inside `append` pins the phase at Committing.
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn commit_phase_cancel_returns_invalid_state_and_completes_exactly_once() {
+    let gate = Gate::new();
+    let store = Arc::new(TestStore {
+        append_gate: Some(gate.clone()),
+        ..TestStore::default()
+    });
+    let provider = ScriptedProvider::new("p");
+    let runtime = Runtime::with_store(turn_config(), store.clone()).unwrap();
+    runtime.register_provider(provider.clone()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(Vec::new());
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+
+    provider.push(text_items("payload", 2, 3));
+    let turn = session
+        .submit(TurnInput {
+            text: "commit".into(),
+        })
+        .unwrap();
+
+    // Wait until the turn has reached the store append (phase is already Committing).
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while store.append_calls.load(Ordering::SeqCst) < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "store.append was never called"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+
+    // The turn is inside `store.append` with phase == Committing: cancel must be rejected.
+    assert_eq!(
+        session.cancel(turn).unwrap_err().code,
+        ErrorCode::InvalidState,
+        "cancel must be rejected during the Committing phase"
+    );
+
+    // Release the append and verify the turn completes exactly once.
+    gate.release();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    let mut terminals = 0;
+    let mut last_seq = 0u64;
+    let completed;
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        assert_eq!(event.seq, last_seq + 1, "sequence must stay contiguous");
+        last_seq = event.seq;
+        if is_terminal(&event) {
+            terminals += 1;
+            completed = matches!(event.kind, EventKind::TurnCompleted(_));
+            break;
+        }
+    }
+    assert_eq!(terminals, 1, "exactly one terminal event");
+    assert!(completed, "terminal must be turn.completed");
+    assert_eq!(
+        store.append_calls.load(Ordering::SeqCst),
+        1,
+        "exactly one append"
+    );
+    assert_eq!(
+        session.export_messages().len(),
+        2,
+        "history grew by the turn"
+    );
+    assert_eq!(session.export_messages()[1].text(), "payload");
+
+    // A second cancel of the finished turn no longer reports the commit-phase rejection.
+    assert_eq!(session.cancel(turn).unwrap_err().code, ErrorCode::NotFound);
+}
+
+/// Two concurrent restores of the same session ID: exactly one wins; the loser gets
+/// `invalid_state` ("already being restored" or "already exists" — both acceptable).
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn concurrent_duplicate_restore_yields_single_session() {
+    let gate = Gate::new();
+    let store = Arc::new(TestStore {
+        load_gate: Some(gate.clone()),
+        ..TestStore::default()
+    });
+    let runtime = Runtime::with_store(turn_config(), store.clone()).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let prof = profile("p", "m");
+    let sid = SessionId::new(77).unwrap();
+    let history = vec![Message::user("old"), Message::assistant("old reply")];
+    store.put(sid, history.clone());
+
+    let (tx1, rx1) = std::sync::mpsc::channel::<axiom_core::Result<SessionId>>();
+    let (tx2, rx2) = std::sync::mpsc::channel::<axiom_core::Result<SessionId>>();
+    let rt1 = runtime.clone();
+    let prof1 = prof.clone();
+    let t1 = std::thread::spawn(move || {
+        let _ = tx1.send(rt1.restore_session(sid, prof1));
+    });
+    // Hold the first restore inside its gated store load; the restoring reservation is held.
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while store.load_calls.load(Ordering::SeqCst) < 1 {
+        assert!(
+            tokio::time::Instant::now() < deadline,
+            "first restore never reached the store load"
+        );
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    let rt2 = runtime.clone();
+    let prof2 = prof.clone();
+    let t2 = std::thread::spawn(move || {
+        let _ = tx2.send(rt2.restore_session(sid, prof2));
+    });
+
+    gate.release();
+    let r1 = rx1
+        .recv_timeout(Duration::from_secs(5))
+        .expect("first restore thread hung");
+    let r2 = rx2
+        .recv_timeout(Duration::from_secs(5))
+        .expect("second restore thread hung");
+    t1.join().unwrap();
+    t2.join().unwrap();
+
+    let ok_count = [&r1, &r2].iter().filter(|r| r.is_ok()).count();
+    assert_eq!(
+        ok_count, 1,
+        "exactly one restore wins; got {r1:?} and {r2:?}"
+    );
+    for r in [&r1, &r2] {
+        if let Err(e) = r {
+            assert_eq!(e.code, ErrorCode::InvalidState, "loser gets invalid_state");
+        }
+    }
+    assert_eq!(
+        runtime.session(sid).unwrap().export_messages(),
+        history,
+        "winner registered the restored session"
+    );
+    assert!(runtime.list_sessions().contains(&sid));
 }

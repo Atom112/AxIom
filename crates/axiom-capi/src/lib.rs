@@ -4,6 +4,11 @@
 //! with the paired free function; handles are opaque; every entry point catches panics and writes
 //! the thread-local last error.
 
+// The extern "C" entry points take raw pointers on purpose: they are the C ABI boundary. Safety is
+// a per-entry contract documented in ABI.md (callers own handle lifetimes and output pointers);
+// each wrapper validates NULL and defers to the runtime instead of relying on Rust `unsafe` rules.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 mod errors;
 mod handles;
 mod json;
@@ -16,9 +21,10 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axiom_core::event::Event;
 use axiom_core::{
-    AxiomError, BridgeConfig, ErrorCode, InvocationId, ProviderError, RequestId, Result,
-    RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
+    AxiomError, BridgeConfig, InvocationId, ProviderError, RequestId, Result, RuntimeConfig,
+    SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use axiom_runtime::Runtime;
 
@@ -45,6 +51,8 @@ pub const AXIOM_ERROR_CANCELLED: i32 = -6;
 pub const AXIOM_ERROR_INTERNAL: i32 = -7;
 /// Error code: ABI mismatch.
 pub const AXIOM_ERROR_ABI_MISMATCH: i32 = -8;
+/// Error code: permission denied.
+pub const AXIOM_ERROR_PERMISSION_DENIED: i32 = -9;
 
 const ABI_VERSION: u32 = 1;
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
@@ -52,10 +60,7 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 /// Returns the ABI version (`1`). Never panics; returns 0 on an unexpected failure.
 #[unsafe(no_mangle)]
 pub extern "C" fn axiom_abi_version() -> u32 {
-    match std::panic::catch_unwind(|| ABI_VERSION) {
-        Ok(v) => v,
-        Err(_) => 0,
-    }
+    std::panic::catch_unwind(|| ABI_VERSION).unwrap_or_default()
 }
 
 /// Returns the static semver string. Borrowed; do not free.
@@ -228,6 +233,30 @@ pub extern "C" fn axiom_session_cancel(
     })
 }
 
+/// Sets or clears the temporary session-level system context; `context = NULL` clears it.
+/// Effective from the next turn that starts and never persisted to history.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_set_context(
+    runtime: *mut axiom_runtime_t,
+    session_id: u64,
+    context: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        // SAFETY: the host passes a live handle created by `axiom_runtime_create` (or NULL) and
+        // serializes free against all calls on the same pointer.
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let sid = SessionId::new(session_id)?;
+        let session = handle.runtime.session(sid)?;
+        if context.is_null() {
+            session.set_context(None)
+        } else {
+            let text = cstr(context, "context")?;
+            session.set_context(Some(text.to_owned()))
+        }
+    })
+}
+
 /// Exports committed messages as a JSON array string (free with `axiom_string_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn axiom_session_export_messages(
@@ -299,7 +328,8 @@ pub extern "C" fn axiom_stream_poll(
         match batch {
             None => Ok(1),
             Some(events) => {
-                let json = to_json(&events)?;
+                let refs: Vec<&Event> = events.iter().map(|e| &**e).collect();
+                let json = to_json(&refs)?;
                 let ptr = to_c_string(json)?;
                 unsafe { *out_events_json = ptr };
                 Ok(0)
@@ -320,10 +350,7 @@ pub extern "C" fn axiom_stream_close(stream: *mut axiom_stream_t) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: created by `axiom_session_subscribe` and closed exactly once by the host.
         let boxed = unsafe { Box::from_raw(stream) };
-        let mut guard = boxed
-            .stream
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = boxed.stream.lock().unwrap_or_else(|e| e.into_inner());
         let event_stream = guard.take();
         drop(guard);
         drop(event_stream);
@@ -347,10 +374,7 @@ pub extern "C" fn axiom_tool_register(
 
 /// Unregisters a tool by UTF-8 name.
 #[unsafe(no_mangle)]
-pub extern "C" fn axiom_tool_unregister(
-    runtime: *mut axiom_runtime_t,
-    name: *const c_char,
-) -> i32 {
+pub extern "C" fn axiom_tool_unregister(runtime: *mut axiom_runtime_t, name: *const c_char) -> i32 {
     catch_code(|| {
         let handle = unsafe { runtime.as_ref() }
             .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
@@ -455,6 +479,3 @@ pub extern "C" fn axiom_string_free(ptr: *mut c_char) {
 pub extern "C" fn axiom_events_free(ptr: *mut c_char) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free_c_string(ptr)));
 }
-
-#[allow(dead_code)]
-fn _unused(_: ErrorCode) {}

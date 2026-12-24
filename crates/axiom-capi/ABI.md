@@ -22,6 +22,9 @@ Runtime and sessions:
 - `axiom_stream_t *axiom_session_subscribe(axiom_runtime_t*, uint64_t session_id, uint64_t after_seq)` - `NULL` on error.
 - `int32_t axiom_session_submit(axiom_runtime_t*, uint64_t session_id, const char *input_json, uint64_t *out_turn_id)`
 - `int32_t axiom_session_cancel(axiom_runtime_t*, uint64_t session_id, uint64_t turn_id)`
+- `int32_t axiom_session_set_context(axiom_runtime_t*, uint64_t session_id, const char *context)` -
+  sets or clears the temporary session-level system context; `context` is UTF-8 NUL-terminated and
+  `NULL` clears it; effective from the next turn that starts and never persisted to history.
 - `int32_t axiom_session_export_messages(axiom_runtime_t*, uint64_t session_id, char **out_messages_json)`
 
 Event streams:
@@ -46,13 +49,15 @@ Tools, bridges, and logs:
 ## Error codes
 
 `0` ok, `1` poll timeout, `-1` invalid_argument, `-2` invalid_state, `-3` not_found, `-4` session_busy,
-`-5` provider_error, `-6` cancelled, `-7` internal, `-8` abi_mismatch. Codes are append-only.
+`-5` provider_error, `-6` cancelled, `-7` internal, `-8` abi_mismatch, `-9` permission_denied.
+Codes are append-only.
 
 ## Validation, ownership, threading
 
 - Every entry resets legal out parameters (`0`/`NULL`) before validating required pointers, UTF-8, JSON,
   and schemas; unknown fields, malformed JSON, empty identifiers, non-positive capacities, invalid URLs,
-  or non-finite generation parameters fail with `invalid_argument` before any task starts.
+  non-finite generation parameters, turn input text over 4 MiB, or session context over 1 MiB fail with
+  `invalid_argument` before any task starts.
 - Every exported call runs under `catch_unwind`; panics set thread-local `internal` and return the
   corresponding negative code / `NULL`. The log callback is the only host function pointer.
 - Strings are UTF-8 and NUL-terminated. Output strings are allocated by Rust and must be released with

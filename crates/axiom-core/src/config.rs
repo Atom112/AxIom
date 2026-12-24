@@ -87,7 +87,10 @@ impl fmt::Debug for ProviderConfig {
             .field("kind", &self.kind)
             .field("api_key", &"<redacted>")
             .field("base_url", &self.base_url)
-            .field("headers", &format_args!("<{} redacted header(s)>", self.headers.len()))
+            .field(
+                "headers",
+                &format_args!("<{} redacted header(s)>", self.headers.len()),
+            )
             .field("preserve_thinking", &self.preserve_thinking)
             .finish()
     }
@@ -135,12 +138,12 @@ impl Default for RuntimeConfig {
 impl RuntimeConfig {
     /// Validates all entry-level constraints before any runtime state is created.
     pub fn validate(&self) -> Result<()> {
-        if let Some(threads) = self.worker_threads {
-            if threads == 0 {
-                return Err(AxiomError::invalid_argument(
-                    "worker_threads must be a positive integer",
-                ));
-            }
+        if let Some(threads) = self.worker_threads
+            && threads == 0
+        {
+            return Err(AxiomError::invalid_argument(
+                "worker_threads must be a positive integer",
+            ));
         }
         if self.event_capacity == 0 {
             return Err(AxiomError::invalid_argument(
@@ -215,10 +218,16 @@ fn validate_base_url(url: &str) -> Result<()> {
     } else if let Some(rest) = url.strip_prefix("http://") {
         (true, rest)
     } else {
-        return Err(AxiomError::invalid_argument("base_url must use http or https"));
+        return Err(AxiomError::invalid_argument(
+            "base_url must use http or https",
+        ));
     };
     let authority = rest.split('/').next().unwrap_or("");
-    if authority.is_empty() || authority.contains(' ') || authority.contains('?') || authority.contains('#') {
+    if authority.is_empty()
+        || authority.contains(' ')
+        || authority.contains('?')
+        || authority.contains('#')
+    {
         return Err(AxiomError::invalid_argument("base_url must be a valid URL"));
     }
     if is_cleartext && !is_loopback_authority(authority) {
@@ -250,10 +259,10 @@ fn is_loopback_authority(authority: &str) -> bool {
             Some((host, port)) => (host, Some(port)),
             None => (authority, None),
         };
-        if let Some(port) = port {
-            if port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()) {
-                return false;
-            }
+        if let Some(port) = port
+            && (port.is_empty() || !port.bytes().all(|b| b.is_ascii_digit()))
+        {
+            return false;
         }
         host
     };
@@ -270,7 +279,9 @@ fn valid_port_suffix(suffix: &str) -> bool {
 /// Validates a provider config (URL, header names/values, protected headers, duplicate names).
 pub fn validate_provider_config(config: &ProviderConfig) -> Result<()> {
     if config.id.trim().is_empty() {
-        return Err(AxiomError::invalid_argument("provider id must not be empty"));
+        return Err(AxiomError::invalid_argument(
+            "provider id must not be empty",
+        ));
     }
     if config.id.trim() != config.id {
         return Err(AxiomError::invalid_argument(
@@ -359,10 +370,14 @@ impl AgentProfile {
 
     pub fn validate(&self) -> Result<()> {
         if self.provider_id.trim().is_empty() {
-            return Err(AxiomError::invalid_argument("profile.provider_id must not be empty"));
+            return Err(AxiomError::invalid_argument(
+                "profile.provider_id must not be empty",
+            ));
         }
         if self.model.trim().is_empty() {
-            return Err(AxiomError::invalid_argument("profile.model must not be empty"));
+            return Err(AxiomError::invalid_argument(
+                "profile.model must not be empty",
+            ));
         }
         if self.max_iterations == 0 {
             return Err(AxiomError::invalid_argument(
@@ -409,6 +424,12 @@ impl SessionConfig {
     }
 }
 
+/// Maximum accepted length of a turn input text, in bytes.
+pub const MAX_TURN_INPUT_BYTES: usize = 4 * 1024 * 1024;
+
+/// Maximum accepted length of the session-level context, in bytes.
+pub const MAX_SESSION_CONTEXT_BYTES: usize = 1024 * 1024;
+
 /// One user turn input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnInput {
@@ -418,7 +439,14 @@ pub struct TurnInput {
 impl TurnInput {
     pub fn validate(&self) -> Result<()> {
         if self.text.trim().is_empty() {
-            return Err(AxiomError::invalid_argument("turn input text must not be blank"));
+            return Err(AxiomError::invalid_argument(
+                "turn input text must not be blank",
+            ));
+        }
+        if self.text.len() > MAX_TURN_INPUT_BYTES {
+            return Err(AxiomError::invalid_argument(
+                "turn input exceeds maximum size",
+            ));
         }
         Ok(())
     }
@@ -448,15 +476,17 @@ pub struct SpawnArgs {
 impl SpawnArgs {
     pub fn validate(&self) -> Result<()> {
         if self.task.trim().is_empty() {
-            return Err(AxiomError::invalid_argument("subagent task must not be empty"));
+            return Err(AxiomError::invalid_argument(
+                "subagent task must not be empty",
+            ));
         }
         if let Some(overrides) = &self.profile_overrides {
-            if let Some(model) = &overrides.model {
-                if model.trim().is_empty() {
-                    return Err(AxiomError::invalid_argument(
-                        "profile_overrides.model must not be empty",
-                    ));
-                }
+            if let Some(model) = &overrides.model
+                && model.trim().is_empty()
+            {
+                return Err(AxiomError::invalid_argument(
+                    "profile_overrides.model must not be empty",
+                ));
             }
             if let Some(tools) = &overrides.tools {
                 let mut seen = std::collections::HashSet::new();

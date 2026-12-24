@@ -4,6 +4,7 @@
 //! subscriptions, cancellation, and completions) from a JSON scenario vector.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axiom_core::{
@@ -176,7 +177,7 @@ impl Runner {
                     self.terminal_seen
                 ));
             }
-            let mut pending: Vec<(String, Event)> = Vec::new();
+            let mut pending: Vec<(String, Arc<Event>)> = Vec::new();
             let aliases: Vec<String> = self.alias_order.clone();
             for alias in &aliases {
                 if let Some(stream) = self.streams.get_mut(alias) {
@@ -202,19 +203,19 @@ impl Runner {
                     .iter()
                     .find(|a| !self.terminal_seen.contains(*a))
                     .cloned();
-                if let Some(alias) = waiting_alias {
-                    if let Some(stream) = self.streams.get_mut(&alias) {
-                        match stream.poll(Duration::from_millis(20)) {
-                            Ok(Some(batch)) => {
-                                for event in batch {
-                                    pending.push((alias.clone(), event));
-                                }
+                if let Some(alias) = waiting_alias
+                    && let Some(stream) = self.streams.get_mut(&alias)
+                {
+                    match stream.poll(Duration::from_millis(20)) {
+                        Ok(Some(batch)) => {
+                            for event in batch {
+                                pending.push((alias.clone(), event));
                             }
-                            Ok(None) => {}
-                            Err(e) => {
-                                if !self.terminal_seen.contains(&alias) {
-                                    return Err(format!("stream {alias} error: {e}"));
-                                }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            if !self.terminal_seen.contains(&alias) {
+                                return Err(format!("stream {alias} error: {e}"));
                             }
                         }
                     }
@@ -232,8 +233,8 @@ impl Runner {
             .all(|alias| self.terminal_seen.contains(alias))
     }
 
-    fn handle_event(&mut self, alias: &str, event: Event) -> Result<(), String> {
-        let value = serde_json::to_value(&event).map_err(|e| e.to_string())?;
+    fn handle_event(&mut self, alias: &str, event: Arc<Event>) -> Result<(), String> {
+        let value = serde_json::to_value(&*event).map_err(|e| e.to_string())?;
         let event_type = value
             .get("type")
             .and_then(Value::as_str)
@@ -300,8 +301,8 @@ impl Runner {
                     .get("request_id")
                     .and_then(Value::as_u64)
                     .ok_or_else(|| "emit action requires provider.request trigger".to_owned())?;
-                let request_id = RequestId::new(request_id)
-                    .map_err(|e| format!("invalid request id: {e}"))?;
+                let request_id =
+                    RequestId::new(request_id).map_err(|e| format!("invalid request id: {e}"))?;
                 let chunk: StreamChunk = serde_json::from_value(value)
                     .map_err(|e| format!("invalid chunk value: {e}"))?;
                 loop {
@@ -315,12 +316,14 @@ impl Runner {
                 }
             }
             "complete" => {
-                let request_id = data
-                    .get("request_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| "complete action requires provider.request trigger".to_owned())?;
-                let request_id = RequestId::new(request_id)
-                    .map_err(|e| format!("invalid request id: {e}"))?;
+                let request_id =
+                    data.get("request_id")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| {
+                            "complete action requires provider.request trigger".to_owned()
+                        })?;
+                let request_id =
+                    RequestId::new(request_id).map_err(|e| format!("invalid request id: {e}"))?;
                 let error: Option<ProviderError> = if value.is_null() {
                     None
                 } else {
@@ -352,8 +355,8 @@ impl Runner {
                 let session_id = envelope_session.ok_or_else(|| {
                     "cancel action requires session_id in trigger event".to_owned()
                 })?;
-                let session_id = SessionId::new(session_id)
-                    .map_err(|e| format!("invalid session id: {e}"))?;
+                let session_id =
+                    SessionId::new(session_id).map_err(|e| format!("invalid session id: {e}"))?;
                 let turn_raw = event
                     .get("turn_id")
                     .and_then(Value::as_u64)
@@ -411,7 +414,13 @@ pub fn normalize_events(
     for alias in alias_order {
         if let Some(events) = raw.get(alias) {
             for event in events {
-                collect_ids(event, &mut session_ids, &mut turn_ids, &mut invocation_ids, &mut request_ids);
+                collect_ids(
+                    event,
+                    &mut session_ids,
+                    &mut turn_ids,
+                    &mut invocation_ids,
+                    &mut request_ids,
+                );
             }
         }
     }
@@ -444,10 +453,7 @@ pub fn normalize_events(
     let mut out = BTreeMap::new();
     for alias in alias_order {
         let events = raw.get(alias).cloned().unwrap_or_default();
-        let normalized: Vec<Value> = events
-            .iter()
-            .map(|e| normalize_value(e, &ctx))
-            .collect();
+        let normalized: Vec<Value> = events.iter().map(|e| normalize_value(e, &ctx)).collect();
         out.insert(alias.clone(), Value::Array(normalized));
     }
     out
@@ -533,7 +539,9 @@ fn normalize_value(value: &Value, ctx: &NormalizeCtx) -> Value {
             }
             Value::Object(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(|v| normalize_value(v, ctx)).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| normalize_value(v, ctx)).collect())
+        }
         other => other.clone(),
     }
 }

@@ -1,6 +1,7 @@
 //! OpenAI Chat Completions streaming provider.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use async_stream::try_stream;
 use async_trait::async_trait;
@@ -33,12 +34,22 @@ pub struct OpenAiCompatible {
     base_url: String,
     headers: BTreeMap<String, String>,
     client: reqwest::Client,
+    idle_timeout: Duration,
 }
 
 impl OpenAiCompatible {
     pub fn new(config: ProviderConfig) -> Result<Self, AxiomError> {
+        Self::with_idle_timeout(config, http::STREAM_IDLE_TIMEOUT)
+    }
+
+    /// Like [`OpenAiCompatible::new`] with an explicit inter-chunk idle timeout (tests).
+    pub fn with_idle_timeout(
+        config: ProviderConfig,
+        idle_timeout: Duration,
+    ) -> Result<Self, AxiomError> {
         validate_provider_config(&config)?;
-        let base_url = http::resolve_base_url(config.base_url.as_deref(), http::OPENAI_DEFAULT_BASE);
+        let base_url =
+            http::resolve_base_url(config.base_url.as_deref(), http::OPENAI_DEFAULT_BASE);
         let client = http::build_client()?;
         Ok(Self {
             id: config.id,
@@ -46,6 +57,7 @@ impl OpenAiCompatible {
             base_url,
             headers: config.headers,
             client,
+            idle_timeout,
         })
     }
 
@@ -73,10 +85,7 @@ impl OpenAiCompatible {
             body.insert("tools".into(), Value::Array(tools));
         }
         body.insert("stream".into(), Value::Bool(true));
-        body.insert(
-            "stream_options".into(),
-            json!({ "include_usage": true }),
-        );
+        body.insert("stream_options".into(), json!({ "include_usage": true }));
         if let Some(temperature) = req.params.temperature {
             body.insert("temperature".into(), json!(temperature));
         }
@@ -165,10 +174,10 @@ impl OpenAiState {
         }
         let value: Value = serde_json::from_str(data)
             .map_err(|_| ProviderError::new("malformed JSON in provider event"))?;
-        if let Some(err) = value.get("error") {
-            if !err.is_null() {
-                return Err(ProviderError::new("provider reported an error"));
-            }
+        if let Some(err) = value.get("error")
+            && !err.is_null()
+        {
+            return Err(ProviderError::new("provider reported an error"));
         }
         let choices = value
             .get("choices")
@@ -187,7 +196,11 @@ impl OpenAiState {
                                 out.push(StreamChunk::TextDelta { delta: s.clone() });
                             }
                         }
-                        _ => return Err(ProviderError::new("provider delta content must be a string")),
+                        _ => {
+                            return Err(ProviderError::new(
+                                "provider delta content must be a string",
+                            ));
+                        }
                     }
                 }
                 if let Some(reasoning) = delta.get("reasoning_content") {
@@ -206,9 +219,9 @@ impl OpenAiState {
                     }
                 }
                 if let Some(calls) = delta.get("tool_calls") {
-                    let calls = calls
-                        .as_array()
-                        .ok_or_else(|| ProviderError::new("provider delta tool_calls must be an array"))?;
+                    let calls = calls.as_array().ok_or_else(|| {
+                        ProviderError::new("provider delta tool_calls must be an array")
+                    })?;
                     for call in calls {
                         let call = call.as_object().ok_or_else(|| {
                             ProviderError::new("provider tool_call delta must be an object")
@@ -217,7 +230,9 @@ impl OpenAiState {
                             .get("index")
                             .and_then(Value::as_u64)
                             .and_then(|n| u32::try_from(n).ok())
-                            .ok_or_else(|| ProviderError::new("provider tool_call index missing"))?;
+                            .ok_or_else(|| {
+                                ProviderError::new("provider tool_call index missing")
+                            })?;
                         let id = match call.get("id") {
                             None | Some(Value::Null) => None,
                             Some(Value::String(s)) => Some(s.clone()),
@@ -231,7 +246,9 @@ impl OpenAiState {
                             None | Some(Value::Null) => (None, String::new()),
                             Some(func) => {
                                 let func = func.as_object().ok_or_else(|| {
-                                    ProviderError::new("provider tool_call function must be an object")
+                                    ProviderError::new(
+                                        "provider tool_call function must be an object",
+                                    )
                                 })?;
                                 let name = match func.get("name") {
                                     None | Some(Value::Null) => None,
@@ -275,24 +292,24 @@ impl OpenAiState {
                 }
             }
         }
-        if let Some(usage) = value.get("usage") {
-            if !usage.is_null() {
-                let usage = usage
-                    .as_object()
-                    .ok_or_else(|| ProviderError::new("provider usage must be an object"))?;
-                let input = usage
-                    .get("prompt_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                let output = usage
-                    .get("completion_tokens")
-                    .and_then(Value::as_u64)
-                    .unwrap_or(0);
-                self.usage = Some(Usage {
-                    input_tokens: input,
-                    output_tokens: output,
-                });
-            }
+        if let Some(usage) = value.get("usage")
+            && !usage.is_null()
+        {
+            let usage = usage
+                .as_object()
+                .ok_or_else(|| ProviderError::new("provider usage must be an object"))?;
+            let input = usage
+                .get("prompt_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            let output = usage
+                .get("completion_tokens")
+                .and_then(Value::as_u64)
+                .unwrap_or(0);
+            self.usage = Some(Usage {
+                input_tokens: input,
+                output_tokens: output,
+            });
         }
         Ok(false)
     }
@@ -314,11 +331,7 @@ impl Provider for OpenAiCompatible {
         }
         let body = Self::build_body(&req)?;
         let url = http::join_url(&self.base_url, "chat/completions");
-        let builder = self
-            .client
-            .post(url)
-            .bearer_auth(&self.api_key)
-            .json(&body);
+        let builder = self.client.post(url).bearer_auth(&self.api_key).json(&body);
         let builder = http::apply_custom_headers(builder, &self.headers);
         let send = builder.send();
         let response = tokio::select! {
@@ -330,6 +343,7 @@ impl Provider for OpenAiCompatible {
         if !status.is_success() {
             return Err(http::status_error(status, response.headers()));
         }
+        let idle_timeout = self.idle_timeout;
         let stream = try_stream! {
             let mut bytes_stream = response.bytes_stream();
             let mut decoder = SseDecoder::new();
@@ -339,9 +353,14 @@ impl Provider for OpenAiCompatible {
                 let next = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => Some(Err(http::cancelled_error())),
-                    next = bytes_stream.next() => next.map(|item| {
-                        item.map_err(|_| ProviderError::network("stream read failed"))
-                    }),
+                    next = tokio::time::timeout(idle_timeout, bytes_stream.next()) => {
+                        match next {
+                            Err(_elapsed) => Some(Err(ProviderError::network("stream idle timeout"))),
+                            Ok(item) => item.map(|i| {
+                                i.map_err(|_| ProviderError::network("stream read failed"))
+                            }),
+                        }
+                    }
                 };
                 match next {
                     None => {

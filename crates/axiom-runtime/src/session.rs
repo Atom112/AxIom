@@ -48,9 +48,13 @@ pub(crate) enum TurnOutcome {
     Completed {
         reason: axiom_core::event::TurnCompletedReason,
         final_message: Message,
+        // Retained pending the dead-code audit (plan 012); do not remove here.
+        #[allow(dead_code)]
         usage: Usage,
     },
-    Failed { error: AxiomError },
+    Failed {
+        error: AxiomError,
+    },
     Cancelled,
 }
 
@@ -63,6 +67,7 @@ pub(crate) struct SessionInner {
     pub deleting: bool,
     pub deleted: bool,
     pub outcomes: HashMap<TurnId, oneshot::Sender<TurnOutcome>>,
+    pub context: Option<String>,
 }
 
 pub(crate) struct SessionState {
@@ -105,6 +110,7 @@ impl SessionState {
                 deleting: false,
                 deleted: false,
                 outcomes: HashMap::new(),
+                context: None,
             }),
             runtime,
         })
@@ -123,7 +129,9 @@ pub struct Session {
 
 impl std::fmt::Debug for Session {
     fn fmt(&self, f: &mut std::fmt::Formatter<'_>) -> std::fmt::Result {
-        f.debug_struct("Session").field("id", &self.state.id).finish()
+        f.debug_struct("Session")
+            .field("id", &self.state.id)
+            .finish()
     }
 }
 
@@ -152,16 +160,14 @@ impl Session {
         if st.deleted {
             return Err(AxiomError::not_found("turn not found"));
         }
-        if let Some(active) = st.active.as_ref() {
-            if active.turn_id == turn_id {
-                if active.phase == TurnPhase::Committing {
-                    return Err(AxiomError::invalid_state(
-                        "turn commit has already started",
-                    ));
-                }
-                active.cancel.cancel();
-                return Ok(());
+        if let Some(active) = st.active.as_ref()
+            && active.turn_id == turn_id
+        {
+            if active.phase == TurnPhase::Committing {
+                return Err(AxiomError::invalid_state("turn commit has already started"));
             }
+            active.cancel.cancel();
+            return Ok(());
         }
         for queued in st.queue.iter_mut() {
             if queued.turn_id == turn_id {
@@ -171,6 +177,27 @@ impl Session {
             }
         }
         Err(AxiomError::not_found("turn not found"))
+    }
+
+    /// Sets or clears the temporary session-level system context.
+    ///
+    /// The context is injected into requests as a system message for turns that start after this
+    /// call and is never persisted to history. Whitespace-only text clears it; no event is emitted.
+    pub fn set_context(&self, context: Option<String>) -> Result<()> {
+        let mut st = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+        if st.deleted {
+            return Err(AxiomError::invalid_state("session was deleted"));
+        }
+        if let Some(text) = context.as_deref()
+            && !text.trim().is_empty()
+            && text.len() > axiom_core::config::MAX_SESSION_CONTEXT_BYTES
+        {
+            return Err(AxiomError::invalid_argument(
+                "session context exceeds maximum size",
+            ));
+        }
+        st.context = context.filter(|text| !text.trim().is_empty());
+        Ok(())
     }
 
     /// Subscribes the single event consumer starting after `after_seq` (0 = from the first retained event).
@@ -220,7 +247,9 @@ fn submit_inner(
         }
         let busy = st.active.is_some() || !st.queue.is_empty();
         if busy && session.profile.turn_policy == TurnPolicy::Reject {
-            return Err(AxiomError::session_busy("session already has an active turn"));
+            return Err(AxiomError::session_busy(
+                "session already has an active turn",
+            ));
         }
         let raw = allocate_id(&runtime.next_turn_id)?;
         turn_id = TurnId::new(raw)?;
@@ -429,7 +458,9 @@ pub(crate) async fn emit_terminal_event(
     turn_id: TurnId,
     kind: EventKind,
 ) -> Result<()> {
-    emit_turn_event(session, turn_id, kind, None).await.map(|_| ())
+    emit_turn_event(session, turn_id, kind, None)
+        .await
+        .map(|_| ())
 }
 
 pub(crate) fn make_turn_started(turn_id: TurnId) -> EventKind {
