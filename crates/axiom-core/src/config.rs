@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::error::{AxiomError, Result};
-use crate::model::{GenerationParams, Message, validate_history};
+use crate::model::{GenerationParams, ImagePart, Message, validate_history};
 
 pub fn default_event_capacity() -> usize {
     4096
@@ -449,15 +449,32 @@ pub const MAX_SESSION_CONTEXT_BYTES: usize = 1024 * 1024;
 /// Maximum UTF-8 byte length of a single `tool.progress` delta.
 pub const MAX_TOOL_PROGRESS_DELTA_BYTES: usize = 16 * 1024;
 
-/// One user turn input.
+/// Maximum decoded bytes of one image part.
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Maximum image parts in one message (and in one `TurnInput.images`).
+pub const MAX_IMAGES_PER_MESSAGE: usize = 8;
+
+/// Maximum total decoded image bytes in one message.
+pub const MAX_MESSAGE_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Maximum total decoded image bytes accepted in one `TurnInput`.
+pub const MAX_TURN_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Maximum total decoded image bytes across imported/restored history.
+pub const MAX_HISTORY_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// One user turn input. Images are appended after the text part by the runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnInput {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePart>,
 }
 
 impl TurnInput {
     pub fn validate(&self) -> Result<()> {
-        if self.text.trim().is_empty() {
+        if self.text.trim().is_empty() && self.images.is_empty() {
             return Err(AxiomError::invalid_argument(
                 "turn input text must not be blank",
             ));
@@ -466,6 +483,20 @@ impl TurnInput {
             return Err(AxiomError::invalid_argument(
                 "turn input exceeds maximum size",
             ));
+        }
+        if self.images.len() > MAX_IMAGES_PER_MESSAGE {
+            return Err(AxiomError::invalid_argument(
+                "turn input exceeds MAX_IMAGES_PER_MESSAGE",
+            ));
+        }
+        let mut image_bytes = 0usize;
+        for image in &self.images {
+            image_bytes = image_bytes.saturating_add(image.validate()?);
+            if image_bytes > MAX_TURN_IMAGE_BYTES {
+                return Err(AxiomError::invalid_argument(
+                    "turn input exceeds MAX_TURN_IMAGE_BYTES",
+                ));
+            }
         }
         Ok(())
     }

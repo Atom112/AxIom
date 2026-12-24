@@ -51,8 +51,15 @@ fn error_code_numeric_mapping_is_bijective() {
 
 #[test]
 fn committed_schema_files_match_export() {
-    let config_text = std::fs::read_to_string("../../schema/config.v1.json").unwrap();
-    let events_text = std::fs::read_to_string("../../schema/events.v1.json").unwrap();
+    let config_text = std::fs::read_to_string("../../schema/config.v2.json").unwrap();
+    let events_text = std::fs::read_to_string("../../schema/events.v2.json").unwrap();
+    // The frozen v1 schema files stay packaged for reference and are never regenerated.
+    let v1_config = std::fs::read_to_string("../../schema/config.v1.json").unwrap();
+    let v1_events = std::fs::read_to_string("../../schema/events.v1.json").unwrap();
+    let v1_config: Value = serde_json::from_str(&v1_config).unwrap();
+    let v1_events: Value = serde_json::from_str(&v1_events).unwrap();
+    assert_eq!(v1_config["$defs"]["image"], json!(false));
+    assert_eq!(v1_events["$defs"]["image"], json!(false));
     let mut config_expected =
         serde_json::to_string_pretty(&axiom_core::schema::config_schema()).unwrap();
     config_expected.push('\n');
@@ -248,13 +255,11 @@ fn profile_defaults_tools_semantics_and_spawn_schema() {
     bad.params.max_tokens = Some(1);
     assert_eq!(bad.validate(), Ok(()));
     assert!(
-        TurnInput {
-            text: " \n\t ".into()
-        }
+        TurnInput { text: " \n\t ".into(), images: Vec::new() }
         .validate()
         .is_err()
     );
-    assert!(TurnInput { text: "hi".into() }.validate().is_ok());
+    assert!(TurnInput { text: "hi".into(), images: Vec::new() }.validate().is_ok());
 
     let schema = serde_json::to_value(schemars::schema_for!(SpawnArgs)).unwrap();
     let v = validator(&schema);
@@ -287,16 +292,12 @@ fn profile_defaults_tools_semantics_and_spawn_schema() {
 
 #[test]
 fn turn_input_rejects_text_above_max_size() {
-    let oversized = TurnInput {
-        text: "a".repeat(MAX_TURN_INPUT_BYTES + 1),
-    };
+    let oversized = TurnInput { text: "a".repeat(MAX_TURN_INPUT_BYTES + 1), images: Vec::new() };
     assert_eq!(
         oversized.validate().unwrap_err().code,
         ErrorCode::InvalidArgument
     );
-    let at_limit = TurnInput {
-        text: "a".repeat(MAX_TURN_INPUT_BYTES),
-    };
+    let at_limit = TurnInput { text: "a".repeat(MAX_TURN_INPUT_BYTES), images: Vec::new() };
     assert_eq!(at_limit.validate(), Ok(()));
 }
 
@@ -767,9 +768,15 @@ fn event_schema_validates_every_variant_and_rejects_bad_data() {
     missing.as_object_mut().unwrap().remove("turn_id");
     assert!(serde_json::from_value::<Event>(missing.clone()).is_err());
     assert!(!ev_schema.is_valid(&missing));
-    let mut bad_ver = serde_json::to_value(&events[0]).unwrap();
-    bad_ver["schema_version"] = json!(2);
-    assert!(serde_json::from_value::<Event>(bad_ver).is_err());
+    for wrong_version in [1u64, 3u64] {
+        let mut bad_ver = serde_json::to_value(&events[0]).unwrap();
+        bad_ver["schema_version"] = json!(wrong_version);
+        assert!(
+            serde_json::from_value::<Event>(bad_ver.clone()).is_err(),
+            "schema_version {wrong_version} must be rejected"
+        );
+        assert!(!ev_schema.is_valid(&bad_ver));
+    }
     for (key, bad) in [
         ("seq", json!(0)),
         ("seq", json!(MAX_SAFE_ID + 1)),
@@ -802,14 +809,22 @@ fn event_schema_validates_every_variant_and_rejects_bad_data() {
             .len(),
         18
     );
-    assert_eq!(events_schema["$defs"]["image"], json!(false));
+    assert!(events_schema["$defs"].get("image").is_none());
+    assert_eq!(
+        events_schema["$defs"]["ContentPart"]["oneOf"][1]["properties"]["type"]["const"],
+        json!("image")
+    );
+    assert_eq!(
+        events_schema["$defs"]["Event"]["oneOf"][0]["properties"]["schema_version"]["const"],
+        json!(2)
+    );
 }
 
 #[test]
 fn hook_request_roundtrip_and_malformed_payloads() {
     let events_schema = axiom_core::schema::events_schema();
     let hook = json!({
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 1,
         "session_id": 1,
         "turn_id": 1,
@@ -1038,4 +1053,420 @@ fn profile_context_budget_round_trip_and_validation() {
         )
         .is_err()
     );
+}
+
+fn b64_for(decoded_len: usize) -> String {
+    let full = decoded_len / 3;
+    let rem = decoded_len % 3;
+    let mut out = String::with_capacity(full * 4 + if rem == 0 { 0 } else { 4 });
+    for _ in 0..full {
+        out.push_str("AAAA");
+    }
+    match rem {
+        0 => {}
+        1 => out.push_str("AA=="),
+        _ => out.push_str("AAA="),
+    }
+    out
+}
+
+fn image_source_value(media_type: &str, decoded_len: usize) -> Value {
+    json!({"kind":"base64","media_type":media_type,"data": b64_for(decoded_len)})
+}
+
+fn image_part_value(media_type: &str, decoded_len: usize) -> Value {
+    json!({"type":"image","source": image_source_value(media_type, decoded_len)})
+}
+
+fn image_content(media_type: &str, decoded_len: usize) -> ContentPart {
+    ContentPart::Image {
+        source: ImageSource::Base64 {
+            media_type: media_type.into(),
+            data: b64_for(decoded_len),
+        },
+        detail: None,
+    }
+}
+
+#[test]
+fn base64_validation_and_decoded_length_are_non_allocating() {
+    assert_eq!(base64_decoded_len("AAAA").unwrap(), 3);
+    assert_eq!(base64_decoded_len("AAA=").unwrap(), 2);
+    assert_eq!(base64_decoded_len("AA==").unwrap(), 1);
+    assert_eq!(base64_decoded_len("QQ==").unwrap(), 1);
+    for bad in [
+        "", "A", "AA", "AAA", "AAAAA", "A A=", "AA===", "AA=A", "AB=C", "====",
+        "data:image/png;base64,AAAA", "AAAA\n", "!!!!", "-_-_", "SENTINEL_PAYLOAD",
+    ] {
+        let err = base64_decoded_len(bad).unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{bad:?}");
+        assert_eq!(err.message, "image data is not valid base64");
+    }
+}
+
+#[test]
+fn image_content_parts_accept_valid_and_reject_invalid() {
+    let full = axiom_core::schema::config_schema();
+    let part = validator(&ref_schema(&full, "ContentPart"));
+    assert!(full["$defs"].get("image").is_none());
+    assert!(full["$defs"].get("ImagePart").is_some());
+    assert_eq!(
+        full["$defs"]["ContentPart"]["oneOf"][1]["properties"]["type"]["const"],
+        json!("image")
+    );
+
+    for media_type in ["image/png", "image/jpeg", "image/webp", "image/gif"] {
+        let plain = image_part_value(media_type, 3);
+        assert!(part.is_valid(&plain), "schema rejected {plain}");
+        let with_detail = json!({
+            "type":"image",
+            "source": image_source_value(media_type, 3),
+            "detail": "high"
+        });
+        assert!(part.is_valid(&with_detail));
+        let parsed: ContentPart = serde_json::from_value(with_detail.clone()).unwrap();
+        assert!(parsed.validate().is_ok());
+        assert_eq!(serde_json::to_value(&parsed).unwrap(), with_detail);
+    }
+    // Detail is optional and omitted when absent; text parts remain byte-compatible.
+    for detail in ["low", "high", "auto"] {
+        let v = json!({
+            "type":"image",
+            "source": image_source_value("image/png", 3),
+            "detail": detail
+        });
+        let parsed: ContentPart = serde_json::from_value(v).unwrap();
+        assert!(matches!(
+            parsed,
+            ContentPart::Image {
+                detail: Some(_),
+                ..
+            }
+        ));
+        parsed.validate().unwrap();
+    }
+    let parsed: ContentPart =
+        serde_json::from_value(image_part_value("image/png", 3)).unwrap();
+    let encoded = serde_json::to_value(&parsed).unwrap();
+    assert!(encoded.get("detail").is_none(), "detail omitted when absent");
+    assert_eq!(parsed.as_text(), "");
+    assert!(parsed.is_image());
+    assert_eq!(parsed.validate().unwrap(), 3);
+    assert_eq!(
+        serde_json::to_value(ContentPart::text("hi")).unwrap(),
+        json!({"type":"text","text":"hi"})
+    );
+
+    // Structure errors rejected by both schema and serde.
+    for bad in [
+        json!({"type":"image","url":"x"}),
+        json!({"type":"image"}),
+        json!({"type":"image","source":{"kind":"url","url":"https://example.com/a.png"}}),
+        json!({"type":"image","source":{"kind":"base64","media_type":"image/png"}}),
+        json!({"type":"image","source":{"kind":"base64","data":"AAAA"}}),
+        json!({"type":"image","source":{"media_type":"image/png","data":"AAAA"}}),
+        json!({"type":"image","source":{"kind":"base64","media_type":"image/png","data":"AAAA","extra":1}}),
+        json!({"type":"image","source":image_source_value("image/png", 3),"extra":1}),
+        json!({"type":"image","source":image_source_value("image/png", 3),"detail":"huge"}),
+        json!({"type":"image","source":image_source_value("image/png", 3),"text":"x"}),
+        json!({"type":"text","text":"hi","detail":"low"}),
+        json!({"type":"text","text":"hi","source":image_source_value("image/png", 3)}),
+        json!({"type":"text"}),
+        json!({"type":"text","text":1}),
+        json!({"type":"audio","data":"AAAA"}),
+        json!({"type":"image","source":"image/png"}),
+    ] {
+        assert!(!part.is_valid(&bad), "schema accepted {bad}");
+        assert!(
+            serde_json::from_value::<ContentPart>(bad.clone()).is_err(),
+            "serde accepted {bad}"
+        );
+    }
+    // Unsupported MIME types are rejected by schema and by validation.
+    for bad_mime in ["image/bmp", "image/svg+xml", "application/octet-stream"] {
+        let bad = json!({
+            "type":"image",
+            "source":{"kind":"base64","media_type":bad_mime,"data":"AAAA"}
+        });
+        assert!(!part.is_valid(&bad), "schema accepted {bad}");
+        let parsed: ContentPart = serde_json::from_value(bad).unwrap();
+        let err = parsed.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(err.message.contains("media_type"));
+    }
+
+    // Base64 invalid data fails validation without echoing the payload.
+    for bad_data in ["", "AAA", "A A=", "AAAA\n", "AB=C", "data:image/png;base64,AAAA", "!!!!"] {
+        let v = json!({
+            "type":"image",
+            "source":{"kind":"base64","media_type":"image/png","data":bad_data}
+        });
+        let parsed: ContentPart = serde_json::from_value(v).unwrap();
+        let err = parsed.validate().unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument);
+        assert!(!err.message.contains("!!!!"));
+    }
+}
+
+#[test]
+fn image_parts_are_rejected_outside_user_messages() {
+    let image = image_content("image/png", 3);
+    for role in [Role::System, Role::Assistant, Role::Tool] {
+        let msg = Message {
+            role,
+            content: vec![ContentPart::text("x"), image.clone()],
+            tool_calls: Vec::new(),
+            tool_call_id: (role == Role::Tool).then(|| "call_1".to_owned()),
+            name: None,
+            anthropic_blocks: None,
+        };
+        let err = msg.validate_shape().unwrap_err();
+        assert_eq!(err.code, ErrorCode::InvalidArgument, "{role:?}");
+    }
+    // User messages accept text and/or images.
+    let user_image_only = Message {
+        role: Role::User,
+        content: vec![image.clone()],
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+    assert!(user_image_only.validate_shape().is_ok());
+    assert!(
+        validate_history(&[user_image_only, Message::assistant("ok")]).is_ok()
+    );
+    assert!(validate_history(&[Message::user("hi"), Message::assistant("ok")]).is_ok());
+}
+
+#[test]
+fn image_size_and_count_limits_enforced_at_boundaries() {
+    // Per-image limit.
+    let at = TurnInput {
+        text: String::new(),
+        images: vec![ImagePart::new(
+            ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: b64_for(MAX_IMAGE_BYTES),
+            },
+            None,
+        )],
+    };
+    assert_eq!(at.validate(), Ok(()));
+    let over = TurnInput {
+        text: String::new(),
+        images: vec![ImagePart::new(
+            ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: b64_for(MAX_IMAGE_BYTES + 1),
+            },
+            None,
+        )],
+    };
+    let err = over.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_IMAGE_BYTES"));
+
+    // Per-turn image count.
+    let tiny = |n: usize| ImagePart::new(
+        ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: b64_for(n),
+        },
+        None,
+    );
+    let max_count = TurnInput {
+        text: String::new(),
+        images: (0..MAX_IMAGES_PER_MESSAGE).map(|_| tiny(1)).collect(),
+    };
+    assert_eq!(max_count.validate(), Ok(()));
+    let too_many = TurnInput {
+        text: String::new(),
+        images: (0..=MAX_IMAGES_PER_MESSAGE).map(|_| tiny(1)).collect(),
+    };
+    assert_eq!(
+        too_many.validate().unwrap_err().code,
+        ErrorCode::InvalidArgument
+    );
+    assert!(
+        too_many
+            .validate()
+            .unwrap_err()
+            .message
+            .contains("MAX_IMAGES_PER_MESSAGE")
+    );
+
+    // Per-message image count and byte total.
+    let msg_with = |count: usize, bytes_each: usize| Message {
+        role: Role::User,
+        content: (0..count)
+            .map(|_| image_content("image/png", bytes_each))
+            .collect(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+    assert!(msg_with(MAX_IMAGES_PER_MESSAGE, 1).validate_shape().is_ok());
+    assert!(msg_with(MAX_IMAGES_PER_MESSAGE + 1, 1).validate_shape().is_err());
+
+    let per_image = MAX_IMAGE_BYTES;
+    let full_message = MAX_MESSAGE_IMAGE_BYTES / per_image;
+    assert_eq!(full_message, 4);
+    let at_message = msg_with(full_message, per_image);
+    assert_eq!(at_message.validate_shape(), Ok(()));
+    let mut over_message = at_message;
+    over_message.content.push(image_content("image/png", 1));
+    let err = over_message.validate_shape().unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_MESSAGE_IMAGE_BYTES"));
+
+    // Per-turn image byte total.
+    let at_turn = TurnInput {
+        text: String::new(),
+        images: (0..full_message)
+            .map(|_| {
+                ImagePart::new(
+                    ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: b64_for(per_image),
+                    },
+                    None,
+                )
+            })
+            .collect(),
+    };
+    assert_eq!(at_turn.validate(), Ok(()));
+    let mut over_turn = at_turn;
+    over_turn.images.push(tiny(1));
+    let err = over_turn.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_TURN_IMAGE_BYTES"));
+}
+
+#[test]
+fn history_image_total_limit_enforced_at_boundaries() {
+    fn history(total_bytes: usize) -> Vec<Message> {
+        let per_turn = MAX_MESSAGE_IMAGE_BYTES;
+        let full_turns = total_bytes / per_turn;
+        let remaining = total_bytes % per_turn;
+        let mut messages = Vec::new();
+        for _ in 0..full_turns {
+            messages.push(Message {
+                role: Role::User,
+                content: (0..4)
+                    .map(|_| image_content("image/png", MAX_IMAGE_BYTES))
+                    .collect(),
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+                anthropic_blocks: None,
+            });
+            messages.push(Message::assistant("ok"));
+        }
+        if remaining > 0 {
+            messages.push(Message {
+                role: Role::User,
+                content: vec![image_content("image/png", remaining)],
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+                anthropic_blocks: None,
+            });
+            messages.push(Message::assistant("ok"));
+        }
+        messages
+    }
+    let at_limit = history(MAX_HISTORY_IMAGE_BYTES);
+    assert_eq!(validate_history(&at_limit), Ok(()));
+    drop(at_limit);
+    let over_limit = history(MAX_HISTORY_IMAGE_BYTES + 1);
+    let err = validate_history(&over_limit).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_IMAGE_BYTES"));
+}
+
+#[test]
+fn turn_input_image_shapes_schema_and_round_trip() {
+    let full = axiom_core::schema::config_schema();
+    let input_schema = validator(&ref_schema(&full, "TurnInput"));
+    let valid = json!({
+        "text": "",
+        "images": [image_part_value("image/png", 3)]
+    });
+    assert!(input_schema.is_valid(&valid));
+    let parsed: TurnInput = serde_json::from_value(valid.clone()).unwrap();
+    assert_eq!(parsed.images.len(), 1);
+    assert_eq!(parsed.validate(), Ok(()));
+    assert_eq!(serde_json::to_value(&parsed).unwrap(), valid);
+
+    let text_only: TurnInput = serde_json::from_value(json!({"text":"hi"})).unwrap();
+    assert!(text_only.images.is_empty());
+    assert_eq!(text_only.validate(), Ok(()));
+    let encoded = serde_json::to_value(&text_only).unwrap();
+    assert_eq!(encoded, json!({"text":"hi"}), "images omitted when empty");
+    assert!(input_schema.is_valid(&json!({"text":"hi"})));
+
+    // Invalid image entries are rejected structurally by schema and serde.
+    for bad in [
+        json!({"text":"hi","images":[{"type":"text","text":"x"}]}),
+        json!({"text":"hi","images":[{"type":"image"}]}),
+        json!({"text":"hi","images":[{"type":"image","source":{"kind":"url","url":"https://x"}}]}),
+    ] {
+        assert!(!input_schema.is_valid(&bad), "schema accepted {bad}");
+        assert!(
+            serde_json::from_value::<TurnInput>(bad.clone()).is_err(),
+            "serde accepted {bad}"
+        );
+    }
+    // Blank text is rejected by validation unless images are present (and schema rejects
+    // non-image entries / unsupported MIMEs).
+    for bad in [
+        json!({"text":""}),
+        json!({"text":"  \n"}),
+        json!({"text":"","images":[]}),
+        json!({"text":"hi","images":[image_part_value("image/bmp", 3)]}),
+    ] {
+        let parsed: TurnInput = serde_json::from_value(bad.clone()).unwrap();
+        assert_eq!(
+            parsed.validate().unwrap_err().code,
+            ErrorCode::InvalidArgument,
+            "{bad}"
+        );
+    }
+    assert!(!input_schema.is_valid(
+        &json!({"text":"hi","images":[image_part_value("image/bmp", 3)]})
+    ));
+    let empty_text_with_image: TurnInput =
+        serde_json::from_value(json!({"text":"","images":[{"type":"image","source":{"kind":"base64","media_type":"image/png","data":"AAAA"}}]}))
+            .unwrap();
+    assert_eq!(empty_text_with_image.validate(), Ok(()));
+
+    // Message round-trip and Debug redaction.
+    let sentinel = "U0VOVElORUxfWFla";
+    let message = Message {
+        role: Role::User,
+        content: vec![
+            ContentPart::text("look"),
+            ContentPart::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: sentinel.into(),
+                },
+                detail: Some(ImageDetail::Auto),
+            },
+        ],
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+    message.validate_shape().unwrap();
+    let encoded = serde_json::to_value(&message).unwrap();
+    let decoded: Message = serde_json::from_value(encoded.clone()).unwrap();
+    assert_eq!(decoded, message);
+    assert_eq!(encoded["content"][1]["detail"], json!("auto"));
+    let debug = format!("{message:?}");
+    assert!(!debug.contains(sentinel), "Debug leaked base64: {debug}");
+    assert!(debug.contains("<base64"), "Debug must redact: {debug}");
 }

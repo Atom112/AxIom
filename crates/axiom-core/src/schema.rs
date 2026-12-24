@@ -1,5 +1,5 @@
-//! Deterministic JSON Schema 2020-12 generation for `schema/config.v1.json` and
-//! `schema/events.v1.json`.
+//! Deterministic JSON Schema 2020-12 generation for `schema/config.v2.json` and
+//! `schema/events.v2.json`.
 
 use schemars::SchemaGenerator;
 use schemars::generate::SchemaSettings;
@@ -46,6 +46,7 @@ pub fn config_schema() -> Value {
     let _ = g.subschema_for::<Message>();
     let _ = g.subschema_for::<Role>();
     let _ = g.subschema_for::<ContentPart>();
+    let _ = g.subschema_for::<crate::model::ImagePart>();
     let _ = g.subschema_for::<ToolCall>();
     let _ = g.subschema_for::<ToolSpec>();
     let _ = g.subschema_for::<ToolOutput>();
