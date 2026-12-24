@@ -430,6 +430,9 @@ pub const MAX_TURN_INPUT_BYTES: usize = 4 * 1024 * 1024;
 /// Maximum accepted length of the session-level context, in bytes.
 pub const MAX_SESSION_CONTEXT_BYTES: usize = 1024 * 1024;
 
+/// Maximum UTF-8 byte length of a single `tool.progress` delta.
+pub const MAX_TOOL_PROGRESS_DELTA_BYTES: usize = 16 * 1024;
+
 /// One user turn input.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnInput {
