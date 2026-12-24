@@ -165,6 +165,9 @@ mod tests {
         });
         let plain = estimate_message(&text_only);
         let image = estimate_message(&with_image);
-        assert!(image > plain + 900, "image bytes must be estimated: {plain} vs {image}");
+        assert!(
+            image > plain + 900,
+            "image bytes must be estimated: {plain} vs {image}"
+        );
     }
 }

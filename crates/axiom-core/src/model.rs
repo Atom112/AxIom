@@ -11,7 +11,7 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::config::{
-    MAX_HISTORY_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES,
+    MAX_HISTORY_IMAGE_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_MESSAGE_IMAGE_BYTES,
 };
 use crate::error::{AxiomError, Result};
 
@@ -147,12 +147,8 @@ impl Role {
 }
 
 /// Allowed image MIME types in wire schema v2.
-pub const ALLOWED_IMAGE_MEDIA_TYPES: &[&str] = &[
-    "image/png",
-    "image/jpeg",
-    "image/webp",
-    "image/gif",
-];
+pub const ALLOWED_IMAGE_MEDIA_TYPES: &[&str] =
+    &["image/png", "image/jpeg", "image/webp", "image/gif"];
 
 /// Rendering detail hint for an image part (wire enum).
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
@@ -208,9 +204,7 @@ impl ImageSource {
     /// Returns the decoded byte length without allocating a decoded buffer.
     pub fn validate(&self) -> Result<usize> {
         if !ALLOWED_IMAGE_MEDIA_TYPES.contains(&self.media_type()) {
-            return Err(AxiomError::invalid_argument(
-                "unsupported image media_type",
-            ));
+            return Err(AxiomError::invalid_argument("unsupported image media_type"));
         }
         let bytes = base64_decoded_len(self.data())?;
         if bytes > MAX_IMAGE_BYTES {
@@ -263,10 +257,14 @@ impl<'de> Deserialize<'de> for ImageSource {
 pub fn base64_decoded_len(data: &str) -> Result<usize> {
     let bytes = data.as_bytes();
     if bytes.is_empty() {
-        return Err(AxiomError::invalid_argument("image data is not valid base64"));
+        return Err(AxiomError::invalid_argument(
+            "image data is not valid base64",
+        ));
     }
     if bytes.len() % 4 != 0 {
-        return Err(AxiomError::invalid_argument("image data is not valid base64"));
+        return Err(AxiomError::invalid_argument(
+            "image data is not valid base64",
+        ));
     }
     let mut padding = 0usize;
     let mut seen_padding = false;
@@ -275,12 +273,18 @@ pub fn base64_decoded_len(data: &str) -> Result<usize> {
             seen_padding = true;
             padding += 1;
             if padding > 2 {
-                return Err(AxiomError::invalid_argument("image data is not valid base64"));
+                return Err(AxiomError::invalid_argument(
+                    "image data is not valid base64",
+                ));
             }
         } else if seen_padding {
-            return Err(AxiomError::invalid_argument("image data is not valid base64"));
+            return Err(AxiomError::invalid_argument(
+                "image data is not valid base64",
+            ));
         } else if !(byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/') {
-            return Err(AxiomError::invalid_argument("image data is not valid base64"));
+            return Err(AxiomError::invalid_argument(
+                "image data is not valid base64",
+            ));
         }
     }
     Ok((bytes.len() / 4) * 3 - padding)
@@ -415,11 +419,11 @@ impl<'de> Deserialize<'de> for ContentPart {
         match raw.kind.as_str() {
             "text" => {
                 if raw.source.is_some() || raw.detail.is_some() {
-                    return Err(D::Error::custom("text content part must not carry source or detail"));
+                    return Err(D::Error::custom(
+                        "text content part must not carry source or detail",
+                    ));
                 }
-                let text = raw
-                    .text
-                    .ok_or_else(|| D::Error::missing_field("text"))?;
+                let text = raw.text.ok_or_else(|| D::Error::missing_field("text"))?;
                 Ok(ContentPart::Text { text })
             }
             "image" => {

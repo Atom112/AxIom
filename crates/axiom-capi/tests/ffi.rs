@@ -1526,7 +1526,10 @@ fn image_parts_pass_through_over_c_abi() {
         ),
         0
     );
-    assert_eq!(emit(runtime, req_id, json!({"type": "finish", "reason": "stop"})), 0);
+    assert_eq!(
+        emit(runtime, req_id, json!({"type": "finish", "reason": "stop"})),
+        0
+    );
     assert_eq!(complete_ok(runtime, req_id), 0);
 
     let mut terminal = None;

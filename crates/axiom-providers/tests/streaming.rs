@@ -1135,8 +1135,7 @@ fn build_provider_validates_configuration() {
     );
 }
 
-const TINY_PNG_B64: &str =
-    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+const TINY_PNG_B64: &str = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
 
 fn image_message(parts: Vec<ContentPart>) -> Message {
     Message {
@@ -1193,13 +1192,9 @@ async fn openai_image_input_request_mapping_and_chunking() {
         },
     ];
     for _ in 0..3 {
-        let chunks = collect_chunks(
-            provider.clone(),
-            req.clone(),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+        let chunks = collect_chunks(provider.clone(), req.clone(), CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(chunks, expected_chunks);
     }
     let requests = server.requests.lock().unwrap().clone();
@@ -1333,13 +1328,9 @@ async fn anthropic_image_input_request_mapping_chunking_and_merge() {
         },
     ];
     for _ in 0..3 {
-        let chunks = collect_chunks(
-            provider.clone(),
-            req.clone(),
-            CancellationToken::new(),
-        )
-        .await
-        .unwrap();
+        let chunks = collect_chunks(provider.clone(), req.clone(), CancellationToken::new())
+            .await
+            .unwrap();
         assert_eq!(chunks, expected_chunks);
     }
     let requests = server.requests.lock().unwrap().clone();

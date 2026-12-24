@@ -98,7 +98,12 @@ async fn full_queue_returns_provider_queue_full_and_recovers_in_order() {
     cfg.event_capacity = 1;
     let (runtime, session) = script_runtime(cfg);
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "hi".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (mut events, req_event) = next_matching(&mut pump, Duration::from_secs(3), |e| {
         matches!(e.kind, EventKind::ProviderRequest(_))
     })
@@ -180,7 +185,12 @@ async fn missing_finish_fails_and_completion_is_independent_of_data_capacity() {
     cfg.event_capacity = 1;
     let (runtime, session) = script_runtime(cfg);
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "hi".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (events, req_event) = next_matching(&mut pump, Duration::from_secs(3), |e| {
         matches!(e.kind, EventKind::ProviderRequest(_))
     })
@@ -220,7 +230,12 @@ async fn retry_on_429_uses_new_request_id_and_half_stream_failure_does_not_retry
     cfg.retry.max_delay_ms = 0;
     let (runtime, session) = script_runtime(cfg);
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "hi".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (mut events, req1_event) = next_matching(&mut pump, Duration::from_secs(3), |e| {
         matches!(e.kind, EventKind::ProviderRequest(_))
     })
@@ -286,7 +301,12 @@ async fn retry_on_429_uses_new_request_id_and_half_stream_failure_does_not_retry
     cfg2.retry.max_delay_ms = 0;
     let (runtime2, session2) = script_runtime(cfg2);
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
-    session2.submit(TurnInput { text: "hi".into(), images: Vec::new() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (events2, req_event2) = next_matching(&mut pump2, Duration::from_secs(3), |e| {
         matches!(e.kind, EventKind::ProviderRequest(_))
     })
@@ -335,7 +355,12 @@ async fn retry_on_429_uses_new_request_id_and_half_stream_failure_does_not_retry
 async fn cancel_revokes_bridge_ids_and_emit_finish_rejects_more_chunks() {
     let (runtime, session) = script_runtime(turn_config());
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    let turn = session.submit(TurnInput { text: "hi".into(), images: Vec::new() }).unwrap();
+    let turn = session
+        .submit(TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (events, req_event) = next_matching(&mut pump, Duration::from_secs(3), |e| {
         matches!(e.kind, EventKind::ProviderRequest(_))
     })
@@ -429,7 +454,10 @@ async fn image_parts_pass_through_bridge_and_error_maps_to_provider_error() {
     for event in &events {
         if !matches!(event.kind, EventKind::ProviderRequest(_)) {
             assert!(
-                !serde_json::to_value(&**event).unwrap().to_string().contains(sentinel),
+                !serde_json::to_value(&**event)
+                    .unwrap()
+                    .to_string()
+                    .contains(sentinel),
                 "image bytes leaked into event {}",
                 event.kind.type_name()
             );

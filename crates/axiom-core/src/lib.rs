@@ -1,4 +1,4 @@
-//! AxIom v1 core: frozen wire types, errors, configuration, events, and traits.
+//! AxIom v2 core: wire types, errors, configuration, events, and traits.
 //!
 //! This crate is the single source of truth for every language boundary. Bindings must reuse
 //! these types, defaults, and validation functions instead of duplicating policy.
@@ -13,8 +13,8 @@ pub mod traits;
 
 pub use config::{
     ActionConfig, ActionRiskConfig, AgentProfile, ApprovalPolicyConfig, BridgeConfig,
-    ContextBudget, HookConfig, HookKind, HookResponse, MAX_HISTORY_IMAGE_BYTES,
-    MAX_IMAGES_PER_MESSAGE, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES, MAX_SESSION_CONTEXT_BYTES,
+    ContextBudget, HookConfig, HookKind, HookResponse, MAX_HISTORY_IMAGE_BYTES, MAX_IMAGE_BYTES,
+    MAX_IMAGES_PER_MESSAGE, MAX_MESSAGE_IMAGE_BYTES, MAX_SESSION_CONTEXT_BYTES,
     MAX_TOOL_PROGRESS_DELTA_BYTES, MAX_TURN_IMAGE_BYTES, MAX_TURN_INPUT_BYTES, ProfileOverrides,
     ProviderConfig, ProviderKind, RetryConfig, RuntimeConfig, SessionConfig, SpawnArgs, TurnInput,
     TurnPolicy,

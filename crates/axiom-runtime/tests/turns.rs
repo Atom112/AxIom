@@ -49,7 +49,10 @@ async fn pure_text_reasoning_not_in_history_and_usage() {
         }),
     ]);
     session
-        .submit(TurnInput { text: "hello".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "hello".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let types: Vec<&str> = events.iter().map(|e| e.kind.type_name()).collect();
@@ -110,7 +113,12 @@ async fn two_iterations_aggregate_usage_and_max_iterations_stops() {
         2,
     ));
     provider.push(text_items("done", 5, 1));
-    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let mut events = Vec::new();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
@@ -162,7 +170,12 @@ async fn two_iterations_aggregate_usage_and_max_iterations_stops() {
         1,
         1,
     ));
-    session2.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let mut events2 = Vec::new();
     loop {
         let event = pump2.next(Duration::from_secs(3)).await;
@@ -212,7 +225,10 @@ async fn retries_before_first_chunk_and_exhaustion() {
     provider.push(error_items(ProviderError::network("offline")));
     provider.push(text_items("ok", 4, 1));
     session
-        .submit(TurnInput { text: "retry".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "retry".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 4);
@@ -254,7 +270,10 @@ async fn retries_before_first_chunk_and_exhaustion() {
         provider2.push(error_items(ProviderError::http(500, "boom")));
     }
     session2
-        .submit(TurnInput { text: "fail".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "fail".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert_eq!(provider2.request_count(), 4);
@@ -299,7 +318,10 @@ async fn usage_then_network_error_retries() {
     // Attempt 2: completes with distinct usage.
     provider.push(text_items("ok", 4, 1));
     session
-        .submit(TurnInput { text: "retry".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "retry".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 2);
@@ -361,7 +383,10 @@ async fn tool_call_delta_then_error_retries() {
     // Attempt 2: completes with plain text.
     provider.push(text_items("ok", 4, 1));
     session
-        .submit(TurnInput { text: "retry".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "retry".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 2);
@@ -416,7 +441,12 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
     // after the emitted text delta, it would be consumed and request_count
     // would grow past 1.
     provider.push(text_items("should-not-run", 9, 9));
-    session.submit(TurnInput { text: "x".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "x".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 1);
     assert!(
@@ -447,7 +477,12 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
     provider2.push(vec![Ok(axiom_core::StreamChunk::TextDelta {
         delta: "cut".into(),
     })]);
-    session2.submit(TurnInput { text: "x".into(), images: Vec::new() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "x".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert_eq!(provider2.request_count(), 1);
     assert!(
@@ -480,7 +515,12 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
             reason: axiom_core::FinishReason::ToolCalls,
         }),
     ]);
-    session3.submit(TurnInput { text: "bad".into(), images: Vec::new() }).unwrap();
+    session3
+        .submit(TurnInput {
+            text: "bad".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
     assert!(
         matches!(&events3.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError)
@@ -519,7 +559,12 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
             reason: axiom_core::FinishReason::ToolCalls,
         }),
     ]);
-    session4.submit(TurnInput { text: "dup".into(), images: Vec::new() }).unwrap();
+    session4
+        .submit(TurnInput {
+            text: "dup".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events4 = collect_terminal(&mut pump4, Duration::from_secs(3)).await;
     assert!(
         matches!(&events4.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError)
@@ -549,7 +594,10 @@ async fn cancel_during_backoff_and_panic_recovery() {
     err.retry_after_ms = Some(10_000);
     provider.push(error_items(err));
     let turn = session
-        .submit(TurnInput { text: "backoff".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "backoff".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
@@ -578,7 +626,10 @@ async fn cancel_during_backoff_and_panic_recovery() {
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     provider2.push_panic();
     session2
-        .submit(TurnInput { text: "panic".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "panic".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     match &events2.last().unwrap().kind {
@@ -588,7 +639,10 @@ async fn cancel_during_backoff_and_panic_recovery() {
     assert!(session2.export_messages().is_empty());
     provider2.push(text_items("recovered", 1, 1));
     session2
-        .submit(TurnInput { text: "again".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "again".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let events3 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(matches!(

@@ -116,7 +116,8 @@ fn openai_message(msg: &Message) -> Value {
                             Value::String(format!("data:{media_type};base64,{data}")),
                         );
                         if let Some(detail) = detail {
-                            image_url.insert("detail".into(), Value::String(detail.as_str().into()));
+                            image_url
+                                .insert("detail".into(), Value::String(detail.as_str().into()));
                         }
                         json!({ "type": "image_url", "image_url": Value::Object(image_url) })
                     }

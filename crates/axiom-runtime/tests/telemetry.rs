@@ -173,7 +173,12 @@ async fn span_hierarchy_retry_attempts_and_tool_ids() {
     provider.push(error_items(axiom_core::ProviderError::http(503, "busy")));
     provider.push(tool_items("call_1", "echo", &json!({"text":"x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
         if let EventKind::ToolInvocationRequested(d) = &event.kind {
@@ -426,7 +431,10 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
     let count_after_disable = records.lock().unwrap().len();
     provider.push_or_default_text("after");
     session
-        .submit(TurnInput { text: "second".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "second".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let _ = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(records.lock().unwrap().len(), count_after_disable);
@@ -452,7 +460,12 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
         format!("err {sentinel}"),
     )));
     provider2.push(text_items("ok", 1, 1));
-    session2.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
     let diag = events2
         .iter()
@@ -495,7 +508,12 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
     provider3.push(error_items(axiom_core::ProviderError::http(503, "err")));
     provider3.push(text_items("ok", 1, 1));
-    session3.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
+    session3
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events3 = wait_terminal(&mut pump3, Duration::from_secs(3)).await;
     let events3_without_diag: Vec<Value> = events3
         .iter()
@@ -683,9 +701,7 @@ async fn image_base64_sentinel_never_logged_diagnosed_or_echoed() {
     })));
     let mut prof = profile("p-tele-img", "model-tele-img");
     prof.tools = Some(Vec::new());
-    let sid = runtime
-        .create_session(session_config(prof))
-        .unwrap();
+    let sid = runtime.create_session(session_config(prof)).unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(error_items(axiom_core::ProviderError::http(503, "retry")));

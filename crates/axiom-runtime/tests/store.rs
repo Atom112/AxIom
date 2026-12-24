@@ -125,7 +125,10 @@ async fn initial_messages_written_once_and_restored_session_continues() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("new", 2, 3));
     session
-        .submit(TurnInput { text: "hello".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "hello".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
@@ -142,7 +145,10 @@ async fn initial_messages_written_once_and_restored_session_continues() {
 
     provider.push(text_items("again", 1, 1));
     session
-        .submit(TurnInput { text: "second".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "second".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let _ = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(store.append_calls.load(Ordering::SeqCst), 2);
@@ -172,7 +178,10 @@ async fn initial_messages_written_once_and_restored_session_continues() {
     assert_eq!(first.seq, 1);
     provider2.push(text_items("more", 1, 1));
     session2
-        .submit(TurnInput { text: "third".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "third".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let terminal2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(matches!(terminal2.kind, EventKind::TurnCompleted(_)));
@@ -266,7 +275,10 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     store.fail_append.store(true, Ordering::SeqCst);
     provider.push(text_items("lost", 1, 1));
     session
-        .submit(TurnInput { text: "fail".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "fail".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     match &terminal.kind {
@@ -277,7 +289,10 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     store.fail_append.store(false, Ordering::SeqCst);
     provider.push(text_items("saved", 1, 1));
     session
-        .submit(TurnInput { text: "retry".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "retry".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
@@ -287,7 +302,10 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     // Async delete: busy check, store failure keeps session usable, success removes it.
     provider.push_delayed(150, text_items("busy", 1, 1));
     let busy_turn = session
-        .submit(TurnInput { text: "active".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "active".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     assert_eq!(
         runtime.delete_session_async(sid).unwrap_err().code,
@@ -305,7 +323,10 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     // Still usable after failed deletion.
     provider.push(text_items("still", 1, 1));
     let alive_turn = session
-        .submit(TurnInput { text: "alive".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "alive".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let mut pump3 = Pump::new(session.subscribe(0).unwrap());
     let _ = wait_terminal_for(&mut pump3, alive_turn, Duration::from_secs(3)).await;
@@ -315,7 +336,10 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     assert_eq!(runtime.session(sid).unwrap_err().code, ErrorCode::NotFound);
     assert_eq!(
         session
-            .submit(TurnInput { text: "after".into(), images: Vec::new() })
+            .submit(TurnInput {
+                text: "after".into(),
+                images: Vec::new()
+            })
             .unwrap_err()
             .code,
         ErrorCode::InvalidState
@@ -370,7 +394,10 @@ async fn commit_phase_cancel_returns_invalid_state_and_completes_exactly_once() 
 
     provider.push(text_items("payload", 2, 3));
     let turn = session
-        .submit(TurnInput { text: "commit".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "commit".into(),
+            images: Vec::new(),
+        })
         .unwrap();
 
     // Wait until the turn has reached the store append (phase is already Committing).
@@ -507,7 +534,10 @@ async fn import_session_round_trip_and_failures() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("first reply", 2, 3));
     session
-        .submit(TurnInput { text: "first input".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "first input".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
@@ -545,7 +575,10 @@ async fn import_session_round_trip_and_failures() {
     // 5. A new turn's provider request carries the imported history then the new user input.
     provider2.push(text_items("second reply", 1, 1));
     session2
-        .submit(TurnInput { text: "second input".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "second input".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let terminal2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(matches!(terminal2.kind, EventKind::TurnCompleted(_)));
@@ -673,7 +706,12 @@ async fn restored_session_trims_without_rewriting_store() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "now".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
 
@@ -783,13 +821,19 @@ async fn image_history_import_restore_and_invalid_image_rejected() {
     assert_eq!(requests[0].messages[0].content, initial[0].content);
     assert_eq!(
         requests[0].messages.last().unwrap().content,
-        vec![ContentPart::text("more"), ContentPart::from(new_image.clone())]
+        vec![
+            ContentPart::text("more"),
+            ContentPart::from(new_image.clone())
+        ]
     );
     let exported = session.export_messages();
     assert_eq!(exported.len(), 4);
     assert_eq!(
         exported[2].content,
-        vec![ContentPart::text("more"), ContentPart::from(new_image.clone())]
+        vec![
+            ContentPart::text("more"),
+            ContentPart::from(new_image.clone())
+        ]
     );
     drop(pump);
     runtime.shutdown().unwrap();
@@ -852,7 +896,9 @@ async fn image_history_import_restore_and_invalid_image_rejected() {
         ],
     );
     let runtime3 = Runtime::with_store(turn_config(), store).unwrap();
-    runtime3.register_provider(ScriptedProvider::new("p")).unwrap();
+    runtime3
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
     let err = runtime3.restore_session(restore_id, prof).unwrap_err();
     assert_eq!(err.code, ErrorCode::InvalidArgument);
     assert!(!err.message.contains(sentinel));

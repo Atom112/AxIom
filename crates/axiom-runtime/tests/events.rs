@@ -33,7 +33,10 @@ async fn backpressure_pauses_producer_at_capacity_and_preserves_sequence() {
     let session = runtime.session(sid).unwrap();
     provider.push(text_items("hi", 1, 1));
     session
-        .submit(TurnInput { text: "hello".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "hello".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     // session.created (1) and turn.started (2) fill capacity 2; iteration.started blocks.
     tokio::time::sleep(Duration::from_millis(100)).await;
@@ -79,7 +82,10 @@ async fn cancel_reaches_blocked_turn_and_delivers_single_cancelled_terminal() {
     let session = runtime.session(sid).unwrap();
     provider.push(text_items("x", 1, 1));
     let turn = session
-        .submit(TurnInput { text: "blocked".into(), images: Vec::new() })
+        .submit(TurnInput {
+            text: "blocked".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     tokio::time::sleep(Duration::from_millis(100)).await;
     assert_eq!(provider.request_count(), 0);
@@ -113,7 +119,12 @@ async fn batches_split_65_events_into_64_plus_1_and_poll_zero_times_out() {
     prof.tools = Some(Vec::new());
     let sid = runtime.create_session(session_config(prof)).unwrap();
     let session = runtime.session(sid).unwrap();
-    let turn = session.submit(TurnInput { text: "hi".into(), images: Vec::new() }).unwrap();
+    let turn = session
+        .submit(TurnInput {
+            text: "hi".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     // Wait until the bridge request is registered, then emit 59 text chunks, finish, complete.
     let request_id = RequestId::new(1).unwrap();
     let first_chunk = StreamChunk::TextDelta { delta: "c0".into() };
@@ -224,7 +235,12 @@ async fn subscribe_validation_resubscribe_and_eviction() {
     assert!(stream.poll(Duration::ZERO).unwrap().is_none());
 
     provider.push(text_items("one", 1, 1));
-    session.submit(TurnInput { text: "one".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "one".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let mut last_seq = 0u64;
     let mut events = Vec::new();
     loop {
@@ -263,7 +279,12 @@ async fn subscribe_validation_resubscribe_and_eviction() {
     drop(replay);
     // Continue after resubscribe and verify sequence continuity.
     provider.push(text_items("two", 1, 1));
-    session.submit(TurnInput { text: "two".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "two".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let mut stream2 = session.subscribe(last_seq).unwrap();
     let batch = tokio::time::timeout(Duration::from_secs(3), stream2.next_batch())
         .await
@@ -307,8 +328,18 @@ async fn fifo_queue_activates_next_turn_only_after_terminal_and_keeps_seq_contig
     // One script per turn: the queue pops in FIFO activation order.
     provider.push(text_items("first reply", 1, 1));
     provider.push(text_items("second reply", 1, 1));
-    let t1 = session.submit(TurnInput { text: "one".into(), images: Vec::new() }).unwrap();
-    let t2 = session.submit(TurnInput { text: "two".into(), images: Vec::new() }).unwrap();
+    let t1 = session
+        .submit(TurnInput {
+            text: "one".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
+    let t2 = session
+        .submit(TurnInput {
+            text: "two".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     assert_eq!(t1.get(), 1);
     assert_eq!(t2.get(), 2);
 
@@ -432,7 +463,12 @@ async fn eviction_never_drops_events_an_unconsumed_cursor_still_needs() {
     // Turn 1 with no consumer: the bus fills with session.created/turn.started/
     // iteration.started/provider.request (seqs 1..=4) and the producer parks on the seq-5
     // text delta emit; nothing is evictable (no consumer -> protect = high water + 1).
-    let _turn1 = session.submit(TurnInput { text: "one".into(), images: Vec::new() }).unwrap();
+    let _turn1 = session
+        .submit(TurnInput {
+            text: "one".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let req1 = RequestId::new(1).unwrap();
     for i in 0..4 {
         push_chunk(
@@ -526,7 +562,12 @@ async fn eviction_never_drops_events_an_unconsumed_cursor_still_needs() {
     // Turn 2 with the cursor parked mid-stream: turn 2 fills the queue with its own first
     // four events (turn.started/iteration.started/provider.request/delta), then its next
     // emit stalls because every queued event is one the cursor still needs (seq >= 11).
-    session.submit(TurnInput { text: "two".into(), images: Vec::new() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "two".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let req2 = RequestId::new(2).unwrap();
     for i in 0..4 {
         push_chunk(

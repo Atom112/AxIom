@@ -255,11 +255,21 @@ fn profile_defaults_tools_semantics_and_spawn_schema() {
     bad.params.max_tokens = Some(1);
     assert_eq!(bad.validate(), Ok(()));
     assert!(
-        TurnInput { text: " \n\t ".into(), images: Vec::new() }
+        TurnInput {
+            text: " \n\t ".into(),
+            images: Vec::new()
+        }
         .validate()
         .is_err()
     );
-    assert!(TurnInput { text: "hi".into(), images: Vec::new() }.validate().is_ok());
+    assert!(
+        TurnInput {
+            text: "hi".into(),
+            images: Vec::new()
+        }
+        .validate()
+        .is_ok()
+    );
 
     let schema = serde_json::to_value(schemars::schema_for!(SpawnArgs)).unwrap();
     let v = validator(&schema);
@@ -292,12 +302,18 @@ fn profile_defaults_tools_semantics_and_spawn_schema() {
 
 #[test]
 fn turn_input_rejects_text_above_max_size() {
-    let oversized = TurnInput { text: "a".repeat(MAX_TURN_INPUT_BYTES + 1), images: Vec::new() };
+    let oversized = TurnInput {
+        text: "a".repeat(MAX_TURN_INPUT_BYTES + 1),
+        images: Vec::new(),
+    };
     assert_eq!(
         oversized.validate().unwrap_err().code,
         ErrorCode::InvalidArgument
     );
-    let at_limit = TurnInput { text: "a".repeat(MAX_TURN_INPUT_BYTES), images: Vec::new() };
+    let at_limit = TurnInput {
+        text: "a".repeat(MAX_TURN_INPUT_BYTES),
+        images: Vec::new(),
+    };
     assert_eq!(at_limit.validate(), Ok(()));
 }
 
@@ -1095,8 +1111,21 @@ fn base64_validation_and_decoded_length_are_non_allocating() {
     assert_eq!(base64_decoded_len("AA==").unwrap(), 1);
     assert_eq!(base64_decoded_len("QQ==").unwrap(), 1);
     for bad in [
-        "", "A", "AA", "AAA", "AAAAA", "A A=", "AA===", "AA=A", "AB=C", "====",
-        "data:image/png;base64,AAAA", "AAAA\n", "!!!!", "-_-_", "SENTINEL_PAYLOAD",
+        "",
+        "A",
+        "AA",
+        "AAA",
+        "AAAAA",
+        "A A=",
+        "AA===",
+        "AA=A",
+        "AB=C",
+        "====",
+        "data:image/png;base64,AAAA",
+        "AAAA\n",
+        "!!!!",
+        "-_-_",
+        "SENTINEL_PAYLOAD",
     ] {
         let err = base64_decoded_len(bad).unwrap_err();
         assert_eq!(err.code, ErrorCode::InvalidArgument, "{bad:?}");
@@ -1145,10 +1174,12 @@ fn image_content_parts_accept_valid_and_reject_invalid() {
         ));
         parsed.validate().unwrap();
     }
-    let parsed: ContentPart =
-        serde_json::from_value(image_part_value("image/png", 3)).unwrap();
+    let parsed: ContentPart = serde_json::from_value(image_part_value("image/png", 3)).unwrap();
     let encoded = serde_json::to_value(&parsed).unwrap();
-    assert!(encoded.get("detail").is_none(), "detail omitted when absent");
+    assert!(
+        encoded.get("detail").is_none(),
+        "detail omitted when absent"
+    );
     assert_eq!(parsed.as_text(), "");
     assert!(parsed.is_image());
     assert_eq!(parsed.validate().unwrap(), 3);
@@ -1196,7 +1227,15 @@ fn image_content_parts_accept_valid_and_reject_invalid() {
     }
 
     // Base64 invalid data fails validation without echoing the payload.
-    for bad_data in ["", "AAA", "A A=", "AAAA\n", "AB=C", "data:image/png;base64,AAAA", "!!!!"] {
+    for bad_data in [
+        "",
+        "AAA",
+        "A A=",
+        "AAAA\n",
+        "AB=C",
+        "data:image/png;base64,AAAA",
+        "!!!!",
+    ] {
         let v = json!({
             "type":"image",
             "source":{"kind":"base64","media_type":"image/png","data":bad_data}
@@ -1233,9 +1272,7 @@ fn image_parts_are_rejected_outside_user_messages() {
         anthropic_blocks: None,
     };
     assert!(user_image_only.validate_shape().is_ok());
-    assert!(
-        validate_history(&[user_image_only, Message::assistant("ok")]).is_ok()
-    );
+    assert!(validate_history(&[user_image_only, Message::assistant("ok")]).is_ok());
     assert!(validate_history(&[Message::user("hi"), Message::assistant("ok")]).is_ok());
 }
 
@@ -1268,13 +1305,15 @@ fn image_size_and_count_limits_enforced_at_boundaries() {
     assert!(err.message.contains("MAX_IMAGE_BYTES"));
 
     // Per-turn image count.
-    let tiny = |n: usize| ImagePart::new(
-        ImageSource::Base64 {
-            media_type: "image/png".into(),
-            data: b64_for(n),
-        },
-        None,
-    );
+    let tiny = |n: usize| {
+        ImagePart::new(
+            ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: b64_for(n),
+            },
+            None,
+        )
+    };
     let max_count = TurnInput {
         text: String::new(),
         images: (0..MAX_IMAGES_PER_MESSAGE).map(|_| tiny(1)).collect(),
@@ -1308,7 +1347,11 @@ fn image_size_and_count_limits_enforced_at_boundaries() {
         anthropic_blocks: None,
     };
     assert!(msg_with(MAX_IMAGES_PER_MESSAGE, 1).validate_shape().is_ok());
-    assert!(msg_with(MAX_IMAGES_PER_MESSAGE + 1, 1).validate_shape().is_err());
+    assert!(
+        msg_with(MAX_IMAGES_PER_MESSAGE + 1, 1)
+            .validate_shape()
+            .is_err()
+    );
 
     let per_image = MAX_IMAGE_BYTES;
     let full_message = MAX_MESSAGE_IMAGE_BYTES / per_image;
@@ -1434,9 +1477,9 @@ fn turn_input_image_shapes_schema_and_round_trip() {
             "{bad}"
         );
     }
-    assert!(!input_schema.is_valid(
-        &json!({"text":"hi","images":[image_part_value("image/bmp", 3)]})
-    ));
+    assert!(
+        !input_schema.is_valid(&json!({"text":"hi","images":[image_part_value("image/bmp", 3)]}))
+    );
     let empty_text_with_image: TurnInput =
         serde_json::from_value(json!({"text":"","images":[{"type":"image","source":{"kind":"base64","media_type":"image/png","data":"AAAA"}}]}))
             .unwrap();
