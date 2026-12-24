@@ -856,16 +856,14 @@ async fn cancel_invocation_errors() {
         ErrorCode::NotFound
     );
     // Result submitted but not yet processed: `complete_tool` removes the pending entry before
-    // `cancel_invocation` runs, so either cancel sees a still-active invocation (`invalid_state`)
-    // or the driver already removed it (`not_found`); never `Ok`.
+    // `cancel_invocation` runs. The token fires first; the driver either has not polled yet
+    // (pending entry still present, cancel removes it) or already consumed the result. The
+    // submitted result always wins over the cancellation; the cancel call reports success
+    // either way, and exactly one non-error `tool.completed` is emitted.
     runtime
         .complete_tool(inv, ToolOutput::success("A"))
         .unwrap();
-    let race = runtime.cancel_invocation(sid, inv).unwrap_err();
-    assert!(
-        race.code == ErrorCode::InvalidState || race.code == ErrorCode::NotFound,
-        "unexpected cancel error: {race:?}"
-    );
+    runtime.cancel_invocation(sid, inv).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let completed: Vec<_> = events
         .iter()
