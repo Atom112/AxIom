@@ -161,12 +161,40 @@ fn parse_on_tool_call_result(value: &Value) -> Result<(Option<Value>, Option<Too
     let output = match object.get("output") {
         None => None,
         Some(raw) => Some(
-            serde_json::from_value::<ToolOutput>(raw.clone()).map_err(|e| {
-                AxiomError::invalid_argument(format!("invalid on_tool_call output: {e}"))
-            })?,
+            serde_json::from_value::<ToolOutput>(raw.clone())
+                .map_err(|_| AxiomError::internal("turn hook returned an invalid ToolOutput"))?,
         ),
     };
     Ok((arguments, output))
+}
+
+fn validate_on_tool_call_shape(value: &Value) -> Result<()> {
+    let object = value
+        .as_object()
+        .ok_or_else(|| AxiomError::invalid_argument("on_tool_call result must be an object"))?;
+    if let Some(key) = object
+        .keys()
+        .find(|key| key.as_str() != "arguments" && key.as_str() != "output")
+    {
+        return Err(AxiomError::invalid_argument(format!(
+            "unknown on_tool_call result field {key:?}"
+        )));
+    }
+    if let Some(arguments) = object.get("arguments")
+        && !arguments.is_object()
+    {
+        return Err(AxiomError::invalid_argument(
+            "on_tool_call arguments must be a JSON object",
+        ));
+    }
+    if let Some(output) = object.get("output")
+        && !output.is_object()
+    {
+        return Err(AxiomError::invalid_argument(
+            "on_tool_call output must be a JSON object",
+        ));
+    }
+    Ok(())
 }
 
 #[async_trait]
@@ -316,18 +344,7 @@ fn validate_result_for_kind(kind: HookKind, value: &Value) -> Result<()> {
             })?;
             Ok(())
         }
-        HookKind::OnToolCall => {
-            if let Some(key) = object
-                .keys()
-                .find(|key| key.as_str() != "arguments" && key.as_str() != "output")
-            {
-                return Err(AxiomError::invalid_argument(format!(
-                    "unknown on_tool_call result field {key:?}"
-                )));
-            }
-            parse_on_tool_call_result(value)?;
-            Ok(())
-        }
+        HookKind::OnToolCall => validate_on_tool_call_shape(value),
         _ => Ok(()),
     }
 }
