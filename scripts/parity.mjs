@@ -132,7 +132,7 @@ function checkStructure(language, scenario, result, errors) {
 
 function main() {
   const verifyOnly = process.argv.includes('--verify-only');
-  const schema = JSON.parse(fs.readFileSync(path.join(root, 'schema/events.v1.json'), 'utf8'));
+  const schema = JSON.parse(fs.readFileSync(path.join(root, 'schema/events.v2.json'), 'utf8'));
   const scenarios = fs.readdirSync(contractsDir).filter((f) => f.endsWith('.json')).sort();
   fs.mkdirSync(outRoot, { recursive: true });
 

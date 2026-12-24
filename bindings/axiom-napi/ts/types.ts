@@ -22,7 +22,22 @@ export interface ProviderConfig {
 }
 
 export interface BridgeConfig { id: string; }
-export interface TurnInput { text: string; }
+export type ImageDetail = 'low' | 'high' | 'auto';
+export type ImageSource = {
+  kind: 'base64';
+  media_type: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  data: string;
+};
+export interface ImagePart {
+  type: 'image';
+  source: ImageSource;
+  detail?: ImageDetail;
+}
+export interface TextPart { type: 'text'; text: string; }
+export interface TurnInput {
+  text: string;
+  images?: ImagePart[];
+}
 export interface ToolSpec { name: string; description: string; parameters: JsonObject; }
 export interface ToolContext {
   session_id: number;
@@ -48,7 +63,7 @@ export interface Usage {
 }
 export interface Message {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: Array<{ type: 'text'; text: string }>;
+  content: Array<TextPart | ImagePart>;
   tool_calls: Array<{ id: string; name: string; arguments: any }>;
   tool_call_id?: string;
   name?: string;

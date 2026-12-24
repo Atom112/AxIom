@@ -1,4 +1,4 @@
-// Typed event payloads and envelopes matching `crates/axiom-core/src/event.rs` (schema v1).
+// Typed event payloads and envelopes matching `crates/axiom-core/src/event.rs` (schema v2).
 
 import type {
   AgentProfile,
@@ -150,7 +150,7 @@ export type EventTypeMap = {
 
 export type AxiomEvent = {
   [K in EventType]: {
-    schema_version: 1;
+    schema_version: 2;
     seq: number;
     session_id: number;
     turn_id: number | null;

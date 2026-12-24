@@ -540,3 +540,59 @@ test('host hooks deliver hook.request and accept out-of-band responses', async (
   await assert.rejects(() => rt.hookRespond(9999, { result: {} }), (e) => e.code === 'not_found');
   await rt.shutdown();
 });
+
+test('image input passes through bridge, exports verbatim and uses schema_version 2', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  const sentinel = 'U0VOVElORUxfWFla';
+  const initialImage = {
+    type: 'image',
+    source: { kind: 'base64', media_type: 'image/png', data: 'AAAA' },
+  };
+  const image = {
+    type: 'image',
+    source: { kind: 'base64', media_type: 'image/png', data: sentinel },
+    detail: 'low',
+  };
+  const session = await rt.createSession({
+    profile: { provider_id: 'script', model: 'fixture', tools: [] },
+    initial_messages: [
+      { role: 'user', content: [{ type: 'text', text: 'init' }, initialImage], tool_calls: [] },
+      { role: 'assistant', content: [{ type: 'text', text: 'ready' }], tool_calls: [] },
+    ],
+  });
+  assert.deepEqual(
+    (await session.exportMessages())[0].content,
+    [{ type: 'text', text: 'init' }, initialImage],
+  );
+  await assert.rejects(() => session.submit({ text: '   ' }), (e) => e.code === 'invalid_argument');
+  await session.submit({ text: 'look', images: [image] });
+  let sawRequest = false;
+  let completed = false;
+  for await (const event of session.events()) {
+    assert.equal(event.schema_version, 2);
+    if (event.type === 'provider.request') {
+      sawRequest = true;
+      const messages = event.data.request.messages;
+      assert.deepEqual(messages[0].content, [{ type: 'text', text: 'init' }, initialImage]);
+      assert.deepEqual(messages[2].content, [{ type: 'text', text: 'look' }, image]);
+      const rid = event.data.request_id;
+      await rt.providerEmit(rid, { type: 'text_delta', delta: 'done' });
+      await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+      await rt.providerComplete(rid);
+    } else {
+      assert.ok(!JSON.stringify(event).includes(sentinel), `image leaked into ${event.type}`);
+      if (event.type === 'turn.completed') {
+        assert.deepEqual(event.data.final_message.content, [{ type: 'text', text: 'done' }]);
+        completed = true;
+        break;
+      }
+    }
+  }
+  assert.ok(sawRequest && completed);
+  const exported = await session.exportMessages();
+  assert.equal(exported.length, 4);
+  assert.deepEqual(exported[0].content, [{ type: 'text', text: 'init' }, initialImage]);
+  assert.deepEqual(exported[2].content, [{ type: 'text', text: 'look' }, image]);
+  await rt.shutdown();
+});

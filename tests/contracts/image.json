@@ -1,0 +1,239 @@
+{
+  "runtime": {},
+  "session": {
+    "profile": {
+      "provider_id": "script",
+      "model": "fixture",
+      "tools": []
+    }
+  },
+  "input": {
+    "text": "describe",
+    "images": [
+      {
+        "type": "image",
+        "source": {
+          "kind": "base64",
+          "media_type": "image/png",
+          "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="
+        },
+        "detail": "auto"
+      }
+    ]
+  },
+  "tools": [],
+  "steps": [
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "text_delta",
+            "delta": "seen image"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 2
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "stop"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    }
+  ],
+  "expected_events": {
+    "root": [
+      {
+        "data": {
+          "profile": {
+            "max_iterations": 16,
+            "model": "fixture",
+            "params": {},
+            "provider_id": "script",
+            "system_prompt": "",
+            "tool_concurrency": 1,
+            "tools": [],
+            "turn_policy": "reject"
+          },
+          "session_id": 1
+        },
+        "schema_version": 2,
+        "seq": 1,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": null,
+        "type": "session.created"
+      },
+      {
+        "data": {
+          "turn_id": 1
+        },
+        "schema_version": 2,
+        "seq": 2,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.started"
+      },
+      {
+        "data": {
+          "iteration": 1,
+          "turn_id": 1
+        },
+        "schema_version": 2,
+        "seq": 3,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "describe",
+                    "type": "text"
+                  },
+                  {
+                    "detail": "auto",
+                    "source": {
+                      "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+                      "kind": "base64",
+                      "media_type": "image/png"
+                    },
+                    "type": "image"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": []
+          },
+          "request_id": 1
+        },
+        "schema_version": 2,
+        "seq": 4,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "delta": "seen image"
+        },
+        "schema_version": 2,
+        "seq": 5,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "text.delta"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "seen image",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          }
+        },
+        "schema_version": 2,
+        "seq": 6,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "final_message": {
+            "content": [
+              {
+                "text": "seen image",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          },
+          "reason": "complete",
+          "usage": {
+            "input_tokens": 2,
+            "output_tokens": 2
+          }
+        },
+        "schema_version": 2,
+        "seq": 7,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.completed"
+      }
+    ]
+  },
+  "expected_messages": {
+    "root": [
+      {
+        "content": [
+          {
+            "text": "describe",
+            "type": "text"
+          },
+          {
+            "detail": "auto",
+            "source": {
+              "data": "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==",
+              "kind": "base64",
+              "media_type": "image/png"
+            },
+            "type": "image"
+          }
+        ],
+        "role": "user",
+        "tool_calls": []
+      },
+      {
+        "content": [
+          {
+            "text": "seen image",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "tool_calls": []
+      }
+    ]
+  }
+}
