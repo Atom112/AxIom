@@ -539,7 +539,7 @@ impl Runtime {
         let handle = self.inner.handle.clone();
         let loaded = run_on_internal(&handle, async move { store.load(id).await });
         let validated = match loaded {
-            Ok(Ok(msgs)) => axiom_core::model::validate_history(&msgs).map(|_| msgs),
+            Ok(Ok(msgs)) => axiom_core::model::validate_history_bounded(&msgs).map(|_| msgs),
             Ok(Err(e)) => Err(e),
             Err(e) => Err(e),
         };
@@ -663,7 +663,7 @@ impl Runtime {
                 ));
             }
         }
-        if let Err(e) = axiom_core::model::validate_history(&history) {
+        if let Err(e) = axiom_core::model::validate_history_bounded(&history) {
             self.inner
                 .restoring
                 .lock()

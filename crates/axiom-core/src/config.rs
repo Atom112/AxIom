@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::error::{AxiomError, Result};
-use crate::model::{GenerationParams, ImagePart, Message, validate_history};
+use crate::model::{GenerationParams, ImagePart, Message, validate_history_bounded};
 
 pub fn default_event_capacity() -> usize {
     4096
@@ -436,7 +436,7 @@ pub struct SessionConfig {
 impl SessionConfig {
     pub fn validate(&self) -> Result<()> {
         self.profile.validate()?;
-        validate_history(&self.initial_messages)
+        validate_history_bounded(&self.initial_messages)
     }
 }
 
@@ -463,6 +463,9 @@ pub const MAX_TURN_IMAGE_BYTES: usize = 20 * 1024 * 1024;
 
 /// Maximum total decoded image bytes across imported/restored history.
 pub const MAX_HISTORY_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum estimated serialized size of an imported or restored message history, in bytes.
+pub const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
 
 /// One user turn input. Images are appended after the text part by the runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
