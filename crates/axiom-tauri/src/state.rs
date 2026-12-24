@@ -6,8 +6,8 @@ use std::sync::{Arc, Mutex};
 
 use axiom_core::event::{Event, EventKind};
 use axiom_core::{
-    AgentProfile, AxiomError, ErrorCode, InvocationId, Message, Result, SessionConfig, SessionId,
-    ToolOutput, TurnId, TurnInput,
+    AgentProfile, AxiomError, ErrorCode, HookConfig, HookId, HookRequestId, HookResponse,
+    InvocationId, Message, Result, SessionConfig, SessionId, ToolOutput, TurnId, TurnInput,
 };
 use axiom_runtime::{EventStream, Runtime};
 use tokio::task::JoinHandle;
@@ -23,6 +23,11 @@ struct PendingInvocation {
     window: String,
 }
 
+struct PendingHook {
+    session_id: SessionId,
+    window: String,
+}
+
 /// Observer invoked synchronously while the single consumer task forwards a batch.
 pub type Observer = Arc<dyn Fn(&[Arc<Event>]) + Send + Sync>;
 
@@ -33,6 +38,8 @@ pub type Sink = Arc<dyn Fn(Vec<Arc<Event>>) -> std::result::Result<(), ()> + Sen
 struct StateInner {
     owners: HashMap<SessionId, String>,
     pending: HashMap<InvocationId, PendingInvocation>,
+    hook_owners: HashMap<HookId, String>,
+    pending_hooks: HashMap<HookRequestId, PendingHook>,
     subscriptions: HashMap<SessionId, Subscription>,
     active_turns: HashMap<SessionId, HashSet<TurnId>>,
     observer: Option<Observer>,
@@ -247,6 +254,55 @@ impl AgentState {
         self.runtime.cancel_invocation(session_id, invocation_id)
     }
 
+    /// Registers a host hook owned by the given window.
+    pub fn hook_register_for(&self, window: &str, config: HookConfig) -> Result<HookId> {
+        let id = self.runtime.register_host_hook(config)?;
+        self.lock().hook_owners.insert(id, window.to_owned());
+        Ok(id)
+    }
+
+    /// Unregisters a host hook only when it belongs to the calling window.
+    pub fn hook_unregister_for(&self, window: &str, hook_id: HookId) -> Result<()> {
+        {
+            let mut inner = self.lock();
+            match inner.hook_owners.get(&hook_id) {
+                Some(owner) if owner == window => {
+                    inner.hook_owners.remove(&hook_id);
+                }
+                _ => return Err(AxiomError::not_found("hook not found for this window")),
+            }
+        }
+        self.runtime.unregister_host_hook(hook_id)
+    }
+
+    /// Answers a pending `hook.request` only when it belongs to the calling window.
+    pub fn hook_respond_for(
+        &self,
+        window: &str,
+        request_id: HookRequestId,
+        response: HookResponse,
+    ) -> Result<()> {
+        let info = {
+            let inner = self.lock();
+            inner
+                .pending_hooks
+                .get(&request_id)
+                .map(|p| (p.session_id, p.window.clone()))
+        };
+        let (_, owner) = info.ok_or_else(|| AxiomError::not_found("hook request not found"))?;
+        if owner != window {
+            return Err(AxiomError::not_found(
+                "hook request not found for this window",
+            ));
+        }
+        let result = self.runtime.hook_respond(request_id, response);
+        let keep_pending = matches!(&result, Err(e) if e.code == ErrorCode::InvalidArgument);
+        if !keep_pending {
+            self.lock().pending_hooks.remove(&request_id);
+        }
+        result
+    }
+
     /// Deletes an idle window-owned session, then stops its subscription task.
     pub async fn delete_for(&self, window: &str, session_id: SessionId) -> Result<()> {
         self.ensure_owner(window, session_id)?;
@@ -255,6 +311,9 @@ impl AgentState {
         let mut inner = self.lock();
         inner.owners.remove(&session_id);
         inner.pending.retain(|_, p| p.session_id != session_id);
+        inner
+            .pending_hooks
+            .retain(|_, p| p.session_id != session_id);
         inner.active_turns.remove(&session_id);
         Ok(())
     }
@@ -360,6 +419,9 @@ impl AgentState {
                         }
                     }
                     inner.pending.retain(|_, p| p.session_id != session_id);
+                    inner
+                        .pending_hooks
+                        .retain(|_, p| p.session_id != session_id);
                 }
                 EventKind::SubagentStarted(data) => {
                     inner
@@ -379,6 +441,15 @@ impl AgentState {
                 EventKind::ToolCompleted(data) => {
                     inner.pending.remove(&data.invocation_id);
                 }
+                EventKind::HookRequest(data) => {
+                    inner.pending_hooks.insert(
+                        data.request_id,
+                        PendingHook {
+                            session_id,
+                            window: window.to_owned(),
+                        },
+                    );
+                }
                 _ => {}
             }
         }
@@ -388,6 +459,9 @@ impl AgentState {
         let turns = {
             let mut inner = self.lock();
             inner.pending.retain(|_, p| p.session_id != session_id);
+            inner
+                .pending_hooks
+                .retain(|_, p| p.session_id != session_id);
             let turns = inner.active_turns.remove(&session_id).unwrap_or_default();
             inner.subscriptions.remove(&session_id);
             turns
@@ -408,7 +482,7 @@ impl AgentState {
 
     /// Stops every task and cancels active turns owned by a destroyed window.
     pub async fn cleanup_window(&self, window: &str) {
-        let (owned, sessions, subs) = {
+        let (owned, sessions, subs, hooks) = {
             let mut inner = self.lock();
             let owned: Vec<SessionId> = inner
                 .owners
@@ -436,7 +510,16 @@ impl AgentState {
                 inner.owners.remove(sid);
             }
             inner.pending.retain(|_, p| p.window != window);
-            (owned, active, subs)
+            inner.pending_hooks.retain(|_, p| p.window != window);
+            let hooks: Vec<HookId> = inner
+                .hook_owners
+                .iter()
+                .filter_map(|(id, owner)| (owner == window).then_some(*id))
+                .collect();
+            for id in &hooks {
+                inner.hook_owners.remove(id);
+            }
+            (owned, active, subs, hooks)
         };
         let _ = owned;
         for (sid, turn) in sessions {
@@ -447,6 +530,9 @@ impl AgentState {
         for sub in subs {
             sub.cancel.cancel();
             let _ = sub.join.await;
+        }
+        for hook_id in hooks {
+            let _ = self.runtime.unregister_host_hook(hook_id);
         }
     }
 
