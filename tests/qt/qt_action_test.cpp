@@ -454,6 +454,134 @@ static void testSetContext() {
     CHECK(client->setContext(9999, QStringLiteral("x")).code == AXIOM_ERROR_NOT_FOUND);
 }
 
+static void testRestoreSessionAndListInfo() {
+    auto client = makeClient();
+    const char* profile = "{\"provider_id\":\"script\",\"model\":\"fixture\",\"tools\":[]}";
+    const std::string config = std::string("{\"profile\":") + profile + "}";
+    const quint64 sid = createSession(client.get(), config.c_str());
+    bool terminal = false;
+    QObject::connect(client.get(), &AxiomClient::event, client.get(),
+                     [&](const QJsonObject& event_obj) {
+                         const QString type = event_obj.value(QStringLiteral("type")).toString();
+                         if (type == QStringLiteral("provider.request")) {
+                             const quint64 rid = static_cast<quint64>(
+                                 event_obj.value(QStringLiteral("data"))
+                                     .toObject()
+                                     .value(QStringLiteral("request_id"))
+                                     .toDouble());
+                             sendText(client.get(), rid, "restored-text");
+                         } else if (type == QStringLiteral("turn.completed")) {
+                             terminal = true;
+                         }
+                     });
+    client->subscribe(sid, 0);
+    CHECK(client->submit(sid, "{\"text\":\"go\"}").is_ok());
+    CHECK(waitFor([&]() { return terminal; }, 5000));
+    auto exported = client->exportMessages(sid);
+    CHECK(exported.is_ok());
+    CHECK(exported->find("restored-text") != std::string::npos);
+    const std::string exported_json = *exported;
+    client.reset();
+
+    auto restored_client = makeClient();
+    const std::string restore_json = "{\"session_id\":" + std::to_string(sid) +
+                                     ",\"profile\":" + profile +
+                                     ",\"messages\":" + exported_json + "}";
+    auto restored = restored_client->restoreSession(restore_json);
+    CHECK(restored.is_ok());
+    CHECK(*restored == sid);
+    CHECK(restored_client->restoreSession(restore_json).code == AXIOM_ERROR_INVALID_STATE);
+    auto restored_messages = restored_client->exportMessages(sid);
+    CHECK(restored_messages.is_ok());
+    CHECK(*restored_messages == exported_json);
+    auto infos = restored_client->listSessionsInfo();
+    CHECK(infos.is_ok());
+    CHECK(infos->find("\"session_id\":" + std::to_string(sid)) != std::string::npos);
+    CHECK(infos->find("\"provider_id\":\"script\"") != std::string::npos);
+    CHECK(infos->find("\"model\":\"fixture\"") != std::string::npos);
+    // restoreSession does not start a stream worker; the host subscribes explicitly.
+    bool saw_created = false;
+    QObject::connect(restored_client.get(), &AxiomClient::event, restored_client.get(),
+                     [&](const QJsonObject& event_obj) {
+                         if (event_obj.value(QStringLiteral("type")).toString()
+                             == QStringLiteral("session.created")) {
+                             saw_created = true;
+                         }
+                     });
+    restored_client->subscribe(sid, 0);
+    CHECK(waitFor([&]() { return saw_created; }, 3000));
+}
+
+static void testToolProgressAndCancelInvocation() {
+    auto client = makeClient();
+    const std::string echo_spec =
+        "{\"name\":\"echo\",\"description\":\"Echo\",\"parameters\":{\"type\":\"object\","
+        "\"properties\":{\"text\":{\"type\":\"string\"}},\"required\":[\"text\"]}}";
+    CHECK(client->registerHostTool(echo_spec).is_ok());
+    const quint64 sid = createSession(
+        client.get(),
+        "{\"profile\":{\"provider_id\":\"script\",\"model\":\"fixture\",\"tools\":[\"echo\"]}}");
+    int requests = 0;
+    bool terminal = false;
+    quint64 invocation_id = 0;
+    std::vector<QString> order;
+    std::vector<QJsonObject> tool_completed;
+    QObject::connect(client.get(), &AxiomClient::event, client.get(),
+                     [&](const QJsonObject& event_obj) {
+                         const QString type = event_obj.value(QStringLiteral("type")).toString();
+                         const QJsonObject data = event_obj.value(QStringLiteral("data")).toObject();
+                         if (type == QStringLiteral("provider.request")) {
+                             const quint64 rid = static_cast<quint64>(
+                                 data.value(QStringLiteral("request_id")).toDouble());
+                             if (++requests == 1) {
+                                 sendToolCall(client.get(), rid, "call_1", "echo",
+                                              "{\"text\":\"A\"}");
+                             } else {
+                                 sendText(client.get(), rid, "done");
+                             }
+                         } else if (type == QStringLiteral("tool.progress")) {
+                             if (data.value(QStringLiteral("invocation_id")).toDouble()
+                                 == static_cast<double>(invocation_id)) {
+                                 order.push_back(QStringLiteral("progress"));
+                                 CHECK(data.value(QStringLiteral("delta")).toString()
+                                       == QStringLiteral("halfway"));
+                             }
+                         } else if (type == QStringLiteral("tool.completed")) {
+                             if (data.value(QStringLiteral("invocation_id")).toDouble()
+                                 == static_cast<double>(invocation_id)) {
+                                 order.push_back(QStringLiteral("completed"));
+                                 tool_completed.push_back(data);
+                             }
+                         } else if (type == QStringLiteral("turn.completed")) {
+                             terminal = true;
+                         }
+                     });
+    QObject::connect(client.get(), &AxiomClient::toolRequested, client.get(),
+                     [&](quint64 invocation, const QString& name, const QJsonObject&) {
+                         CHECK(name == QStringLiteral("echo"));
+                         invocation_id = invocation;
+                         CHECK(client->toolProgress(invocation, QStringLiteral("halfway")));
+                         CHECK(!client->toolProgress(999999, QStringLiteral("x")));
+                         CHECK(client->cancelInvocation(sid, invocation).is_ok());
+                         CHECK(client->cancelInvocation(sid, 999999).code
+                               == AXIOM_ERROR_NOT_FOUND);
+                         CHECK(!client->toolProgress(invocation, QStringLiteral("late")));
+                     });
+    client->subscribe(sid, 0);
+    CHECK(client->submit(sid, "{\"text\":\"go\"}").is_ok());
+    CHECK(waitFor([&]() { return terminal; }, 5000));
+    CHECK(invocation_id != 0);
+    CHECK(requests == 2);
+    CHECK(tool_completed.size() == 1);
+    CHECK(tool_completed[0].value(QStringLiteral("is_error")).toBool() == true);
+    const QJsonObject error = tool_completed[0].value(QStringLiteral("error")).toObject();
+    CHECK(error.value(QStringLiteral("code")).toString() == QStringLiteral("cancelled"));
+    CHECK(order.size() == 2);
+    CHECK(order[0] == QStringLiteral("progress"));
+    CHECK(order[1] == QStringLiteral("completed"));
+    CHECK(!client->completeTool(invocation_id, QJsonObject{}));
+}
+
 int main(int argc, char** argv) {
     QCoreApplication app(argc, argv);
     testReadActionRunsWithoutApproval();
@@ -462,6 +590,8 @@ int main(int argc, char** argv) {
     runInteractiveWrite(true);
     testHookRegistrationAndApprovalViaHookRequested();
     testSetContext();
+    testRestoreSessionAndListInfo();
+    testToolProgressAndCancelInvocation();
     std::printf("qt_action_test ok\n");
     return 0;
 }

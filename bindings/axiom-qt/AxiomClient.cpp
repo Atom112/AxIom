@@ -356,6 +356,53 @@ axiom::Result<void> AxiomClient::cancel(quint64 session_id, quint64 turn_id) {
     return result;
 }
 
+axiom::Result<quint64> AxiomClient::restoreSession(const std::string& restore_json) const {
+    if (!runtime_) return axiom::Result<quint64>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    auto result = runtime_->session_restore(restore_json);
+    if (!result.is_ok()) return axiom::Result<quint64>::fail(result.code, result.error);
+    return axiom::Result<quint64>::ok(static_cast<quint64>(*result));
+}
+
+axiom::Result<std::string> AxiomClient::listSessionsInfo() const {
+    if (!runtime_) {
+        return axiom::Result<std::string>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    }
+    return runtime_->session_list_info();
+}
+
+bool AxiomClient::toolProgress(quint64 invocation_id, const QString& delta) const {
+    if (!runtime_) return false;
+    return runtime_->tool_progress(static_cast<uint64_t>(invocation_id), delta.toStdString()).is_ok();
+}
+
+axiom::Result<void> AxiomClient::cancelInvocation(quint64 session_id,
+                                                   quint64 invocation_id) const {
+    if (!runtime_) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    auto result = runtime_->session_cancel_invocation(static_cast<uint64_t>(session_id),
+                                                      static_cast<uint64_t>(invocation_id));
+    // Deny any pending local approval tied to this invocation so it is not left waiting.
+    std::vector<quint64> targets;
+    {
+        std::lock_guard<std::mutex> lock(approvals_mutex_);
+        for (auto it = pending_approvals_.begin(); it != pending_approvals_.end();) {
+            if (it->second.session_id == session_id
+                && it->second.invocation_id == invocation_id) {
+                targets.push_back(it->first);
+                it = pending_approvals_.erase(it);
+            } else {
+                ++it;
+            }
+        }
+    }
+    const QJsonObject response = denyResponse(QStringLiteral("invocation cancelled"));
+    for (quint64 request_id : targets) {
+        const std::string json =
+            QJsonDocument(response).toJson(QJsonDocument::Compact).toStdString();
+        (void)runtime_->hook_respond(static_cast<uint64_t>(request_id), json);
+    }
+    return result;
+}
+
 axiom::Result<std::string> AxiomClient::exportMessages(quint64 session_id) {
     if (!runtime_) {
         return axiom::Result<std::string>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
