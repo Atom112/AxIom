@@ -1029,6 +1029,11 @@ pub(crate) fn cancel_invocation_inner(
             .ok_or_else(|| AxiomError::not_found("invocation not found"))?;
         (inv.cancel.clone(), inv.is_host)
     };
+    // Cancel the token BEFORE dropping the pending sender: the driver's `rx` resolves `Err` as
+    // soon as the sender is dropped, and its handler checks `ctx.cancel.is_cancelled()` to map
+    // that to a cancelled `ToolOutput`. If the sender were dropped first, the driver could
+    // observe `rx Err` with the token still unset and fail the turn with `not_found`.
+    cancel.cancel();
     if is_host {
         let removed = inner
             .pending_invocations
@@ -1041,7 +1046,6 @@ pub(crate) fn cancel_invocation_inner(
             ));
         }
     }
-    cancel.cancel();
     Ok(())
 }
 
