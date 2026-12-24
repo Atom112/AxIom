@@ -6,7 +6,8 @@ use schemars::generate::SchemaSettings;
 use serde_json::{Value, json};
 
 use crate::config::{
-    AgentProfile, BridgeConfig, ProfileOverrides, ProviderConfig, ProviderKind, RetryConfig,
+    ActionConfig, ActionRiskConfig, AgentProfile, ApprovalPolicyConfig, BridgeConfig, HookConfig,
+    HookKind, HookResponse, ProfileOverrides, ProviderConfig, ProviderKind, RetryConfig,
     RuntimeConfig, SessionConfig, SpawnArgs, TurnInput, TurnPolicy,
 };
 use crate::error::{AxiomError, ErrorCode, ProviderError};
@@ -36,6 +37,12 @@ pub fn config_schema() -> Value {
     let _ = g.subschema_for::<TurnInput>();
     let _ = g.subschema_for::<SpawnArgs>();
     let _ = g.subschema_for::<ProfileOverrides>();
+    let _ = g.subschema_for::<HookKind>();
+    let _ = g.subschema_for::<ApprovalPolicyConfig>();
+    let _ = g.subschema_for::<HookConfig>();
+    let _ = g.subschema_for::<ActionRiskConfig>();
+    let _ = g.subschema_for::<ActionConfig>();
+    let _ = g.subschema_for::<HookResponse>();
     let _ = g.subschema_for::<Message>();
     let _ = g.subschema_for::<Role>();
     let _ = g.subschema_for::<ContentPart>();

@@ -511,5 +511,245 @@ impl SpawnArgs {
     }
 }
 
+/// Host hook kind (wire enum). All five values are reserved; phase 1 implements `prompt_source`
+/// and `on_tool_call`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookKind {
+    PromptSource,
+    BeforeIteration,
+    OnToolCall,
+    AfterIteration,
+    ToolProvider,
+}
+
+impl HookKind {
+    /// Wire spelling (`snake_case`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            HookKind::PromptSource => "prompt_source",
+            HookKind::BeforeIteration => "before_iteration",
+            HookKind::OnToolCall => "on_tool_call",
+            HookKind::AfterIteration => "after_iteration",
+            HookKind::ToolProvider => "tool_provider",
+        }
+    }
+}
+
+/// Risk classification wire value used by `ActionConfig` and approval payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionRiskConfig {
+    Read,
+    Write,
+    Destructive,
+}
+
+/// Default approval policy: `read` actions run without asking the host.
+pub fn default_auto_allow() -> Vec<ActionRiskConfig> {
+    vec![ActionRiskConfig::Read]
+}
+
+/// Approval policy attached to an `on_tool_call` host hook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalPolicyConfig {
+    #[serde(default = "default_auto_allow")]
+    pub auto_allow: Vec<ActionRiskConfig>,
+}
+
+impl Default for ApprovalPolicyConfig {
+    fn default() -> Self {
+        Self {
+            auto_allow: default_auto_allow(),
+        }
+    }
+}
+
+/// Host hook registration configuration.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HookConfig {
+    pub kind: HookKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<ApprovalPolicyConfig>,
+}
+
+impl<'de> Deserialize<'de> for HookConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawHookConfig {
+            kind: HookKind,
+            #[serde(default)]
+            approval_policy: Option<ApprovalPolicyConfig>,
+        }
+        let raw = RawHookConfig::deserialize(deserializer)?;
+        if raw.approval_policy.is_some() && raw.kind != HookKind::OnToolCall {
+            return Err(serde::de::Error::custom(
+                "approval_policy is only valid for kind on_tool_call",
+            ));
+        }
+        Ok(HookConfig {
+            kind: raw.kind,
+            approval_policy: raw.approval_policy,
+        })
+    }
+}
+
+impl JsonSchema for HookConfig {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "HookConfig".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let kind = serde_json::to_value(generator.subschema_for::<HookKind>()).unwrap();
+        let policy =
+            serde_json::to_value(generator.subschema_for::<ApprovalPolicyConfig>()).unwrap();
+        let other_kinds = serde_json::json!([
+            "prompt_source",
+            "before_iteration",
+            "after_iteration",
+            "tool_provider"
+        ]);
+        let value = serde_json::json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "allOf": [kind, { "const": "on_tool_call" }] },
+                        "approval_policy": policy
+                    },
+                    "required": ["kind"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "allOf": [kind, { "enum": other_kinds }] }
+                    },
+                    "required": ["kind"],
+                    "additionalProperties": false
+                }
+            ]
+        });
+        schemars::Schema::try_from(value).expect("valid hook config schema")
+    }
+}
+
+/// Host action registration: a host tool plus human-facing approval metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionConfig {
+    pub tool: crate::model::ToolSpec,
+    #[serde(default)]
+    pub title: String,
+    pub risk: ActionRiskConfig,
+}
+
+impl ActionConfig {
+    /// Display title; a blank title falls back to the tool name.
+    pub fn display_title(&self) -> &str {
+        if self.title.trim().is_empty() {
+            &self.tool.name
+        } else {
+            &self.title
+        }
+    }
+}
+
+/// Host reply to `hook.request`: exactly one of `result` or `error` must be present.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HookResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<AxiomError>,
+}
+
+impl HookResponse {
+    /// Success response carrying a result object.
+    pub fn from_result(result: Value) -> Self {
+        Self {
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    /// Error response terminating (or cancelling) the hook call.
+    pub fn from_error(error: AxiomError) -> Self {
+        Self {
+            result: None,
+            error: Some(error),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HookResponse {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let Value::Object(mut map) = value else {
+            return Err(serde::de::Error::custom(
+                "hook response must be a JSON object",
+            ));
+        };
+        if let Some(key) = map.keys().find(|k| k.as_str() != "result" && k.as_str() != "error") {
+            return Err(serde::de::Error::custom(format!(
+                "unknown hook response field {key:?}"
+            )));
+        }
+        let has_result = map.contains_key("result");
+        let has_error = map.contains_key("error");
+        match (has_result, has_error) {
+            (true, false) => Ok(Self {
+                result: map.remove("result"),
+                error: None,
+            }),
+            (false, true) => {
+                let raw = map.remove("error").unwrap_or(Value::Null);
+                let error: AxiomError =
+                    serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
+                Ok(Self {
+                    result: None,
+                    error: Some(error),
+                })
+            }
+            _ => Err(serde::de::Error::custom(
+                "hook response must contain exactly one of result or error",
+            )),
+        }
+    }
+}
+
+impl JsonSchema for HookResponse {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "HookResponse".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let error = serde_json::to_value(generator.subschema_for::<AxiomError>()).unwrap();
+        let value = serde_json::json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": { "result": {} },
+                    "required": ["result"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": { "error": error },
+                    "required": ["error"],
+                    "additionalProperties": false
+                }
+            ]
+        });
+        schemars::Schema::try_from(value).expect("valid hook response schema")
+    }
+}
+
 /// Helper used by schema export to include every named input/backfill type.
 pub fn config_schema_types_marker(_: &Value) {}

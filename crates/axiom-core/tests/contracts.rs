@@ -657,8 +657,7 @@ fn sample_events() -> Vec<Event> {
                 tool_call_id: "c".into(),
                 output: ToolOutput::success("ok"),
             }),
-        ),
-        ev(
+        ),        ev(
             Some(tid),
             EventKind::ProviderRequest(ProviderRequestData {
                 request_id: rid,
@@ -722,6 +721,20 @@ fn sample_events() -> Vec<Event> {
                 fields: Default::default(),
             }),
         ),
+
+        ev(
+            Some(tid),
+            EventKind::HookRequest(HookRequestData {
+                hook_id: HookId::new(1).unwrap(),
+                request_id: HookRequestId::new(1).unwrap(),
+                kind: HookKind::OnToolCall,
+                payload: json!({
+                    "invocation_id": 1,
+                    "tool_call_id": "c",
+                    "call": {"id": "c", "name": "echo", "arguments": {"text": "x"}}
+                }),
+            }),
+        ),
     ]
 }
 
@@ -780,14 +793,172 @@ fn event_schema_validates_every_variant_and_rejects_bad_data() {
     assert!(serde_json::from_value::<Event>(bad_completed.clone()).is_err());
     assert!(!ev_schema.is_valid(&bad_completed));
 
-    assert_eq!(events.len(), 17);
+    assert_eq!(events.len(), 18);
     let events_schema = axiom_core::schema::events_schema();
     assert_eq!(
         events_schema["$defs"]["Event"]["oneOf"]
             .as_array()
             .unwrap()
             .len(),
-        17
+        18
     );
     assert_eq!(events_schema["$defs"]["image"], json!(false));
+}
+
+#[test]
+fn hook_request_roundtrip_and_malformed_payloads() {
+    let events_schema = axiom_core::schema::events_schema();
+    let hook = json!({
+        "schema_version": 1,
+        "seq": 1,
+        "session_id": 1,
+        "turn_id": 1,
+        "ts_ms": 0,
+        "type": "hook.request",
+        "data": {
+            "hook_id": 1,
+            "request_id": 2,
+            "kind": "on_tool_call",
+            "payload": {
+                "invocation_id": 3,
+                "tool_call_id": "call_1",
+                "call": {"id": "call_1", "name": "echo", "arguments": {"text": "x"}},
+                "approval": {"title": "Echo", "risk": "write"}
+            }
+        }
+    });
+    let v = validator(&ref_schema(&events_schema, "Event"));
+    assert!(v.is_valid(&hook), "hook.request failed schema: {hook}");
+    let parsed: Event = serde_json::from_value(hook.clone()).unwrap();
+    assert_eq!(
+        parsed.kind,
+        EventKind::HookRequest(HookRequestData {
+            hook_id: HookId::new(1).unwrap(),
+            request_id: HookRequestId::new(2).unwrap(),
+            kind: HookKind::OnToolCall,
+            payload: hook["data"]["payload"].clone(),
+        })
+    );
+    let round = serde_json::to_value(&parsed).unwrap();
+    assert_eq!(round, hook);
+
+    let prompt = json!({
+        "hook_id": 1, "request_id": 2, "kind": "prompt_source", "payload": {}
+    });
+    let prompt_v = validator(&ref_schema(&events_schema, "HookRequestData"));
+    assert!(prompt_v.is_valid(&prompt));
+    assert!(serde_json::from_value::<HookRequestData>(prompt).is_ok());
+
+    // Unknown payload field, missing required payload key, wrong hook_id type, bad kind.
+    for bad in [
+        json!({"hook_id": 1, "request_id": 2, "kind": "on_tool_call", "payload": {
+            "invocation_id": 3, "tool_call_id": "c",
+            "call": {"id": "c", "name": "e", "arguments": {}}, "extra": true
+        }}),
+        json!({"hook_id": 1, "request_id": 2, "kind": "prompt_source", "payload": {"x": 1}}),
+        json!({"hook_id": 0, "request_id": 2, "kind": "prompt_source", "payload": {}}),
+        json!({"hook_id": 1, "request_id": 2, "kind": "bogus", "payload": {}}),
+    ] {
+        assert!(!prompt_v.is_valid(&bad), "schema accepted bad hook request: {bad}");
+    }
+    assert!(serde_json::from_value::<HookRequestData>(json!({
+        "hook_id": 1, "request_id": 2, "kind": "bogus", "payload": {}
+    }))
+    .is_err());
+    assert!(serde_json::from_value::<HookRequestData>(json!({
+        "hook_id": 1, "request_id": 2, "kind": "prompt_source"
+    }))
+    .is_err());
+}
+
+#[test]
+fn hook_config_action_config_and_response_validation() {
+    let schema = axiom_core::schema::config_schema();
+    let hook_v = validator(&ref_schema(&schema, "HookConfig"));
+    let action_v = validator(&ref_schema(&schema, "ActionConfig"));
+    let response_v = validator(&ref_schema(&schema, "HookResponse"));
+
+    let prompt = json!({"kind": "prompt_source"});
+    assert!(hook_v.is_valid(&prompt));
+    let parsed: HookConfig = serde_json::from_value(prompt).unwrap();
+    assert_eq!(parsed.kind, HookKind::PromptSource);
+    assert!(parsed.approval_policy.is_none());
+
+    let on_tool = json!({"kind": "on_tool_call", "approval_policy": {"auto_allow": ["write"]}});
+    assert!(hook_v.is_valid(&on_tool));
+    let parsed: HookConfig = serde_json::from_value(on_tool).unwrap();
+    assert_eq!(parsed.approval_policy.unwrap().auto_allow, vec![ActionRiskConfig::Write]);
+    let default_policy: HookConfig =
+        serde_json::from_value(json!({"kind": "on_tool_call", "approval_policy": {}})).unwrap();
+    assert_eq!(
+        default_policy.approval_policy.unwrap().auto_allow,
+        vec![ActionRiskConfig::Read]
+    );
+
+    // Unknown fields, approval_policy on a non-on_tool_call kind, unknown kind.
+    for bad in [
+        json!({"kind": "prompt_source", "extra": 1}),
+        json!({"kind": "prompt_source", "approval_policy": {}}),
+        json!({"kind": "after_iteration", "approval_policy": {"auto_allow": []}}),
+        json!({"kind": "bogus"}),
+    ] {
+        assert!(!hook_v.is_valid(&bad), "schema accepted bad HookConfig: {bad}");
+        assert!(
+            serde_json::from_value::<HookConfig>(bad.clone()).is_err(),
+            "serde accepted bad HookConfig: {bad}"
+        );
+        let _ = bad;
+    }
+    for kind in [
+        "before_iteration",
+        "after_iteration",
+        "tool_provider",
+    ] {
+        assert!(hook_v.is_valid(&json!({"kind": kind})));
+        assert!(serde_json::from_value::<HookConfig>(json!({"kind": kind})).is_ok());
+    }
+
+    let spec = json!({"name": "write_note", "description": "Write note", "parameters": {"type": "object"}});
+    let action = json!({"tool": spec, "title": "Write note", "risk": "write"});
+    assert!(action_v.is_valid(&action));
+    let parsed: ActionConfig = serde_json::from_value(action).unwrap();
+    assert_eq!(parsed.display_title(), "Write note");
+    let mut blank = serde_json::to_value(&parsed).unwrap();
+    blank["title"] = json!("  ");
+    let blank: ActionConfig = serde_json::from_value(blank).unwrap();
+    assert_eq!(blank.display_title(), "write_note");
+    assert!(!action_v.is_valid(&json!({"tool": spec, "title": "T", "risk": "bogus"})));
+    assert!(
+        serde_json::from_value::<ActionConfig>(json!({
+            "tool": spec, "title": "T", "risk": "write", "extra": 1
+        }))
+        .is_err()
+    );
+
+    let ok = json!({"result": {}});
+    assert!(response_v.is_valid(&ok));
+    assert_eq!(
+        serde_json::from_value::<HookResponse>(ok).unwrap(),
+        HookResponse::from_result(json!({}))
+    );
+    let err = json!({"error": {"code": "invalid_argument", "message": "blocked"}});
+    assert!(response_v.is_valid(&err));
+    assert_eq!(
+        serde_json::from_value::<HookResponse>(err).unwrap().error.unwrap().code,
+        ErrorCode::InvalidArgument
+    );
+    for bad in [
+        json!({}),
+        json!({"result": {}, "error": {"code": "internal", "message": "x"}}),
+        json!({"result": {}, "extra": 1}),
+        json!({"error": {"code": "internal"}}),
+        json!([]),
+        json!("x"),
+    ] {
+        assert!(!response_v.is_valid(&bad), "schema accepted bad HookResponse: {bad}");
+        assert!(
+            serde_json::from_value::<HookResponse>(bad.clone()).is_err(),
+            "serde accepted bad HookResponse: {bad}"
+        );
+    }
 }

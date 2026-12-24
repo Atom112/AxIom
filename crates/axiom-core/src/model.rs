@@ -111,6 +111,16 @@ wire_id!(
     RequestId,
     "request_id"
 );
+wire_id!(
+    /// Host hook registration identity, allocated by the runtime.
+    HookId,
+    "hook_id"
+);
+wire_id!(
+    /// Host hook request identity, allocated by the runtime.
+    HookRequestId,
+    "request_id"
+);
 
 /// Message role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
