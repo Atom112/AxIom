@@ -256,6 +256,45 @@ async fn sessions_are_independent_and_delete_rules_hold() {
     runtime.delete_session(s3).unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn list_session_infos_is_sorted_and_skips_deleted() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider).unwrap();
+    assert!(runtime.list_session_infos().is_empty());
+
+    let first = runtime
+        .create_session(session_config(profile("p", "m1")))
+        .unwrap();
+    let second = runtime
+        .create_session(session_config(profile("p", "m2")))
+        .unwrap();
+    let third = runtime
+        .create_session(session_config(profile("p", "m3")))
+        .unwrap();
+
+    let infos = runtime.list_session_infos();
+    assert_eq!(
+        infos.iter().map(|(id, _)| *id).collect::<Vec<_>>(),
+        vec![first, second, third]
+    );
+    assert_eq!(infos[0].1, profile("p", "m1"));
+    assert_eq!(infos[1].1, profile("p", "m2"));
+    assert_eq!(infos[2].1, profile("p", "m3"));
+
+    runtime.delete_session(second).unwrap();
+    let infos = runtime.list_session_infos();
+    assert_eq!(infos.len(), 2);
+    assert_eq!(infos[0].0, first);
+    assert_eq!(infos[0].1.model, "m1");
+    assert_eq!(infos[1].0, third);
+    assert_eq!(infos[1].1.model, "m3");
+
+    runtime.delete_session(first).unwrap();
+    runtime.delete_session(third).unwrap();
+    assert!(runtime.list_session_infos().is_empty());
+}
+
 #[tokio::test(flavor = "multi_thread", worker_threads = 4)]
 async fn concurrent_submits_admit_exactly_one_turn() {
     let provider = ScriptedProvider::new("p");

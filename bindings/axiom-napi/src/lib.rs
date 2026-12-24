@@ -228,11 +228,10 @@ impl NativeRuntime {
     #[napi]
     pub fn list_session_infos(&self, env: Env) -> NapiResult<JsonValue> {
         let mut infos = Vec::new();
-        for id in self.runtime.list_sessions() {
-            let session = map_err(&env, self.runtime.session(id))?;
+        for (id, profile) in self.runtime.list_session_infos() {
             infos.push(json!({
                 "session_id": id.get(),
-                "profile": session.profile(),
+                "profile": profile,
             }));
         }
         map_err(&env, parse_out(&infos))
