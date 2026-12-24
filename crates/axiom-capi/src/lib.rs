@@ -300,6 +300,25 @@ pub extern "C" fn axiom_session_cancel(
     })
 }
 
+/// Cancels one active tool invocation without cancelling its turn.
+///
+/// Unknown, completed, or other-session invocations return `not_found`; a host invocation whose
+/// result was already submitted returns `invalid_state`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_cancel_invocation(
+    runtime: *mut axiom_runtime_t,
+    session_id: u64,
+    invocation_id: u64,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let sid = SessionId::new(session_id)?;
+        let iid = InvocationId::new(invocation_id)?;
+        handle.runtime.cancel_invocation(sid, iid)
+    })
+}
+
 /// Sets or clears the temporary session-level system context; `context = NULL` clears it.
 /// Effective from the next turn that starts and never persisted to history.
 #[unsafe(no_mangle)]
@@ -464,6 +483,26 @@ pub extern "C" fn axiom_tool_complete(
         let output: ToolOutput = parse_json(text, "ToolOutput")?;
         let id = InvocationId::new(invocation_id)?;
         handle.runtime.complete_tool(id, output)
+    })
+}
+
+/// Emits a `tool.progress` delta for an active tool invocation.
+///
+/// Empty or oversized deltas return `invalid_argument`; unknown or completed invocations return
+/// `not_found`; a full progress queue returns `invalid_state` with message
+/// `tool_progress_queue_full` (yield and resend the same delta).
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_tool_progress(
+    runtime: *mut axiom_runtime_t,
+    invocation_id: u64,
+    delta: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(delta, "delta")?;
+        let id = InvocationId::new(invocation_id)?;
+        handle.runtime.tool_progress(id, text)
     })
 }
 

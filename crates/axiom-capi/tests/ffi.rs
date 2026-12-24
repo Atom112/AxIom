@@ -14,12 +14,12 @@ use axiom::{
     axiom_abi_version, axiom_events_free, axiom_last_error, axiom_log_callback_t,
     axiom_provider_complete, axiom_provider_emit, axiom_provider_register_bridge,
     axiom_runtime_create, axiom_runtime_free, axiom_runtime_shutdown, axiom_runtime_t,
-    axiom_session_cancel, axiom_session_create, axiom_session_delete,
-    axiom_session_export_messages, axiom_session_list, axiom_session_list_info,
-    axiom_session_restore, axiom_session_set_context, axiom_session_submit,
-    axiom_session_subscribe, axiom_set_log_callback, axiom_stream_close, axiom_stream_poll,
-    axiom_stream_t, axiom_string_free, axiom_tool_complete, axiom_tool_register,
-    axiom_tool_unregister, axiom_version,
+    axiom_session_cancel, axiom_session_cancel_invocation, axiom_session_create,
+    axiom_session_delete, axiom_session_export_messages, axiom_session_list,
+    axiom_session_list_info, axiom_session_restore, axiom_session_set_context,
+    axiom_session_submit, axiom_session_subscribe, axiom_set_log_callback, axiom_stream_close,
+    axiom_stream_poll, axiom_stream_t, axiom_string_free, axiom_tool_complete,
+    axiom_tool_progress, axiom_tool_register, axiom_tool_unregister, axiom_version,
 };
 use serde_json::{Value, json};
 
@@ -943,5 +943,139 @@ fn unregister_log_callback_waits_for_in_flight_callback() {
         count_after_unregister,
         "no callback may run after unregister returns"
     );
+    axiom_runtime_free(runtime);
+}
+
+#[test]
+fn tool_progress_and_cancel_invocation_over_c_abi() {
+    let runtime = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+    let tool_spec = cs(&json!({
+        "name":"echo",
+        "description":"Echo",
+        "parameters":{"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}
+    })
+    .to_string());
+    assert_eq!(axiom_tool_register(runtime, tool_spec.as_ptr()), 0);
+    let sid = create_session(runtime, &["echo"]);
+    let stream = axiom_session_subscribe(runtime, sid, 0);
+    assert!(!stream.is_null());
+    let first = poll_event(stream, 500);
+    assert_eq!(first["type"], "session.created");
+
+    let input = cs(&json!({"text":"progress"}).to_string());
+    let mut turn_id = 0u64;
+    assert_eq!(
+        axiom_session_submit(runtime, sid, input.as_ptr(), &mut turn_id),
+        0
+    );
+
+    // Validation errors.
+    assert_eq!(
+        axiom_tool_progress(ptr::null_mut(), 1, cs("x").as_ptr()),
+        -1
+    );
+    assert_eq!(
+        axiom_session_cancel_invocation(ptr::null_mut(), 1, 1),
+        -1
+    );
+    assert_eq!(
+        axiom_tool_progress(runtime, 9999, cs("x").as_ptr()),
+        -3
+    );
+    assert_eq!(last_error_code(), "not_found");
+
+    let mut provider_requests = 0usize;
+    let mut invocation_id = None;
+    let mut progress_seq = None;
+    let mut completed_seq = None;
+    let mut terminal = false;
+    while !terminal {
+        let event = poll_event(stream, 500);
+        let ty = event["type"].as_str().unwrap().to_owned();
+        match ty.as_str() {
+            "provider.request" => {
+                provider_requests += 1;
+                let rid = event["data"]["request_id"].as_u64().unwrap();
+                if provider_requests == 1 {
+                    assert_eq!(
+                        emit(
+                            runtime,
+                            rid,
+                            json!({"type":"tool_call_delta","index":0,"id":"call_1","name":"echo","arguments_delta":"{\"text\":\"A\"}"})
+                        ),
+                        0
+                    );
+                    assert_eq!(
+                        emit(runtime, rid, json!({"type":"finish","reason":"tool_calls"})),
+                        0
+                    );
+                    assert_eq!(complete_ok(runtime, rid), 0);
+                } else {
+                    let messages = event["data"]["request"]["messages"]
+                        .as_array()
+                        .unwrap();
+                    let tool_msg = messages
+                        .iter()
+                        .find(|m| m["role"] == "tool")
+                        .expect("tool message in second request");
+                    assert!(
+                        tool_msg["content"][0]["text"]
+                            .as_str()
+                            .unwrap()
+                            .contains("cancelled")
+                    );
+                    assert_eq!(
+                        emit(runtime, rid, json!({"type":"text_delta","delta":"done"})),
+                        0
+                    );
+                    assert_eq!(
+                        emit(runtime, rid, json!({"type":"finish","reason":"stop"})),
+                        0
+                    );
+                    assert_eq!(complete_ok(runtime, rid), 0);
+                }
+            }
+            "tool.invocation_requested" => {
+                let inv = event["data"]["invocation_id"].as_u64().unwrap();
+                invocation_id = Some(inv);
+                assert_eq!(
+                    axiom_tool_progress(runtime, inv, cs("step 1").as_ptr()),
+                    0
+                );
+                assert_eq!(axiom_tool_progress(runtime, inv, cs("").as_ptr()), -1);
+                assert_eq!(last_error_code(), "invalid_argument");
+            }
+            "tool.progress" => {
+                assert_eq!(event["data"]["delta"], "step 1");
+                assert_eq!(event["data"]["tool_call_id"], "call_1");
+                progress_seq = Some(event["seq"].as_u64().unwrap());
+                let inv = event["data"]["invocation_id"].as_u64().unwrap();
+                assert_eq!(axiom_session_cancel_invocation(runtime, sid, inv), 0);
+                // Wrong session and unknown invocation are not_found.
+                assert_eq!(
+                    axiom_session_cancel_invocation(runtime, sid + 100, inv),
+                    -3
+                );
+            }
+            "tool.completed" => {
+                let inv = event["data"]["invocation_id"].as_u64().unwrap();
+                assert_eq!(Some(inv), invocation_id);
+                assert_eq!(event["data"]["is_error"], true);
+                assert_eq!(event["data"]["error"]["code"], "cancelled");
+                completed_seq = Some(event["seq"].as_u64().unwrap());
+                let late = cs("{\"is_error\":false,\"result\":\"late\"}");
+                assert_eq!(axiom_tool_complete(runtime, inv, late.as_ptr()), -3);
+            }
+            "turn.completed" => terminal = true,
+            _ => {}
+        }
+    }
+    assert_eq!(provider_requests, 2);
+    assert!(invocation_id.is_some());
+    assert!(progress_seq.unwrap() < completed_seq.unwrap());
+    axiom_stream_close(stream);
     axiom_runtime_free(runtime);
 }
