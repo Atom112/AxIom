@@ -41,8 +41,8 @@ Each session runs one turn at a time through a serial driver:
 - Each request is built from the session system prompt, extension fragments, committed history, and
   staged messages for the current turn.
 - Retryable provider failures emit `provider.retry` and perform a cancellable sleep without adding an
-  iteration. Exhausted retries, failure after a chunk was emitted, or a stream without a finish result in
-  `turn.failed`.
+  iteration. Exhausted retries, failure after a host-visible delta event was emitted, or a stream
+  without a finish result in `turn.failed`.
 - `message.completed` carries the assembled assistant message. Empty arguments in tool-call deltas are
   treated as `{}`; invalid or duplicate call IDs or non-object arguments fail the turn with
   `provider_error` without executing partial calls.

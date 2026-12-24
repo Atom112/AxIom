@@ -114,8 +114,9 @@ their own retries.
   the delay is raised to at least that value in milliseconds.
 - Before each retry the runtime emits `provider.retry {attempt, delay_ms, error}` and performs a
   cancellable sleep. Retries do not increase the iteration count.
-- A stream may only be reopened before the first chunk is delivered. Once any chunk has been emitted,
-  failure results in `turn.failed` with no replay.
+- A stream may only be reopened before the first host-visible delta event is emitted. Chunks that
+  produce no event (usage, tool-call deltas, finish) stay internal to the assembler and do not block
+  reopening; once a delta event has been emitted, failure results in `turn.failed` with no replay.
 - `ProviderError` serializes with fixed `code: "provider_error"` plus optional `status`, `network`, and
   `retry_after_ms`. Error messages are constructed from status/network classification only; response
   bodies, query strings, and headers are never included.
