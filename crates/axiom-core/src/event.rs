@@ -1,4 +1,4 @@
-//! Session event envelope and typed payloads (schema v1).
+//! Session event envelope and typed payloads (schema v2).
 
 use std::borrow::Cow;
 

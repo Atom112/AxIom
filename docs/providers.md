@@ -24,7 +24,8 @@ custom headers are backend-only: `ProviderConfig`'s `Debug` redacts them, and th
 profiles, events, errors, or logs. Provider errors omit response bodies, URL query strings, and
 headers.
 
-Minimal configuration, consistent with [`schema/config.v1.json`](../schema/config.v1.json):
+Minimal configuration, consistent with [`schema/config.v2.json`](../schema/config.v2.json) (the v1
+schema files remain frozen for reference):
 
 ```json
 {
@@ -62,6 +63,13 @@ Implementation: [`crates/axiom-providers/src/openai.rs`](../crates/axiom-provide
   `model`, `messages`, `tools`, `stream`, `stream_options`, `temperature`, or `max_tokens`.
 - Messages map roles directly; assistant tool calls serialize as `tool_calls` with JSON-string
   `arguments`; tool messages use `role: "tool"`, `tool_call_id`, and `content`.
+- User messages containing only text stay a plain string `content` (byte-identical to v1). A user
+  message with at least one image part becomes an ordered content array: text parts map to
+  `{"type":"text","text":…}` and image parts map to
+  `{"type":"image_url","image_url":{"url":"data:<media_type>;base64,<data>","detail"?:…}}` with no
+  re-encoding; `detail` is included only when the part carried it. System, assistant, and tool messages
+  are unchanged (they cannot contain images). An upstream rejection of an image request surfaces as
+  `provider_error`; the provider never retries as text or drops parts.
 - SSE decoding reads a single choice: `choices[0].delta.content` becomes `text_delta`,
   `delta.reasoning_content` becomes `reasoning_delta`, and `delta.tool_calls` entries are forwarded as
   `tool_call_delta` with `index`, optional `id`/`name`, and `arguments_delta` for the runtime to
@@ -82,6 +90,13 @@ Implementation: [`crates/axiom-providers/src/anthropic.rs`](../crates/axiom-prov
   tool messages become `tool_result` blocks under a user message (adjacent blocks with the same role
   merge) and preserve `is_error` derived from the serialized `ToolOutput`. `params.extra` may not
   override `model`, `messages`, `system`, `tools`, `stream`, `max_tokens`, or `temperature`.
+- User messages with image parts map content blocks in part order: text parts become
+  `{"type":"text","text":…}` and image parts become
+  `{"type":"image","source":{"type":"base64","media_type":…,"data":…}}`. A text-only user message keeps
+  the single text block shape. `detail` has no Anthropic equivalent and is not sent (it is only a
+  rendering hint). Adjacent same-role blocks still merge via the user-message builder, and assistant
+  `anthropic_blocks` send-back (`preserve_thinking = true`) is unchanged. An upstream rejection of an
+  image request surfaces as `provider_error`; the provider never retries as text or drops parts.
 - SSE parsing handles `message_start`, `content_block_start` and `content_block_delta` and
   `content_block_stop` (text, thinking, signature, `input_json_delta.partial_json`, and
   `redacted_thinking`), `message_delta` (cumulative usage and `stop_reason`), `message_stop`, and
@@ -121,7 +136,7 @@ their own retries.
   reopening; once a delta event has been emitted, failure results in `turn.failed` with no replay.
 - `ProviderError` serializes with fixed `code: "provider_error"` plus optional `status`, `network`, and
   `retry_after_ms`. Error messages are constructed from status/network classification only; response
-  bodies, query strings, and headers are never included.
+  bodies, query strings, headers, and image base64 data are never included.
 - Cancellation races request send, stream reads, and backoff sleeps; the stream is dropped and no
   further request is issued.
 
@@ -134,7 +149,9 @@ Each provider attempt:
 
 1. Allocates a new `RequestId`, registers a bounded data channel (capacity `event_capacity`, minimum
    1) and an independent completion signal, then emits `provider.request {request_id, provider_id,
-   request}`.
+   request}`. `request.messages` carries user image parts verbatim (inline base64, bounded by the
+   `MAX_*` limits); the bridge host must map or reject them and complete with a `ProviderError` when
+   unsupported (which becomes `provider_error` without a text retry).
 2. Accepts `StreamChunk` values through `provider_emit(request_id, chunk)`:
    - queue full: `invalid_state` with message `provider_queue_full`; the host yields asynchronously and
      resends the same chunk, never dropping or busy-waiting;
