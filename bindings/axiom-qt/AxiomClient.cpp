@@ -211,7 +211,9 @@ axiom::Result<void> AxiomClient::registerAction(
 
 axiom::Result<quint64> AxiomClient::registerHook(const QString& config_json) {
     if (!runtime_) return axiom::Result<quint64>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
-    return runtime_->hook_register(config_json.toStdString());
+    auto result = runtime_->hook_register(config_json.toStdString());
+    if (!result.is_ok()) return axiom::Result<quint64>::fail(result.code, result.error);
+    return axiom::Result<quint64>::ok(static_cast<quint64>(*result));
 }
 
 axiom::Result<void> AxiomClient::unregisterHook(quint64 hook_id) {
