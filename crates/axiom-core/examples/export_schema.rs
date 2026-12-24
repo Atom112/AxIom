@@ -1,4 +1,5 @@
-//! Generates or checks `schema/config.v1.json` and `schema/events.v1.json`.
+//! Generates or checks `schema/config.v2.json` and `schema/events.v2.json`.
+//! The frozen v1 schema files are never rewritten.
 
 use std::path::PathBuf;
 use std::process::ExitCode;
@@ -10,8 +11,8 @@ fn main() -> ExitCode {
         .map(PathBuf::from)
         .unwrap_or_else(|_| PathBuf::from("schema"));
     let files = [
-        ("config.v1.json", axiom_core::schema::config_schema()),
-        ("events.v1.json", axiom_core::schema::events_schema()),
+        ("config.v2.json", axiom_core::schema::config_schema()),
+        ("events.v2.json", axiom_core::schema::events_schema()),
     ];
     for (name, value) in files {
         let mut text = serde_json::to_string_pretty(&value).expect("schema serializes");

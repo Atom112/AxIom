@@ -17,7 +17,17 @@ fn tokens_json<T: Serialize>(value: &T) -> u64 {
 fn estimate_message(message: &Message) -> u64 {
     let mut total = 4u64;
     for part in &message.content {
-        total = total.saturating_add(tokens_str(part.as_text()));
+        match part {
+            axiom_core::ContentPart::Text { text } => {
+                total = total.saturating_add(tokens_str(text));
+            }
+            axiom_core::ContentPart::Image { source, .. } => {
+                total = total
+                    .saturating_add(tokens_str(source.media_type()))
+                    .saturating_add(tokens_str(source.data()))
+                    .saturating_add(8);
+            }
+        }
     }
     for call in &message.tool_calls {
         total = total
@@ -135,4 +145,29 @@ pub(crate) fn build_trimmed_request(
         dropped_messages,
         input_tokens: fixed.saturating_add(running),
     })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use axiom_core::{ContentPart, ImageSource};
+
+    #[test]
+    fn estimate_message_counts_image_bytes() {
+        let text_only = Message::user("look");
+        let mut with_image = text_only.clone();
+        with_image.content.push(ContentPart::Image {
+            source: ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: "A".repeat(3000),
+            },
+            detail: None,
+        });
+        let plain = estimate_message(&text_only);
+        let image = estimate_message(&with_image);
+        assert!(
+            image > plain + 900,
+            "image bytes must be estimated: {plain} vs {image}"
+        );
+    }
 }

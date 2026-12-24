@@ -158,7 +158,12 @@ async fn host_hooks_match_native_prompt_source_and_argument_rewrite() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "orig"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
 
     let mut hook_kinds = Vec::new();
     let mut invocation_args = Vec::new();
@@ -276,7 +281,10 @@ async fn host_hooks_match_native_prompt_source_and_argument_rewrite() {
     native_provider.push(tool_items("call_1", "echo", &json!({"text": "orig"}), 1, 1));
     native_provider.push(text_items("done", 1, 1));
     native_session
-        .submit(TurnInput { text: "go".into() })
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
         .unwrap();
     let native_events = drive(
         &native,
@@ -316,7 +324,12 @@ async fn on_tool_call_short_circuit_skips_later_hooks_and_host_execution() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
 
     let mut requests = Vec::new();
     let mut tool_invocations = 0usize;
@@ -371,7 +384,12 @@ async fn on_tool_call_short_circuit_skips_later_hooks_and_host_execution() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events = drive(
         &runtime,
         &mut pump,
@@ -414,7 +432,12 @@ async fn approval_policy_allows_and_executes_host_tool() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
 
     let mut approvals = Vec::new();
     let mut executed = 0usize;
@@ -479,7 +502,12 @@ async fn approval_deny_writes_permission_denied_to_history() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("recovered", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
 
     let mut executed = 0usize;
     let events = drive(
@@ -553,7 +581,12 @@ async fn approval_auto_allows_read_and_passes_through_unregistered_tools() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let mut hook_requests = 0usize;
     let mut executed = 0usize;
     let events = drive(
@@ -594,7 +627,12 @@ async fn approval_auto_allows_read_and_passes_through_unregistered_tools() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let mut requests = 0usize;
     let mut executed = 0usize;
     let events = drive(
@@ -641,7 +679,12 @@ async fn approval_auto_allows_read_and_passes_through_unregistered_tools() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let mut requests = 0usize;
     let events = drive(
         &runtime,
@@ -683,7 +726,12 @@ async fn unanswered_prompt_source_is_cancelled_and_late_response_is_not_found() 
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("must-not-run", 1, 1));
-    let turn_id = session.submit(TurnInput { text: "go".into() }).unwrap();
+    let turn_id = session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
 
     let mut events = Vec::new();
     let pending = loop {
@@ -739,7 +787,12 @@ async fn hook_respond_validates_before_consuming_and_reports_errors() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
 
     let mut events = Vec::new();
     let pending = loop {
@@ -828,7 +881,12 @@ async fn hook_respond_validates_before_consuming_and_reports_errors() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events = drive(
         &runtime,
         &mut pump,
@@ -864,7 +922,12 @@ async fn backpressure_pauses_before_hook_request_and_drains_in_order() {
     let session = runtime.session(sid).unwrap();
     let mut stream = session.subscribe(0).unwrap();
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
 
     // No consumer advance yet: the bus holds session.created + turn.started and the turn pauses
     // before hook.request can be enqueued.
@@ -922,7 +985,12 @@ async fn pending_hook_table_full_fails_turn_with_hook_queue_full() {
     let session_a = runtime.session(sid_a).unwrap();
     let mut pump_a = Pump::new(session_a.subscribe(0).unwrap());
     provider.push(text_items("done-a", 1, 1));
-    session_a.submit(TurnInput { text: "a".into() }).unwrap();
+    session_a
+        .submit(TurnInput {
+            text: "a".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let pending = loop {
         let event = pump_a.next(Duration::from_secs(3)).await;
         if let EventKind::HookRequest(data) = &event.kind {
@@ -936,7 +1004,12 @@ async fn pending_hook_table_full_fails_turn_with_hook_queue_full() {
         .unwrap();
     let session_b = runtime.session(sid_b).unwrap();
     let mut pump_b = Pump::new(session_b.subscribe(0).unwrap());
-    session_b.submit(TurnInput { text: "b".into() }).unwrap();
+    session_b
+        .submit(TurnInput {
+            text: "b".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events_b = drive(
         &runtime,
         &mut pump_b,
@@ -985,6 +1058,7 @@ async fn unregister_affects_only_future_turns_and_shutdown_clears_requests() {
     session
         .submit(TurnInput {
             text: "first".into(),
+            images: Vec::new(),
         })
         .unwrap();
 
@@ -1029,6 +1103,7 @@ async fn unregister_affects_only_future_turns_and_shutdown_clears_requests() {
     session
         .submit(TurnInput {
             text: "second".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events = drive(
@@ -1074,7 +1149,12 @@ async fn unregister_affects_only_future_turns_and_shutdown_clears_requests() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("late", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let pending = loop {
         let event = pump.next(Duration::from_secs(3)).await;
         if let EventKind::HookRequest(data) = &event.kind {

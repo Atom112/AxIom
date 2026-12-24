@@ -33,8 +33,18 @@ async fn reject_policy_returns_session_busy_without_events() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push_delayed(150, text_items("first", 1, 1));
-    let _turn = session.submit(TurnInput { text: "a".into() }).unwrap();
-    let err = session.submit(TurnInput { text: "b".into() }).unwrap_err();
+    let _turn = session
+        .submit(TurnInput {
+            text: "a".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
+    let err = session
+        .submit(TurnInput {
+            text: "b".into(),
+            images: Vec::new(),
+        })
+        .unwrap_err();
     assert_eq!(err.code, ErrorCode::SessionBusy);
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 1);
@@ -42,7 +52,12 @@ async fn reject_policy_returns_session_busy_without_events() {
     assert_eq!(terminals, 1);
     // Session is reusable immediately after its terminal event.
     provider.push(text_items("second", 1, 1));
-    session.submit(TurnInput { text: "c".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "c".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events2 = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(events2.iter().any(|e| is_terminal(e)));
 }
@@ -59,9 +74,24 @@ async fn fifo_runs_in_order_and_skips_cancelled_queued_turn() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push_delayed(250, text_items("A", 1, 1));
     provider.push(text_items("C", 1, 1));
-    let t_a = session.submit(TurnInput { text: "A".into() }).unwrap();
-    let t_b = session.submit(TurnInput { text: "B".into() }).unwrap();
-    let t_c = session.submit(TurnInput { text: "C".into() }).unwrap();
+    let t_a = session
+        .submit(TurnInput {
+            text: "A".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
+    let t_b = session
+        .submit(TurnInput {
+            text: "B".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
+    let t_c = session
+        .submit(TurnInput {
+            text: "C".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     assert_eq!(t_a.get(), 1);
     assert_eq!(t_b.get(), 2);
     assert_eq!(t_c.get(), 3);
@@ -148,7 +178,12 @@ async fn sessions_are_independent_and_delete_rules_hold() {
     let mut p2 = Pump::new(h2.subscribe(0).unwrap());
     provider.push_delayed(200, text_items("s1", 1, 1));
     provider.push(text_items("s2", 1, 1));
-    let t1 = h1.submit(TurnInput { text: "one".into() }).unwrap();
+    let t1 = h1
+        .submit(TurnInput {
+            text: "one".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     // Ensure s1 has claimed its scripted response before submitting the second session.
     let deadline = std::time::Instant::now() + Duration::from_secs(2);
     while provider.request_count() < 1 && std::time::Instant::now() < deadline {
@@ -156,7 +191,11 @@ async fn sessions_are_independent_and_delete_rules_hold() {
     }
     assert_eq!(provider.request_count(), 1);
     // Different session runs while s1 is busy.
-    h2.submit(TurnInput { text: "two".into() }).unwrap();
+    h2.submit(TurnInput {
+        text: "two".into(),
+        images: Vec::new(),
+    })
+    .unwrap();
     let e2 = collect_terminal(&mut p2, Duration::from_secs(3)).await;
     assert!(
         e2.iter()
@@ -177,7 +216,12 @@ async fn sessions_are_independent_and_delete_rules_hold() {
     runtime.delete_session(s2).unwrap();
     assert_eq!(runtime.session(s2).unwrap_err().code, ErrorCode::NotFound);
     assert_eq!(
-        h2.submit(TurnInput { text: "x".into() }).unwrap_err().code,
+        h2.submit(TurnInput {
+            text: "x".into(),
+            images: Vec::new()
+        })
+        .unwrap_err()
+        .code,
         ErrorCode::InvalidState
     );
     assert_eq!(h2.subscribe(0).unwrap_err().code, ErrorCode::InvalidState);
@@ -200,6 +244,7 @@ async fn sessions_are_independent_and_delete_rules_hold() {
     let t3 = h3
         .submit(TurnInput {
             text: "three".into(),
+            images: Vec::new(),
         })
         .unwrap();
     assert_eq!(
@@ -234,6 +279,7 @@ async fn concurrent_submits_admit_exactly_one_turn() {
                 i,
                 session.submit(TurnInput {
                     text: format!("t{i}"),
+                    images: Vec::new(),
                 }),
             )
         }));
@@ -269,6 +315,7 @@ async fn runtime_lifecycle_inside_host_tokio_and_no_consumer_shutdown() {
     session
         .submit(TurnInput {
             text: "no consumer".into(),
+            images: Vec::new(),
         })
         .unwrap();
     tokio::time::sleep(Duration::from_millis(80)).await;
@@ -284,7 +331,8 @@ async fn runtime_lifecycle_inside_host_tokio_and_no_consumer_shutdown() {
     assert_eq!(
         session
             .submit(TurnInput {
-                text: "after".into()
+                text: "after".into(),
+                images: Vec::new()
             })
             .unwrap_err()
             .code,
@@ -373,6 +421,7 @@ async fn shutdown_waits_for_active_runtime_work_to_drop() {
     session
         .submit(TurnInput {
             text: "stay pending".into(),
+            images: Vec::new(),
         })
         .unwrap();
 

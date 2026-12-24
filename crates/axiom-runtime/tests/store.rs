@@ -8,8 +8,9 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axiom_core::event::EventKind;
 use axiom_core::{
-    AxiomError, ContextBudget, ErrorCode, Message, Result, SessionId, SessionStore, ToolOutput,
-    TurnInput,
+    AxiomError, ContentPart, ContextBudget, ErrorCode, ImageDetail, ImagePart, ImageSource,
+    MAX_HISTORY_IMAGE_BYTES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES, Message, Result, Role,
+    SessionConfig, SessionId, SessionStore, ToolOutput, TurnInput,
 };
 use axiom_runtime::Runtime;
 use support::*;
@@ -126,6 +127,7 @@ async fn initial_messages_written_once_and_restored_session_continues() {
     session
         .submit(TurnInput {
             text: "hello".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -145,6 +147,7 @@ async fn initial_messages_written_once_and_restored_session_continues() {
     session
         .submit(TurnInput {
             text: "second".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let _ = wait_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -177,6 +180,7 @@ async fn initial_messages_written_once_and_restored_session_continues() {
     session2
         .submit(TurnInput {
             text: "third".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let terminal2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
@@ -273,6 +277,7 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     session
         .submit(TurnInput {
             text: "fail".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -286,6 +291,7 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     session
         .submit(TurnInput {
             text: "retry".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -298,6 +304,7 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     let busy_turn = session
         .submit(TurnInput {
             text: "active".into(),
+            images: Vec::new(),
         })
         .unwrap();
     assert_eq!(
@@ -318,6 +325,7 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     let alive_turn = session
         .submit(TurnInput {
             text: "alive".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let mut pump3 = Pump::new(session.subscribe(0).unwrap());
@@ -329,7 +337,8 @@ async fn store_append_failure_discards_turn_and_async_delete_recovers() {
     assert_eq!(
         session
             .submit(TurnInput {
-                text: "after".into()
+                text: "after".into(),
+                images: Vec::new()
             })
             .unwrap_err()
             .code,
@@ -387,6 +396,7 @@ async fn commit_phase_cancel_returns_invalid_state_and_completes_exactly_once() 
     let turn = session
         .submit(TurnInput {
             text: "commit".into(),
+            images: Vec::new(),
         })
         .unwrap();
 
@@ -526,6 +536,7 @@ async fn import_session_round_trip_and_failures() {
     session
         .submit(TurnInput {
             text: "first input".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -566,6 +577,7 @@ async fn import_session_round_trip_and_failures() {
     session2
         .submit(TurnInput {
             text: "second input".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let terminal2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
@@ -694,7 +706,12 @@ async fn restored_session_trims_without_rewriting_store() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "now".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "now".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
 
@@ -721,4 +738,215 @@ async fn restored_session_trims_without_rewriting_store() {
     }
     assert_eq!(store.load(sid).await.unwrap(), expected);
     assert_eq!(store.append_calls.load(Ordering::SeqCst), 1);
+}
+
+fn b64_for(decoded_len: usize) -> String {
+    let full = decoded_len / 3;
+    let rem = decoded_len % 3;
+    let mut out = String::with_capacity(full * 4 + if rem == 0 { 0 } else { 4 });
+    for _ in 0..full {
+        out.push_str("AAAA");
+    }
+    match rem {
+        0 => {}
+        1 => out.push_str("AA=="),
+        _ => out.push_str("AAA="),
+    }
+    out
+}
+
+fn image_content(media_type: &str, decoded_len: usize, detail: Option<ImageDetail>) -> ContentPart {
+    ContentPart::Image {
+        source: ImageSource::Base64 {
+            media_type: media_type.into(),
+            data: b64_for(decoded_len),
+        },
+        detail,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn image_history_import_restore_and_invalid_image_rejected() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = Runtime::new(turn_config()).unwrap();
+    runtime.register_provider(provider.clone()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(Vec::new());
+    let initial_image = ContentPart::Image {
+        source: ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: "U0VOVElORUxfWFla".into(),
+        },
+        detail: Some(ImageDetail::Low),
+    };
+    let initial = vec![
+        Message {
+            role: Role::User,
+            content: vec![ContentPart::text("hi"), initial_image.clone()],
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+            anthropic_blocks: None,
+        },
+        Message::assistant("ok"),
+    ];
+    let sid = runtime
+        .create_session(SessionConfig {
+            profile: prof.clone(),
+            initial_messages: initial.clone(),
+        })
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    assert_eq!(session.export_messages(), initial);
+
+    // Next turn replays the imported image history and stages a new image.
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(text_items("reply", 1, 1));
+    let new_image = ImagePart::new(
+        ImageSource::Base64 {
+            media_type: "image/webp".into(),
+            data: "AAAA".into(),
+        },
+        Some(ImageDetail::High),
+    );
+    session
+        .submit(TurnInput {
+            text: "more".into(),
+            images: vec![new_image.clone()],
+        })
+        .unwrap();
+    let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
+    let requests = provider.requests();
+    assert_eq!(requests[0].messages[0].content, initial[0].content);
+    assert_eq!(
+        requests[0].messages.last().unwrap().content,
+        vec![
+            ContentPart::text("more"),
+            ContentPart::from(new_image.clone())
+        ]
+    );
+    let exported = session.export_messages();
+    assert_eq!(exported.len(), 4);
+    assert_eq!(
+        exported[2].content,
+        vec![
+            ContentPart::text("more"),
+            ContentPart::from(new_image.clone())
+        ]
+    );
+    drop(pump);
+    runtime.shutdown().unwrap();
+
+    // Fresh runtime imports the image-bearing history verbatim.
+    let provider2 = ScriptedProvider::new("p");
+    let runtime2 = Runtime::new(turn_config()).unwrap();
+    runtime2.register_provider(provider2.clone()).unwrap();
+    runtime2
+        .import_session(sid, prof.clone(), exported.clone())
+        .unwrap();
+    let session2 = runtime2.session(sid).unwrap();
+    assert_eq!(session2.export_messages(), exported);
+
+    // Import rejects an image part in a disallowed role before exposing the session.
+    let bad_id = SessionId::new(99).unwrap();
+    let bad = vec![
+        Message::user("hi"),
+        Message {
+            role: Role::Assistant,
+            content: vec![initial_image],
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+            anthropic_blocks: None,
+        },
+    ];
+    assert_eq!(
+        runtime2
+            .import_session(bad_id, prof.clone(), bad)
+            .unwrap_err()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    assert!(runtime2.session(bad_id).is_err());
+
+    // Custom store restore validates image history identically: malformed base64 is rejected
+    // with a constant error that does not echo the payload.
+    let store = Arc::new(TestStore::default());
+    let restore_id = SessionId::new(5).unwrap();
+    let sentinel = "SENTINEL_NOT_BASE64!";
+    store.put(
+        restore_id,
+        vec![
+            Message {
+                role: Role::User,
+                content: vec![ContentPart::Image {
+                    source: ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: sentinel.into(),
+                    },
+                    detail: None,
+                }],
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+                anthropic_blocks: None,
+            },
+            Message::assistant("ok"),
+        ],
+    );
+    let runtime3 = Runtime::with_store(turn_config(), store).unwrap();
+    runtime3
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let err = runtime3.restore_session(restore_id, prof).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(!err.message.contains(sentinel));
+    assert!(runtime3.session(restore_id).is_err());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn oversized_image_history_rejected_before_session_exposure() {
+    let store = Arc::new(TestStore::default());
+    let id = SessionId::new(7).unwrap();
+    let five_mib = b64_for(MAX_IMAGE_BYTES);
+    let mut history = Vec::new();
+    for _ in 0..3 {
+        history.push(Message {
+            role: Role::User,
+            content: (0..4)
+                .map(|_| ContentPart::Image {
+                    source: ImageSource::Base64 {
+                        media_type: "image/png".into(),
+                        data: five_mib.clone(),
+                    },
+                    detail: None,
+                })
+                .collect(),
+            tool_calls: Vec::new(),
+            tool_call_id: None,
+            name: None,
+            anthropic_blocks: None,
+        });
+        history.push(Message::assistant("ok"));
+    }
+    let remainder = MAX_HISTORY_IMAGE_BYTES - 3 * MAX_MESSAGE_IMAGE_BYTES;
+    history.push(Message {
+        role: Role::User,
+        content: vec![image_content("image/png", remainder + 1, None)],
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    });
+    history.push(Message::assistant("ok"));
+    store.put(id, history);
+    let runtime = Runtime::with_store(turn_config(), store).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let err = runtime.restore_session(id, profile("p", "m")).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_IMAGE_BYTES"));
+    assert!(runtime.session(id).is_err(), "session must not be exposed");
 }

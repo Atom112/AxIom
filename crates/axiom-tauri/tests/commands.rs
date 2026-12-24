@@ -200,7 +200,14 @@ async fn window_ownership_and_lifecycle() {
         .unwrap();
     assert_eq!(
         state
-            .submit_for("win-b", sid, TurnInput { text: "x".into() })
+            .submit_for(
+                "win-b",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
             .err()
             .unwrap()
             .code,
@@ -226,7 +233,14 @@ async fn window_ownership_and_lifecycle() {
         .await
         .unwrap();
     state
-        .submit_for("win-a", sid, TurnInput { text: "hi".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "hi".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -260,7 +274,14 @@ async fn window_ownership_and_lifecycle() {
     state.delete_for("win-a", sid).await.unwrap();
     assert_eq!(
         state
-            .submit_for("win-a", sid, TurnInput { text: "x".into() })
+            .submit_for(
+                "win-a",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
             .err()
             .unwrap()
             .code,
@@ -296,7 +317,14 @@ async fn session_context_is_window_owned_and_injected() {
         .unwrap();
     provider.push(text_items("one", 1, 1));
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -327,6 +355,7 @@ async fn session_context_is_window_owned_and_injected() {
             sid,
             TurnInput {
                 text: "again".into(),
+                images: Vec::new(),
             },
         )
         .unwrap();
@@ -379,7 +408,14 @@ async fn subscription_replacement_tool_ownership_and_window_cleanup() {
     ));
     provider.push(text_items("done", 1, 1));
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -441,6 +477,7 @@ async fn subscription_replacement_tool_ownership_and_window_cleanup() {
             sid,
             TurnInput {
                 text: "wait".into(),
+                images: Vec::new(),
             },
         )
         .unwrap();
@@ -499,6 +536,7 @@ async fn child_sessions_bind_to_parent_window_and_parent_stream_is_isolated() {
             sid,
             TurnInput {
                 text: "spawn".into(),
+                images: Vec::new(),
             },
         )
         .unwrap();
@@ -617,7 +655,14 @@ async fn busy_delete_keeps_subscription_alive() {
         .await
         .unwrap();
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -693,7 +738,14 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
         .create_for("win-a", config("hang", "m", Some(vec![])))
         .unwrap();
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -725,7 +777,14 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
     assert!(cancelled);
     assert_eq!(
         state
-            .submit_for("win-a", sid, TurnInput { text: "x".into() })
+            .submit_for(
+                "win-a",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
             .err()
             .unwrap()
             .code,
@@ -751,7 +810,14 @@ async fn restore_and_window_scoped_list() {
         .unwrap();
     provider.push(text_items("persisted", 1, 1));
     state
-        .submit_for("win-a", sid, TurnInput { text: "hi".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "hi".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -838,7 +904,14 @@ async fn tool_progress_and_cancel_invocation_are_window_owned() {
     ));
     provider.push(text_items("done", 1, 1));
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -993,7 +1066,14 @@ async fn hook_commands_are_window_owned_and_gate_approvals() {
     ));
     provider.push(text_items("done-1", 1, 1));
     let turn1 = state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(wait_for(Duration::from_secs(3), || hook_request_for(turn1).is_some()).await);
     let req1 = hook_request_for(turn1).unwrap();
@@ -1082,6 +1162,7 @@ async fn hook_commands_are_window_owned_and_gate_approvals() {
             sid,
             TurnInput {
                 text: "again".into(),
+                images: Vec::new(),
             },
         )
         .unwrap();

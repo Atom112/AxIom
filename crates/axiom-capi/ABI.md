@@ -101,8 +101,9 @@ Codes are append-only.
 
 - Every entry resets legal out parameters (`0`/`NULL`) before validating required pointers, UTF-8, JSON,
   and schemas; unknown fields, malformed JSON, empty identifiers, non-positive capacities, invalid URLs,
-  non-finite generation parameters, turn input text over 4 MiB, or session context over 1 MiB fail with
-  `invalid_argument` before any task starts.
+  non-finite generation parameters, turn input text over 4 MiB, invalid/oversized image parts (see the
+  `MAX_*` limits in `docs/embedding.md`), or session context over 1 MiB fail with
+  `invalid_argument` before any task starts. Image data is never echoed in errors or log callbacks.
 - Every exported call runs under `catch_unwind`; panics set thread-local `internal` and return the
   corresponding negative code / `NULL`. The log callback is the only host function pointer.
 - Strings are UTF-8 and NUL-terminated. Output strings are allocated by Rust and must be released with
@@ -143,5 +144,11 @@ arguments/results, and generated content are never logged.
 
 - Additive JSON fields are compatible; removing/renaming fields, changing defaults, or changing error
   semantics requires raising `abi_version` (ABI) or `schema_version` (events/wire).
+- Wire schema v2 (inline base64 image parts in user messages and `TurnInput.images`) bumps the event
+  envelope `schema_version` to `2` while `abi_version` remains `1`: no C ABI function signature,
+  struct, or header changes; `axiom_session_create`/`axiom_session_submit` accept the new JSON shapes
+  and `axiom_session_export_messages` returns them verbatim. Hosts must accept event envelopes with
+  `schema_version` 2 and the v2 schema files (`schema/config.v2.json`, `schema/events.v2.json`);
+  the frozen v1 schema files remain packaged for reference.
 - Error codes are only appended, never removed or reused. Package versions are single-sourced from
   root `[workspace.package].version`; the exported header is verified byte-for-byte against cbindgen.

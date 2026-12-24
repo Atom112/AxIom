@@ -2,9 +2,11 @@
 
 AxIom runs inside the host process. The host owns credentials, tools, UI, storage, and lifecycle; AxIom
 owns the model loop, streaming events, cancellation, subagents, and persistence hooks. Every entry point
-obeys the same v1 wire types and event contract: see
-[`schema/config.v1.json`](../schema/config.v1.json), [`schema/events.v1.json`](../schema/events.v1.json),
-and [`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md).
+obeys the same v2 wire types and event contract: see
+[`schema/config.v2.json`](../schema/config.v2.json), [`schema/events.v2.json`](../schema/events.v2.json),
+and [`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md). The frozen v1 schema files
+(`schema/config.v1.json`, `schema/events.v1.json`) remain packaged for reference; text-only input and
+providers keep working unchanged.
 
 ## Entry points
 
@@ -54,7 +56,7 @@ async fn main() -> axiom_core::Result<()> {
     })?;
     let session = runtime.session(session_id)?;
     let mut stream = session.subscribe(0)?;
-    let _turn_id = session.submit(TurnInput { text: "echo me".into() })?;
+    let _turn_id = session.submit(TurnInput { text: "echo me".into(), images: Vec::new() })?;
 
     while let Ok(batch) = stream.next_batch().await {
         for event in batch {
@@ -101,6 +103,47 @@ async fn main() -> axiom_core::Result<()> {
 The optional `AgentProfile.context_budget: { max_input_tokens }` field (part of the profile JSON on
 every binding) trims the oldest complete committed turns from requests only; see
 [sessions-and-events.md](sessions-and-events.md).
+
+## Multimodal input (schema v2)
+
+User turns and user messages accept inline base64 image parts alongside text:
+
+```json
+{"type":"image","source":{"kind":"base64","media_type":"image/png","data":"iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg=="},"detail":"auto"}
+```
+
+Submit images through `TurnInput.images` (appended after the text part; `text` may be blank only when
+`images` is non-empty) or put image parts in a `user` message of `initial_messages` / restored history:
+
+```json
+{"text":"describe this","images":[{"type":"image","source":{"kind":"base64","media_type":"image/png","data":"…"}}]}
+```
+
+- `source.kind` is `"base64"` only in v2; URL or other kinds return `invalid_argument` (the runtime never
+  fetches URLs or files). `media_type` is one of `image/png`, `image/jpeg`, `image/webp`, `image/gif`;
+  `data` is standard RFC 4648 padded base64 with no whitespace or data URI prefix. Unknown fields are
+  rejected.
+- `detail` is optional `"low" | "high" | "auto"`: OpenAI forwards it; Anthropic has no equivalent and
+  ignores it (the request shape is otherwise unchanged).
+- Image parts are valid only in `user` messages and `TurnInput.images`; `system`, `assistant`, and `tool`
+  messages reject images, and tool results stay serialized `ToolOutput` text JSON. Model image output is
+  not part of v2.
+- Limits (compile-time constants, decoded bytes): `MAX_IMAGE_BYTES` = 5 MiB per image,
+  `MAX_IMAGES_PER_MESSAGE` = 8 per message/turn, `MAX_MESSAGE_IMAGE_BYTES` = 20 MiB per message,
+  `MAX_TURN_IMAGE_BYTES` = 20 MiB per turn, `MAX_HISTORY_IMAGE_BYTES` = 64 MiB across
+  `initial_messages`/restored history. Violations return `invalid_argument` before a turn starts.
+- Provider behavior: a built-in provider that cannot accept images (or whose model/gateway rejects them)
+  fails the turn with `provider_error`; the runtime never strips an image part and retries as text.
+  Bridge providers receive the image parts inside `provider.request`'s `ChatRequest.messages` and must
+  map or reject them (a completion error becomes `provider_error`).
+- History/export: inline base64 is stored and returned verbatim by `export_messages`; events never
+  carry image parts (`provider.request` is the only bridge event containing the request), and image
+  bytes are redacted from `Debug`, errors, logs, and diagnostics. Hosts handle storage size/privacy for
+  exported history themselves.
+
+Binding types: Node exports `ImagePart`, `ImageSource`, and `ImageDetail` and types `Message.content`
+as `Array<TextPart | ImagePart>` and `TurnInput.images?: ImagePart[]`; Tauri and Qt/C++ pass JSON
+through unchanged (C ABI `abi_version` stays 1 while event `schema_version` becomes 2).
 
 Native Rust tools implement `axiom_core::Tool` and register with `Runtime::register_tool`; prompt
 sources, turn hooks, and dynamic tool providers use `register_prompt_source`, `register_turn_hook`, and
@@ -498,7 +541,8 @@ await invoke('axiom_submit', { sessionId, input: { text: 'hello' } });
 ```
 
 Command parameters are camelCase from JS (`sessionId`, `afterSeq`, `onEvent`, `invocationId`), while
-JSON payload fields stay snake_case per schema v1. `AgentState` binds each created session to the
+JSON payload fields stay snake_case per schema v2 (`initial_messages` and `TurnInput` accept image
+parts unchanged). `AgentState` binds each created session to the
 calling window; submit, cancel, complete-tool, export, delete, subscribe, and unsubscribe reject
 foreign-window sessions. Child sessions are bound to the parent window when `subagent.started` is
 observed; the host subscribes each child channel from its own `after_seq = 0`, and the parent stream

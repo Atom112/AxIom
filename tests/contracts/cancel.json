@@ -111,7 +111,7 @@
           },
           "session_id": 1
         },
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 1,
         "session_id": 1,
         "ts_ms": 0,
@@ -122,7 +122,7 @@
         "data": {
           "turn_id": 1
         },
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 2,
         "session_id": 1,
         "ts_ms": 0,
@@ -134,7 +134,7 @@
           "iteration": 1,
           "turn_id": 1
         },
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 3,
         "session_id": 1,
         "ts_ms": 0,
@@ -180,7 +180,7 @@
           },
           "request_id": 1
         },
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 4,
         "session_id": 1,
         "ts_ms": 0,
@@ -203,7 +203,7 @@
             ]
           }
         },
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 5,
         "session_id": 1,
         "ts_ms": 0,
@@ -219,7 +219,7 @@
           "tool_call_id": "call_1",
           "tool_name": "echo"
         },
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 6,
         "session_id": 1,
         "ts_ms": 0,
@@ -236,7 +236,7 @@
           "is_error": true,
           "tool_call_id": "call_1"
         },
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 7,
         "session_id": 1,
         "ts_ms": 0,
@@ -247,7 +247,7 @@
         "data": {
           "turn_id": 1
         },
-        "schema_version": 1,
+        "schema_version": 2,
         "seq": 8,
         "session_id": 1,
         "ts_ms": 0,

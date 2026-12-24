@@ -26,6 +26,7 @@ fn all_contract_vectors_match() {
             "cancel",
             "hook-cancel",
             "hooks",
+            "image",
             "subagent",
             "text",
             "tool",

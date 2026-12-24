@@ -7,7 +7,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axiom_core::event::{DiagnosticLevel, EventKind};
 use axiom_core::{
-    AxiomError, ContextBudget, Message, PromptSource, Result, ToolOutput, TurnContext, TurnInput,
+    AxiomError, ContextBudget, ErrorCode, ImagePart, ImageSource, Message, PromptSource, Result,
+    ToolOutput, TurnContext, TurnInput,
 };
 use axiom_runtime::LogRecord;
 use serde_json::{Value, json};
@@ -172,7 +173,12 @@ async fn span_hierarchy_retry_attempts_and_tool_ids() {
     provider.push(error_items(axiom_core::ProviderError::http(503, "busy")));
     provider.push(tool_items("call_1", "echo", &json!({"text":"x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
         if let EventKind::ToolInvocationRequested(d) = &event.kind {
@@ -343,6 +349,7 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
     session
         .submit(TurnInput {
             text: format!("input {sentinel}"),
+            images: Vec::new(),
         })
         .unwrap();
     let mut events = Vec::new();
@@ -426,6 +433,7 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
     session
         .submit(TurnInput {
             text: "second".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let _ = wait_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -452,7 +460,12 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
         format!("err {sentinel}"),
     )));
     provider2.push(text_items("ok", 1, 1));
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events2 = wait_terminal(&mut pump2, Duration::from_secs(3)).await;
     let diag = events2
         .iter()
@@ -495,7 +508,12 @@ async fn log_sink_toggle_diagnostics_and_no_sentinel_leakage() {
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
     provider3.push(error_items(axiom_core::ProviderError::http(503, "err")));
     provider3.push(text_items("ok", 1, 1));
-    session3.submit(TurnInput { text: "go".into() }).unwrap();
+    session3
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events3 = wait_terminal(&mut pump3, Duration::from_secs(3)).await;
     let events3_without_diag: Vec<Value> = events3
         .iter()
@@ -575,6 +593,7 @@ async fn trimmed_turn_diagnostic_and_log_fields_are_allow_listed_and_content_fre
     session
         .submit(TurnInput {
             text: format!("go {sentinel}"),
+            images: Vec::new(),
         })
         .unwrap();
     let events = wait_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -632,4 +651,112 @@ async fn trimmed_turn_diagnostic_and_log_fields_are_allow_listed_and_content_fre
     assert_eq!(diagnostic.fields["budget_tokens"], json!(50));
     let diag_json = serde_json::to_string(&diagnostic.fields).unwrap();
     assert!(!diag_json.contains(sentinel), "diagnostic leaked content");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn image_base64_sentinel_never_logged_diagnosed_or_echoed() {
+    let sentinel = "U0VOVElORUxfWFla";
+    let provider = ScriptedProvider::new("p-tele-img");
+    let mut cfg = turn_config();
+    cfg.diagnostics = true;
+    cfg.retry.max_retries = 1;
+    cfg.retry.base_delay_ms = 0;
+    cfg.retry.max_delay_ms = 0;
+    let runtime = runtime_with(cfg);
+
+    // Validation failures report only a constant message, never the payload.
+    let invalid = format!("{sentinel}!");
+    let bad = TurnInput {
+        text: "hi".into(),
+        images: vec![ImagePart::new(
+            ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: invalid,
+            },
+            None,
+        )],
+    };
+    let err = bad.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(!serde_json::to_string(&err).unwrap().contains(sentinel));
+    let bad_mime = TurnInput {
+        text: "hi".into(),
+        images: vec![ImagePart::new(
+            ImageSource::Base64 {
+                media_type: format!("image/{sentinel}"),
+                data: sentinel.into(),
+            },
+            None,
+        )],
+    };
+    let err = bad_mime.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(!serde_json::to_string(&err).unwrap().contains(sentinel));
+
+    runtime.register_provider(provider.clone()).unwrap();
+    let records: Arc<Mutex<Vec<LogRecord>>> = Arc::new(Mutex::new(Vec::new()));
+    let sink_records = records.clone();
+    runtime.set_log_sink(Some(Arc::new(move |record: &LogRecord| {
+        sink_records.lock().unwrap().push(record.clone());
+    })));
+    let mut prof = profile("p-tele-img", "model-tele-img");
+    prof.tools = Some(Vec::new());
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(error_items(axiom_core::ProviderError::http(503, "retry")));
+    provider.push(text_items("ok", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "look".into(),
+            images: vec![ImagePart::new(
+                ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: sentinel.into(),
+                },
+                None,
+            )],
+        })
+        .unwrap();
+    let events = wait_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(
+        events
+            .iter()
+            .any(|e| matches!(e.kind, EventKind::Diagnostic(_))),
+        "retry emits a diagnostic"
+    );
+    let captured = records.lock().unwrap().clone();
+    assert!(!captured.is_empty(), "log sink receives lifecycle records");
+    for record in &captured {
+        let joined = format!(
+            "{} {} {}",
+            record.target,
+            record.message,
+            serde_json::to_string(&record.fields).unwrap()
+        );
+        assert!(
+            !joined.contains(sentinel),
+            "log record leaked image bytes: {joined}"
+        );
+    }
+    for event in &events {
+        let value = serde_json::to_value(&**event).unwrap();
+        assert!(
+            !value.to_string().contains(sentinel),
+            "event {} leaked image bytes",
+            event.kind.type_name()
+        );
+    }
+    let exported = session.export_messages();
+    assert_eq!(
+        exported[0].content[1],
+        axiom_core::ContentPart::Image {
+            source: ImageSource::Base64 {
+                media_type: "image/png".into(),
+                data: sentinel.into(),
+            },
+            detail: None,
+        }
+    );
+    assert!(!format!("{exported:?}").contains(sentinel));
 }
