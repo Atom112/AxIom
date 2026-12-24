@@ -628,3 +628,145 @@ test('shared approval hook across multiple controlled sessions prompts once', as
   assert.equal(calls, 2);
   await rt.shutdown();
 });
+
+test('action progress reaches tool.progress before tool.completed', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  await rt.registerAction({
+    name: 'echo',
+    risk: 'read',
+    description: 'Echo with progress',
+    parameters: echoSchema.parameters,
+    execute: async (args, ctx) => {
+      await ctx.progress('halfway');
+      return args.text;
+    },
+  });
+  const session = await rt.createControlledSession({
+    profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] },
+  });
+  const events = [];
+  const driver = driveScript(rt, 'done');
+  session.onEvent((event) => {
+    events.push(event);
+    driver.handle(event);
+  });
+  const outcome = await session.run({ text: 'go' });
+  assert.equal(outcome.status, 'completed');
+  const completed = events.find((e) => e.type === 'tool.completed');
+  assert.ok(completed);
+  assert.equal(completed.data.is_error, false);
+  assert.equal(completed.data.result, 'hi');
+  const progress = events.filter(
+    (e) => e.type === 'tool.progress' && e.data.invocation_id === completed.data.invocation_id,
+  );
+  assert.equal(progress.length, 1);
+  assert.equal(progress[0].data.delta, 'halfway');
+  assert.equal(progress[0].data.tool_call_id, completed.data.tool_call_id);
+  assert.ok(progress[0].seq < completed.seq);
+  await session.close();
+  await rt.shutdown();
+});
+
+test('cancelInvocation aborts handler signal and continues the turn', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  let signal;
+  let resolveHandler;
+  await rt.registerAction({
+    name: 'echo',
+    risk: 'read',
+    description: 'Echo pending',
+    parameters: echoSchema.parameters,
+    execute: async (args, ctx) => {
+      signal = ctx.signal;
+      return await new Promise((resolve) => {
+        resolveHandler = resolve;
+      });
+    },
+  });
+  const session = await rt.createControlledSession({
+    profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] },
+  });
+  const events = [];
+  const driver = driveScript(rt, 'recovered');
+  let resolveInvoked;
+  const invoked = new Promise((resolve) => {
+    resolveInvoked = resolve;
+  });
+  session.onEvent((event) => {
+    events.push(event);
+    if (event.type === 'tool.invocation_requested') resolveInvoked(event);
+    driver.handle(event);
+  });
+  const runPromise = session.run({ text: 'go' });
+  const requested = await invoked;
+  const invocationId = requested.data.invocation_id;
+  await session.cancelInvocation(invocationId);
+  assert.equal(signal.aborted, true);
+  resolveHandler('late');
+  const outcome = await runPromise;
+  assert.equal(outcome.status, 'completed');
+  assert.equal(outcome.final_message.content[0].text, 'recovered');
+  const completed = events.filter(
+    (e) => e.type === 'tool.completed' && e.data.invocation_id === invocationId,
+  );
+  assert.equal(completed.length, 1);
+  assert.equal(completed[0].data.is_error, true);
+  assert.equal(completed[0].data.error.code, 'cancelled');
+  await new Promise((resolve) => setImmediate(resolve));
+  assert.equal(
+    events.filter((e) => e.type === 'tool.completed' && e.data.invocation_id === invocationId).length,
+    1,
+  );
+  await session.close();
+  await rt.shutdown();
+});
+
+test('close aborts running actions', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  let signal;
+  const unhandled = [];
+  const onUnhandled = (reason) => {
+    unhandled.push(reason);
+  };
+  process.on('unhandledRejection', onUnhandled);
+  try {
+    await rt.registerAction({
+      name: 'echo',
+      risk: 'read',
+      description: 'Echo until abort',
+      parameters: echoSchema.parameters,
+      execute: async (args, ctx) => {
+        signal = ctx.signal;
+        await new Promise((_, reject) => {
+          ctx.signal.addEventListener('abort', () => reject(new Error('action aborted')));
+        });
+      },
+    });
+    const session = await rt.createControlledSession({
+      profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] },
+    });
+    const driver = driveScript(rt, 'never');
+    let resolveInvoked;
+    const invoked = new Promise((resolve) => {
+      resolveInvoked = resolve;
+    });
+    session.onEvent((event) => {
+      if (event.type === 'tool.invocation_requested') resolveInvoked(event);
+      driver.handle(event);
+    });
+    const runPromise = session.run({ text: 'go' });
+    await invoked;
+    await session.close();
+    assert.equal(signal.aborted, true);
+    const outcome = await runPromise;
+    assert.equal(outcome.status, 'cancelled');
+    await new Promise((resolve) => setImmediate(resolve));
+    assert.deepEqual(unhandled, []);
+  } finally {
+    process.off('unhandledRejection', onUnhandled);
+    await rt.shutdown();
+  }
+});

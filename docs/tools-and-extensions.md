@@ -189,7 +189,10 @@ approval handler. Qt exposes `AxiomClient.registerHook`, `unregisterHook`, `resp
 `approvalRequested` kept as aliases over the same path. See [embedding.md](embedding.md). When
 interactive approval is off, Qt write/destructive actions are denied with `permission_denied` and
 message `approval required`; Node's `ControlledSession` preserves `denied by user` for denied
-decisions and `approval required` when no approval handler is configured.
+decisions and `approval required` when no approval handler is configured. Node's `ControlledSession`
+also exposes per-action progress and cancellation through `ActionContext` (`progress(delta)` and
+`signal`) and `ControlledSession.cancelInvocation(invocationId)`; these are binding wrappers over the
+runtime semantics described above.
 
 ## Subagents
 

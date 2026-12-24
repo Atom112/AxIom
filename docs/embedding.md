@@ -407,6 +407,15 @@ internally and drives host actions and approvals:
   fire-and-forget flows. Stream UI updates through `onEvent(listener)` (returns an unsubscribe
   function). `setContext(text)` sets the temporary session context (see
   [sessions-and-events.md](sessions-and-events.md)).
+- Action handlers receive an `ActionContext` (a `ToolContext` plus `progress(delta)` and
+  `signal: AbortSignal`). `ctx.progress(delta)` forwards to `runtime.toolProgress` with the same
+  bounded-delta / queue-full rules; `ctx.signal` aborts when the invocation is cancelled, its turn
+  ends, or the controlled session closes, so long-running handlers can stop early. Call
+  `await session.cancelInvocation(invocationId)` to cancel one active action without cancelling the
+  turn: the runtime emits a single cancellation-form `tool.completed` and the turn continues, and the
+  handler's `signal` fires even if the runtime call returns `not_found` for an already-finished
+  invocation. A handler that resolves after its signal aborts does not emit another
+  `tool.completed`.
 - Subagent child sessions are pumped automatically: `subagent.started` on the parent stream triggers a
   child pump, and child `tool.invocation_requested` events reach the same action registry and approval
   handler. Call `close()` when done to stop pumps, settle pending `run` waits, and release the
@@ -421,13 +430,21 @@ await runtime.registerAction({
   description: 'Persist a note',
   risk: 'write',
   parameters: { type: 'object', properties: { text: { type: 'string' } }, required: ['text'] },
-  execute: async (args) => storeNote(args.text),
+  execute: async (args, ctx) => {
+    await ctx.progress('writing note');
+    return storeNote(args.text, ctx.signal); // stops early if ctx.signal aborts
+  },
 });
 const session = await runtime.createControlledSession(
   { profile: { provider_id: 'script', model: 'fixture', tools: ['write_note'] } },
   { approval: async (request) => askUserInUi(request), autoAllow: ['read'] },
 );
-session.onEvent((event) => renderEvent(event)); // stream to the UI
+session.onEvent((event) => {
+  renderEvent(event); // stream to the UI
+  if (event.type === 'tool.invocation_requested' && userHitsStop()) {
+    void session.cancelInvocation(event.data.invocation_id); // cancels this action, turn continues
+  }
+});
 const outcome = await session.run({ text: 'save my note' });
 await session.close();
 ```
