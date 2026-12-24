@@ -1173,10 +1173,8 @@ async fn execute_prepared(
         let output = match &prepared.registered.kind {
             ToolKind::Rust(tool) => {
                 let tool = tool.clone();
-                let mut call = Box::pin(tool.call(
-                    prepared.call.arguments.clone(),
-                    prepared.ctx.clone(),
-                ));
+                let mut call =
+                    Box::pin(tool.call(prepared.call.arguments.clone(), prepared.ctx.clone()));
                 // Prefer a ready result over cancellation (same rule as commit vs cancel).
                 tokio::select! {
                     biased;

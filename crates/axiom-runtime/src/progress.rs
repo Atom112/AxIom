@@ -122,7 +122,11 @@ pub(crate) async fn run_progress_worker(mut rx: mpsc::Receiver<ProgressCommand>)
 /// published by the worker (or immediately when the worker is gone).
 pub(crate) async fn flush(tx: &mpsc::Sender<ProgressCommand>) {
     let (ack_tx, ack_rx) = oneshot::channel();
-    if tx.send(ProgressCommand::Flush { ack: ack_tx }).await.is_ok() {
+    if tx
+        .send(ProgressCommand::Flush { ack: ack_tx })
+        .await
+        .is_ok()
+    {
         let _ = ack_rx.await;
     }
 }

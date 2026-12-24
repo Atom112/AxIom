@@ -18,8 +18,8 @@ use axiom::{
     axiom_session_delete, axiom_session_export_messages, axiom_session_list,
     axiom_session_list_info, axiom_session_restore, axiom_session_set_context,
     axiom_session_submit, axiom_session_subscribe, axiom_set_log_callback, axiom_stream_close,
-    axiom_stream_poll, axiom_stream_t, axiom_string_free, axiom_tool_complete,
-    axiom_tool_progress, axiom_tool_register, axiom_tool_unregister, axiom_version,
+    axiom_stream_poll, axiom_stream_t, axiom_string_free, axiom_tool_complete, axiom_tool_progress,
+    axiom_tool_register, axiom_tool_unregister, axiom_version,
 };
 use serde_json::{Value, json};
 
@@ -977,14 +977,8 @@ fn tool_progress_and_cancel_invocation_over_c_abi() {
         axiom_tool_progress(ptr::null_mut(), 1, cs("x").as_ptr()),
         -1
     );
-    assert_eq!(
-        axiom_session_cancel_invocation(ptr::null_mut(), 1, 1),
-        -1
-    );
-    assert_eq!(
-        axiom_tool_progress(runtime, 9999, cs("x").as_ptr()),
-        -3
-    );
+    assert_eq!(axiom_session_cancel_invocation(ptr::null_mut(), 1, 1), -1);
+    assert_eq!(axiom_tool_progress(runtime, 9999, cs("x").as_ptr()), -3);
     assert_eq!(last_error_code(), "not_found");
 
     let mut provider_requests = 0usize;
@@ -1014,9 +1008,7 @@ fn tool_progress_and_cancel_invocation_over_c_abi() {
                     );
                     assert_eq!(complete_ok(runtime, rid), 0);
                 } else {
-                    let messages = event["data"]["request"]["messages"]
-                        .as_array()
-                        .unwrap();
+                    let messages = event["data"]["request"]["messages"].as_array().unwrap();
                     let tool_msg = messages
                         .iter()
                         .find(|m| m["role"] == "tool")
@@ -1041,10 +1033,7 @@ fn tool_progress_and_cancel_invocation_over_c_abi() {
             "tool.invocation_requested" => {
                 let inv = event["data"]["invocation_id"].as_u64().unwrap();
                 invocation_id = Some(inv);
-                assert_eq!(
-                    axiom_tool_progress(runtime, inv, cs("step 1").as_ptr()),
-                    0
-                );
+                assert_eq!(axiom_tool_progress(runtime, inv, cs("step 1").as_ptr()), 0);
                 assert_eq!(axiom_tool_progress(runtime, inv, cs("").as_ptr()), -1);
                 assert_eq!(last_error_code(), "invalid_argument");
             }
@@ -1055,10 +1044,7 @@ fn tool_progress_and_cancel_invocation_over_c_abi() {
                 let inv = event["data"]["invocation_id"].as_u64().unwrap();
                 assert_eq!(axiom_session_cancel_invocation(runtime, sid, inv), 0);
                 // Wrong session and unknown invocation are not_found.
-                assert_eq!(
-                    axiom_session_cancel_invocation(runtime, sid + 100, inv),
-                    -3
-                );
+                assert_eq!(axiom_session_cancel_invocation(runtime, sid + 100, inv), -3);
             }
             "tool.completed" => {
                 let inv = event["data"]["invocation_id"].as_u64().unwrap();

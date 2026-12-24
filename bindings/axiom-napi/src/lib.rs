@@ -547,12 +547,7 @@ impl NativeRuntime {
     }
 
     #[napi]
-    pub fn tool_progress(
-        &self,
-        env: Env,
-        invocation_id: f64,
-        delta: String,
-    ) -> NapiResult<()> {
+    pub fn tool_progress(&self, env: Env, invocation_id: f64, delta: String) -> NapiResult<()> {
         let id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
         let id = map_err(&env, InvocationId::new(id))?;
         map_err(&env, self.runtime.tool_progress(id, &delta))

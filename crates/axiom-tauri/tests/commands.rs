@@ -909,7 +909,9 @@ async fn tool_progress_and_cancel_invocation_are_window_owned() {
     let completed = events
         .iter()
         .find_map(|e| match &e.kind {
-            EventKind::ToolCompleted(d) if d.invocation_id == invocation => Some((e.seq, d.output.clone())),
+            EventKind::ToolCompleted(d) if d.invocation_id == invocation => {
+                Some((e.seq, d.output.clone()))
+            }
             _ => None,
         })
         .expect("tool.completed emitted");

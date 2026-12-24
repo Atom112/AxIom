@@ -592,9 +592,7 @@ async fn rust_tool_progress_precedes_completed() {
     let progress: Vec<(String, String, u64)> = events
         .iter()
         .filter_map(|e| match &e.kind {
-            EventKind::ToolProgress(d) => {
-                Some((d.tool_call_id.clone(), d.delta.clone(), e.seq))
-            }
+            EventKind::ToolProgress(d) => Some((d.tool_call_id.clone(), d.delta.clone(), e.seq)),
             _ => None,
         })
         .collect();
@@ -799,7 +797,9 @@ async fn cancel_invocation_errors() {
     runtime.register_host_tool(echo_spec()).unwrap();
     let mut prof = profile("p", "m");
     prof.tools = Some(vec!["echo".into()]);
-    let sid = runtime.create_session(session_config(prof.clone())).unwrap();
+    let sid = runtime
+        .create_session(session_config(prof.clone()))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let other_sid = runtime.create_session(session_config(prof)).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
