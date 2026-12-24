@@ -42,7 +42,7 @@ async fn session_context_is_injected_and_not_persisted() {
 
     session.set_context(Some("APP-STATE".into())).unwrap();
     provider.push(text_items("one", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let _ = collect_terminal(&mut pump, Duration::from_secs(3)).await;
 
     let requests = provider.requests();
@@ -68,9 +68,7 @@ async fn session_context_is_injected_and_not_persisted() {
     session.set_context(None).unwrap();
     provider.push(text_items("two", 1, 1));
     session
-        .submit(TurnInput {
-            text: "again".into(),
-        })
+        .submit(TurnInput { text: "again".into(), images: Vec::new() })
         .unwrap();
     let _ = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let requests = provider.requests();
@@ -143,7 +141,7 @@ async fn approval_denies_host_tool_and_reports_permission_denied() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("recovered", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
 
     assert!(
@@ -196,7 +194,7 @@ async fn run_host_tool_turn(
 ) -> Vec<Arc<axiom_core::Event>> {
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let mut events = Vec::new();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
@@ -373,7 +371,7 @@ async fn approval_wait_is_cancelled() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "x"}), 1, 1));
-    let turn_id = session.submit(TurnInput { text: "go".into() }).unwrap();
+    let turn_id = session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     tokio::time::timeout(Duration::from_secs(3), entered.notified())
         .await
         .expect("approval handler should start");
@@ -421,7 +419,7 @@ async fn context_source_truncates_and_skips_empty() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
 
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let _ = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let requests = provider.requests();
     let expected = format!("APP\n{}\n[context truncated]", "x".repeat(100));
@@ -437,9 +435,7 @@ async fn context_source_truncates_and_skips_empty() {
     *context.text.lock().unwrap() = "   \n  ".into();
     provider.push(text_items("ok2", 1, 1));
     session
-        .submit(TurnInput {
-            text: "again".into(),
-        })
+        .submit(TurnInput { text: "again".into(), images: Vec::new() })
         .unwrap();
     let _ = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let requests = provider.requests();

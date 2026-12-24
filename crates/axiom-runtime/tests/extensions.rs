@@ -59,7 +59,7 @@ async fn prompt_fragments_once_per_turn_not_persisted() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text":"x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
         if let EventKind::ToolInvocationRequested(data) = &event.kind {
@@ -192,7 +192,7 @@ async fn hook_order_argument_edit_short_circuit_and_errors() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text":"orig"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
         events
@@ -251,7 +251,7 @@ async fn hook_order_argument_edit_short_circuit_and_errors() {
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     provider2.push(tool_items("call_1", "echo", &json!({"text":"orig"}), 1, 1));
     provider2.push(text_items("done", 1, 1));
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let _ = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert_eq!(
         *echo2.calls.lock().unwrap(),
@@ -288,7 +288,7 @@ async fn hook_order_argument_edit_short_circuit_and_errors() {
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
     provider3.push(tool_items("call_1", "echo", &json!({"text":"orig"}), 1, 1));
     provider3.push(text_items("done", 1, 1));
-    session3.submit(TurnInput { text: "go".into() }).unwrap();
+    session3.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
     assert!(echo3.calls.lock().unwrap().is_empty());
     assert!(events3.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if d.output.error.as_ref().unwrap().code == ErrorCode::InvalidArgument)));
@@ -328,7 +328,7 @@ async fn hook_order_argument_edit_short_circuit_and_errors() {
         .unwrap();
     let session4 = runtime4.session(sid4).unwrap();
     let mut pump4 = Pump::new(session4.subscribe(0).unwrap());
-    session4.submit(TurnInput { text: "go".into() }).unwrap();
+    session4.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events4 = collect_terminal(&mut pump4, Duration::from_secs(3)).await;
     match &events4.last().unwrap().kind {
         EventKind::TurnFailed(d) => {
@@ -377,7 +377,7 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
         .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     match &events.last().unwrap().kind {
         EventKind::TurnFailed(d) => assert_eq!(d.error.code, ErrorCode::InvalidArgument),
@@ -410,7 +410,7 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     provider2.push(tool_items("call_1", "dyn_tool", &json!({"text":"x"}), 1, 1));
     provider2.push(text_items("done", 1, 1));
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(events2.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error && d.output.result == Some(json!("dynamic-result")))));
     assert_eq!(session2.export_messages().last().unwrap().text(), "done");
@@ -430,7 +430,7 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
         .unwrap();
     let session3 = runtime3.session(sid3).unwrap();
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
-    session3.submit(TurnInput { text: "go".into() }).unwrap();
+    session3.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
     assert!(
         matches!(&events3.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.message == "provider unavailable")
@@ -455,7 +455,7 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
         .unwrap();
     let session4 = runtime4.session(sid4).unwrap();
     let mut pump4 = Pump::new(session4.subscribe(0).unwrap());
-    session4.submit(TurnInput { text: "go".into() }).unwrap();
+    session4.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events4 = collect_terminal(&mut pump4, Duration::from_secs(3)).await;
     assert!(
         matches!(&events4.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::InvalidArgument)
@@ -498,7 +498,7 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
     let sid5 = runtime5.create_session(session_config(prof5)).unwrap();
     let session5 = runtime5.session(sid5).unwrap();
     let mut pump5 = Pump::new(session5.subscribe(0).unwrap());
-    session5.submit(TurnInput { text: "go".into() }).unwrap();
+    session5.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events5 = collect_terminal(&mut pump5, Duration::from_secs(3)).await;
     assert!(
         matches!(&events5.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::InvalidArgument)
@@ -568,7 +568,7 @@ async fn hook_cannot_exceed_context_budget() {
     let sid = runtime.create_session(session_config(prof)).unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     match &events.last().unwrap().kind {
         EventKind::TurnFailed(d) => {
@@ -597,7 +597,7 @@ async fn hook_cannot_exceed_context_budget() {
     let session2 = runtime2.session(sid2).unwrap();
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     provider2.push(text_items("done", 1, 1));
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(matches!(
         events2.last().unwrap().kind,
@@ -669,7 +669,7 @@ async fn hook_receives_already_trimmed_request() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "now".into() }).unwrap();
+    session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(
         events.last().unwrap().kind,

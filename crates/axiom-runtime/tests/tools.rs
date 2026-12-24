@@ -84,9 +84,7 @@ async fn interleaved_tool_fragments_reverse_completion_preserves_history_order()
     ]);
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "tools".into(),
-        })
+        .submit(TurnInput { text: "tools".into(), images: Vec::new() })
         .unwrap();
 
     let mut events = Vec::new();
@@ -206,9 +204,7 @@ async fn concurrency_one_serializes_invocation_requests() {
     ]);
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "serial".into(),
-        })
+        .submit(TurnInput { text: "serial".into(), images: Vec::new() })
         .unwrap();
     let mut terminal = false;
     let mut invocation_requests = 0usize;
@@ -296,9 +292,7 @@ async fn unknown_unauthorized_invalid_args_and_tool_errors_continue() {
     provider.push(deltas);
     provider.push(text_items("corrected", 1, 1));
     session
-        .submit(TurnInput {
-            text: "bad tools".into(),
-        })
+        .submit(TurnInput { text: "bad tools".into(), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
@@ -377,9 +371,7 @@ async fn cancel_waiting_host_tool_and_late_completion_rejected() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
     let turn = session
-        .submit(TurnInput {
-            text: "wait".into(),
-        })
+        .submit(TurnInput { text: "wait".into(), images: Vec::new() })
         .unwrap();
     let (mut events, trigger) = pump
         .next_where(Duration::from_secs(3), |e| {
@@ -425,9 +417,7 @@ async fn cancel_waiting_host_tool_and_late_completion_rejected() {
     // Session is immediately reusable after cancellation.
     provider.push(text_items("fresh", 1, 1));
     session
-        .submit(TurnInput {
-            text: "again".into(),
-        })
+        .submit(TurnInput { text: "again".into(), images: Vec::new() })
         .unwrap();
     let events2 = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(
@@ -491,9 +481,7 @@ async fn tool_registration_validation_and_unregister() {
     provider.push(tool_items("c1", "echo", &json!({"text":"x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "call removed".into(),
-        })
+        .submit(TurnInput { text: "call removed".into(), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(events.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if d.output.is_error && d.output.error.as_ref().unwrap().code == ErrorCode::InvalidArgument)));
@@ -588,9 +576,7 @@ async fn rust_tool_progress_precedes_completed() {
     provider.push(tool_items("call_1", "progress", &json!({}), 1, 1));
     provider.push(text_items("ok", 1, 1));
     session
-        .submit(TurnInput {
-            text: "progress".into(),
-        })
+        .submit(TurnInput { text: "progress".into(), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let progress: Vec<(String, String, u64)> = events
@@ -635,9 +621,7 @@ async fn host_tool_progress_via_runtime() {
     provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "work".into(),
-        })
+        .submit(TurnInput { text: "work".into(), images: Vec::new() })
         .unwrap();
     let mut events = Vec::new();
     loop {
@@ -689,9 +673,7 @@ async fn cancel_invocation_host_tool_turn_continues() {
     provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "cancel me".into(),
-        })
+        .submit(TurnInput { text: "cancel me".into(), images: Vec::new() })
         .unwrap();
     let mut events = Vec::new();
     let mut invocation_id = None;
@@ -765,9 +747,7 @@ async fn cancel_invocation_rust_tool() {
     provider.push(tool_items("call_1", "stuck", &json!({}), 1, 1));
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "run stuck".into(),
-        })
+        .submit(TurnInput { text: "run stuck".into(), images: Vec::new() })
         .unwrap();
     started.notified().await;
     let inv = invocation.lock().unwrap().unwrap();
@@ -811,9 +791,7 @@ async fn cancel_invocation_errors() {
     provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "errors".into(),
-        })
+        .submit(TurnInput { text: "errors".into(), images: Vec::new() })
         .unwrap();
     let (_prefix, trigger) = pump
         .next_where(Duration::from_secs(3), |e| {
@@ -892,9 +870,7 @@ async fn progress_queue_full_reported() {
     provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "full".into(),
-        })
+        .submit(TurnInput { text: "full".into(), images: Vec::new() })
         .unwrap();
     let (_prefix, trigger) = pump
         .next_where(Duration::from_secs(3), |e| {
@@ -946,9 +922,7 @@ async fn progress_after_result_submission_is_rejected() {
     provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "submit".into(),
-        })
+        .submit(TurnInput { text: "submit".into(), images: Vec::new() })
         .unwrap();
     let mut events = Vec::new();
     let mut invocation_id = None;
@@ -1014,9 +988,7 @@ async fn queued_progress_precedes_turn_cancel_cleanup() {
     provider.push(tool_items("call_1", "stuck", &json!({}), 1, 1));
     provider.push(text_items("never", 1, 1));
     let turn = session
-        .submit(TurnInput {
-            text: "cancel".into(),
-        })
+        .submit(TurnInput { text: "cancel".into(), images: Vec::new() })
         .unwrap();
     started.notified().await;
     let inv = invocation.lock().unwrap().unwrap();

@@ -28,7 +28,12 @@ fn tokens_json<T: serde::Serialize>(value: &T) -> u64 {
 fn estimate_message(message: &Message) -> u64 {
     let mut total = 4u64;
     for part in &message.content {
-        total += tokens(part.as_text());
+        match part {
+            ContentPart::Text { text } => total += tokens(text),
+            ContentPart::Image { source, .. } => {
+                total += tokens(source.media_type()) + tokens(source.data()) + 8;
+            }
+        }
     }
     for call in &message.tool_calls {
         total += tokens(&call.id) + tokens(&call.name) + tokens_json(&call.arguments) + 8;
@@ -141,7 +146,7 @@ async fn trims_oldest_complete_turns_deterministically() {
         let session = runtime.session(sid).unwrap();
         let mut pump = Pump::new(session.subscribe(0).unwrap());
         provider.push(text_items("ok", 1, 1));
-        session.submit(TurnInput { text: "now".into() }).unwrap();
+        session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
         let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
         assert!(
             matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -197,7 +202,7 @@ async fn never_splits_tool_call_from_result() {
         let session = runtime.session(sid).unwrap();
         let mut pump = Pump::new(session.subscribe(0).unwrap());
         provider.push(text_items("ok", 1, 1));
-        session.submit(TurnInput { text: "now".into() }).unwrap();
+        session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
         let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
         assert!(
             matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -235,7 +240,7 @@ async fn never_splits_tool_call_from_result() {
         let session = runtime.session(sid).unwrap();
         let mut pump = Pump::new(session.subscribe(0).unwrap());
         provider.push(text_items("ok", 1, 1));
-        session.submit(TurnInput { text: "now".into() }).unwrap();
+        session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
         let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
         assert!(
             matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -317,7 +322,7 @@ async fn keeps_system_context_and_prompt_fragments() {
     session.set_context(Some("SESSION-CTX".into())).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
         matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -361,7 +366,7 @@ async fn keeps_current_turn_staged_messages_across_iterations() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text": "hi"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
         matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -412,7 +417,7 @@ async fn leading_system_messages_are_preserved() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "now".into() }).unwrap();
+    session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
         matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -444,9 +449,7 @@ async fn protected_content_over_budget_fails_without_request() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     session
-        .submit(TurnInput {
-            text: "x".repeat(300),
-        })
+        .submit(TurnInput { text: "x".repeat(300), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     match &events.last().unwrap().kind {
@@ -461,7 +464,7 @@ async fn protected_content_over_budget_fails_without_request() {
 
     // The same session still accepts a subsequent turn that fits the budget.
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "hi".into() }).unwrap();
+    session.submit(TurnInput { text: "hi".into(), images: Vec::new() }).unwrap();
     let events2 = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(
         events2.last().unwrap().kind,
@@ -531,7 +534,7 @@ async fn trimming_does_not_mutate_history() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "now".into() }).unwrap();
+    session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
         matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -607,7 +610,7 @@ async fn retries_reuse_the_trimmed_request() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(error_items(axiom_core::ProviderError::http(503, "busy")));
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "now".into() }).unwrap();
+    session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
         matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -641,7 +644,7 @@ async fn trimming_is_absent_without_budget() {
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: "now".into() }).unwrap();
+    session.submit(TurnInput { text: "now".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
         matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
@@ -694,7 +697,7 @@ async fn run_trimmed_with_diagnostics(
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("ok", 1, 1));
-    session.submit(TurnInput { text: input }).unwrap();
+    session.submit(TurnInput { text: input, images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let captured = records.lock().unwrap().clone();
     (events, provider.requests(), captured, budget)
@@ -804,9 +807,7 @@ async fn budget_is_inherited_and_not_overridable_by_subagents() {
     provider.push(text_items("leaf", 1, 1));
     provider.push(text_items("done", 1, 1));
     session
-        .submit(TurnInput {
-            text: "spawn".into(),
-        })
+        .submit(TurnInput { text: "spawn".into(), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(5)).await;
     assert!(
@@ -847,9 +848,7 @@ async fn budget_is_inherited_and_not_overridable_by_subagents() {
     ));
     provider2.push(text_items("done", 1, 1));
     session2
-        .submit(TurnInput {
-            text: "spawn".into(),
-        })
+        .submit(TurnInput { text: "spawn".into(), images: Vec::new() })
         .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(5)).await;
     assert!(

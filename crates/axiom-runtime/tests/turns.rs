@@ -4,7 +4,9 @@ use std::sync::Arc;
 use std::time::Duration;
 
 use axiom_core::event::{EventKind, TurnCompletedReason};
-use axiom_core::{ErrorCode, ProviderError, TurnInput};
+use axiom_core::{
+    ContentPart, ErrorCode, ImageDetail, ImagePart, ImageSource, ProviderError, Role, TurnInput,
+};
 use support::*;
 
 async fn collect_terminal(pump: &mut Pump, timeout: Duration) -> Vec<Arc<axiom_core::Event>> {
@@ -47,9 +49,7 @@ async fn pure_text_reasoning_not_in_history_and_usage() {
         }),
     ]);
     session
-        .submit(TurnInput {
-            text: "hello".into(),
-        })
+        .submit(TurnInput { text: "hello".into(), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let types: Vec<&str> = events.iter().map(|e| e.kind.type_name()).collect();
@@ -110,7 +110,7 @@ async fn two_iterations_aggregate_usage_and_max_iterations_stops() {
         2,
     ));
     provider.push(text_items("done", 5, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let mut events = Vec::new();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
@@ -162,7 +162,7 @@ async fn two_iterations_aggregate_usage_and_max_iterations_stops() {
         1,
         1,
     ));
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2.submit(TurnInput { text: "go".into(), images: Vec::new() }).unwrap();
     let mut events2 = Vec::new();
     loop {
         let event = pump2.next(Duration::from_secs(3)).await;
@@ -212,9 +212,7 @@ async fn retries_before_first_chunk_and_exhaustion() {
     provider.push(error_items(ProviderError::network("offline")));
     provider.push(text_items("ok", 4, 1));
     session
-        .submit(TurnInput {
-            text: "retry".into(),
-        })
+        .submit(TurnInput { text: "retry".into(), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 4);
@@ -256,9 +254,7 @@ async fn retries_before_first_chunk_and_exhaustion() {
         provider2.push(error_items(ProviderError::http(500, "boom")));
     }
     session2
-        .submit(TurnInput {
-            text: "fail".into(),
-        })
+        .submit(TurnInput { text: "fail".into(), images: Vec::new() })
         .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert_eq!(provider2.request_count(), 4);
@@ -303,9 +299,7 @@ async fn usage_then_network_error_retries() {
     // Attempt 2: completes with distinct usage.
     provider.push(text_items("ok", 4, 1));
     session
-        .submit(TurnInput {
-            text: "retry".into(),
-        })
+        .submit(TurnInput { text: "retry".into(), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 2);
@@ -367,9 +361,7 @@ async fn tool_call_delta_then_error_retries() {
     // Attempt 2: completes with plain text.
     provider.push(text_items("ok", 4, 1));
     session
-        .submit(TurnInput {
-            text: "retry".into(),
-        })
+        .submit(TurnInput { text: "retry".into(), images: Vec::new() })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 2);
@@ -424,7 +416,7 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
     // after the emitted text delta, it would be consumed and request_count
     // would grow past 1.
     provider.push(text_items("should-not-run", 9, 9));
-    session.submit(TurnInput { text: "x".into() }).unwrap();
+    session.submit(TurnInput { text: "x".into(), images: Vec::new() }).unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert_eq!(provider.request_count(), 1);
     assert!(
@@ -455,7 +447,7 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
     provider2.push(vec![Ok(axiom_core::StreamChunk::TextDelta {
         delta: "cut".into(),
     })]);
-    session2.submit(TurnInput { text: "x".into() }).unwrap();
+    session2.submit(TurnInput { text: "x".into(), images: Vec::new() }).unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert_eq!(provider2.request_count(), 1);
     assert!(
@@ -488,7 +480,7 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
             reason: axiom_core::FinishReason::ToolCalls,
         }),
     ]);
-    session3.submit(TurnInput { text: "bad".into() }).unwrap();
+    session3.submit(TurnInput { text: "bad".into(), images: Vec::new() }).unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
     assert!(
         matches!(&events3.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError)
@@ -527,7 +519,7 @@ async fn no_retry_after_first_chunk_and_bad_protocol_fails() {
             reason: axiom_core::FinishReason::ToolCalls,
         }),
     ]);
-    session4.submit(TurnInput { text: "dup".into() }).unwrap();
+    session4.submit(TurnInput { text: "dup".into(), images: Vec::new() }).unwrap();
     let events4 = collect_terminal(&mut pump4, Duration::from_secs(3)).await;
     assert!(
         matches!(&events4.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::ProviderError)
@@ -557,9 +549,7 @@ async fn cancel_during_backoff_and_panic_recovery() {
     err.retry_after_ms = Some(10_000);
     provider.push(error_items(err));
     let turn = session
-        .submit(TurnInput {
-            text: "backoff".into(),
-        })
+        .submit(TurnInput { text: "backoff".into(), images: Vec::new() })
         .unwrap();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
@@ -588,9 +578,7 @@ async fn cancel_during_backoff_and_panic_recovery() {
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     provider2.push_panic();
     session2
-        .submit(TurnInput {
-            text: "panic".into(),
-        })
+        .submit(TurnInput { text: "panic".into(), images: Vec::new() })
         .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     match &events2.last().unwrap().kind {
@@ -600,9 +588,7 @@ async fn cancel_during_backoff_and_panic_recovery() {
     assert!(session2.export_messages().is_empty());
     provider2.push(text_items("recovered", 1, 1));
     session2
-        .submit(TurnInput {
-            text: "again".into(),
-        })
+        .submit(TurnInput { text: "again".into(), images: Vec::new() })
         .unwrap();
     let events3 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(matches!(
@@ -613,4 +599,133 @@ async fn cancel_during_backoff_and_panic_recovery() {
         session2.export_messages().last().unwrap().text(),
         "recovered"
     );
+}
+
+const IMAGE_SENTINEL_B64: &str = "U0VOVElORUxfWFla";
+
+fn sentinel_image(detail: Option<ImageDetail>) -> ImagePart {
+    ImagePart::new(
+        ImageSource::Base64 {
+            media_type: "image/png".into(),
+            data: IMAGE_SENTINEL_B64.into(),
+        },
+        detail,
+    )
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn image_turn_stages_exports_replays_and_redacts() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    let image = ContentPart::from(sentinel_image(Some(ImageDetail::Auto)));
+    provider.push(text_items("seen", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "look".into(),
+            images: vec![sentinel_image(Some(ImageDetail::Auto))],
+        })
+        .unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+
+    // Provider request carries text followed by the image part in order.
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].messages[0].role, Role::User);
+    assert_eq!(
+        requests[0].messages[0].content,
+        vec![ContentPart::text("look"), image.clone()]
+    );
+
+    // Exported history is verbatim, including inline base64 and detail.
+    let exported = session.export_messages();
+    assert_eq!(exported.len(), 2);
+    assert_eq!(
+        exported[0].content,
+        vec![ContentPart::text("look"), image.clone()]
+    );
+    assert_eq!(exported[1].text(), "seen");
+    let encoded = serde_json::to_string(&exported[0]).unwrap();
+    assert!(encoded.contains(IMAGE_SENTINEL_B64));
+    assert!(encoded.contains("\"detail\":\"auto\""));
+
+    // Built-in providers emit no event carrying image bytes; assistant message events
+    // stay text-only.
+    for event in &events {
+        let value = serde_json::to_value(&**event).unwrap();
+        assert_eq!(value["schema_version"], 2);
+        assert!(
+            !value.to_string().contains(IMAGE_SENTINEL_B64),
+            "image bytes leaked into event {}",
+            event.kind.type_name()
+        );
+        assert!(!value.to_string().contains("\"type\":\"image\""));
+        match &event.kind {
+            EventKind::MessageCompleted(d) => assert!(!d.message.has_image()),
+            EventKind::TurnCompleted(d) => assert!(!d.final_message.has_image()),
+            _ => {}
+        }
+    }
+
+    // Debug formatting redacts the base64 payload.
+    let debug = format!("{:?}", exported[0]);
+    assert!(!debug.contains(IMAGE_SENTINEL_B64), "Debug leaked: {debug}");
+    assert!(debug.contains("<base64"), "Debug must redact: {debug}");
+
+    // Later request replays the committed image verbatim.
+    provider.push(text_items("again", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "next".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
+    let _ = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert_eq!(
+        requests[1].messages[0].content,
+        vec![ContentPart::text("look"), image]
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn image_only_turn_stages_no_empty_text_part_and_blank_input_rejected() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = runtime
+        .create_session(session_config(profile("p", "m")))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+
+    // Blank text with no images is rejected before any task starts.
+    let err = session
+        .submit(TurnInput {
+            text: "   ".into(),
+            images: Vec::new(),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert_eq!(provider.request_count(), 0);
+
+    let image = ContentPart::from(sentinel_image(None));
+    provider.push(text_items("ok", 1, 1));
+    session
+        .submit(TurnInput {
+            text: String::new(),
+            images: vec![sentinel_image(None)],
+        })
+        .unwrap();
+    let _ = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 1);
+    assert_eq!(requests[0].messages[0].content, vec![image.clone()]);
+    assert_eq!(session.export_messages()[0].content, vec![image]);
 }

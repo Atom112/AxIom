@@ -312,6 +312,7 @@ async fn run_turn_inner(
                 || !msg.tool_calls.is_empty()
                 || msg.tool_call_id.is_some()
                 || msg.anthropic_blocks.is_some()
+                || msg.has_image()
             {
                 return TurnEnd::Failed(AxiomError::invalid_argument(
                     "prompt source must contribute system or user text fragments",
@@ -380,6 +381,20 @@ async fn run_turn_inner(
         return TurnEnd::Failed(AxiomError::not_found("provider not found"));
     }
 
+    let mut staged_parts: Vec<ContentPart> = Vec::new();
+    if !req.input.text.is_empty() {
+        staged_parts.push(ContentPart::text(req.input.text.clone()));
+    }
+    staged_parts.extend(req.input.images.iter().cloned().map(ContentPart::from));
+    let staged_user = Message {
+        role: Role::User,
+        content: staged_parts,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+
     let mut state = TurnState {
         inner,
         session,
@@ -393,7 +408,7 @@ async fn run_turn_inner(
         allowed_map,
         tool_specs,
         hooks,
-        staged: vec![Message::user(req.input.text.clone())],
+        staged: vec![staged_user],
         total_usage: Usage::default(),
     };
 
