@@ -85,6 +85,43 @@ impl AgentState {
         Ok(id)
     }
 
+    /// Restores a session with a preserved ID and inline history, owned by the given window.
+    pub fn restore_for(
+        &self,
+        window: &str,
+        id: SessionId,
+        profile: AgentProfile,
+        messages: Vec<Message>,
+    ) -> Result<SessionId> {
+        let id = self.runtime.import_session(id, profile, messages)?;
+        self.lock().owners.insert(id, window.to_owned());
+        Ok(id)
+    }
+
+    /// Lists `{session_id, profile}` entries for sessions owned by the given window, sorted by ID.
+    pub fn list_for(&self, window: &str) -> Vec<serde_json::Value> {
+        let ids: Vec<SessionId> = {
+            let inner = self.lock();
+            let mut ids: Vec<SessionId> = inner
+                .owners
+                .iter()
+                .filter(|(_, owner)| owner.as_str() == window)
+                .map(|(id, _)| *id)
+                .collect();
+            ids.sort();
+            ids
+        };
+        ids.into_iter()
+            .filter_map(|id| {
+                let profile = self.runtime.session(id).ok()?.profile();
+                Some(serde_json::json!({
+                    "session_id": id.get(),
+                    "profile": profile,
+                }))
+            })
+            .collect()
+    }
+
     /// Submits a turn on a window-owned session.
     pub fn submit_for(
         &self,
