@@ -644,6 +644,14 @@ fn sample_events() -> Vec<Event> {
         ),
         ev(
             Some(tid),
+            EventKind::ToolProgress(ToolProgressData {
+                invocation_id: iid,
+                tool_call_id: "c".into(),
+                delta: "halfway".into(),
+            }),
+        ),
+        ev(
+            Some(tid),
             EventKind::ToolCompleted(ToolCompletedData {
                 invocation_id: iid,
                 tool_call_id: "c".into(),
@@ -761,25 +769,25 @@ fn event_schema_validates_every_variant_and_rejects_bad_data() {
     let mut unknown = serde_json::to_value(&events[0]).unwrap();
     unknown["type"] = json!("future.event");
     assert!(serde_json::from_value::<Event>(unknown).is_err());
-    let retry = serde_json::to_value(&events[9]).unwrap();
+    let retry = serde_json::to_value(&events[10]).unwrap();
     let mut bad = retry.clone();
     bad["data"].as_object_mut().unwrap().remove("attempt");
     assert!(serde_json::from_value::<Event>(bad).is_err());
-    let completed = serde_json::to_value(&events[7]).unwrap();
+    let completed = serde_json::to_value(&events[8]).unwrap();
     let mut bad_completed = completed.clone();
     bad_completed["data"]["is_error"] = json!(true);
     bad_completed["data"]["error"] = json!({"code":"internal","message":"x"});
     assert!(serde_json::from_value::<Event>(bad_completed.clone()).is_err());
     assert!(!ev_schema.is_valid(&bad_completed));
 
-    assert_eq!(events.len(), 16);
+    assert_eq!(events.len(), 17);
     let events_schema = axiom_core::schema::events_schema();
     assert_eq!(
         events_schema["$defs"]["Event"]["oneOf"]
             .as_array()
             .unwrap()
             .len(),
-        16
+        17
     );
     assert_eq!(events_schema["$defs"]["image"], json!(false));
 }

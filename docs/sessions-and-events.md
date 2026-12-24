@@ -87,6 +87,7 @@ there is no turn. The JSON Schema for a single event and `EventBatch` lives in
 | `reasoning.delta` | `delta` (display-only; not persisted to normal history) |
 | `message.completed` | `message` (full assistant message) |
 | `tool.invocation_requested` | `invocation_id`, `tool_call_id`, `tool_name`, `arguments` (host tools only) |
+| `tool.progress` | `invocation_id`, `tool_call_id`, `delta` (optional; emitted by host tools via `tool_progress` and Rust tools via `ctx.progress.emit`; `delta` is non-empty and at most `MAX_TOOL_PROGRESS_DELTA_BYTES` = 16 KiB; a full queue returns `invalid_state` `tool_progress_queue_full` — yield and resend the same delta; accepted only while the invocation is active, and a host invocation rejects progress once `complete_tool` has accepted its result; always precedes that invocation's `tool.completed` and any turn terminal event) |
 | `tool.completed` | `invocation_id`, `tool_call_id`, plus flattened `ToolOutput` (`is_error` with `result` or `error`) |
 | `provider.request` | `request_id`, `provider_id`, `request` (`ChatRequest`; bridge providers only) |
 | `provider.retry` | `attempt` (1-based), `delay_ms`, `error` (`ProviderError`) |
@@ -148,6 +149,14 @@ session through `Runtime::session` returns `not_found`.
   exactly one `turn.cancelled` and does not start a provider request.
 - An unmatched turn ID returns `not_found`. A session under `turn_policy = "reject"` returns
   `session_busy` for a new submission while a turn is active or queued; `"fifo"` enqueues it.
+
+Per-invocation cancellation (`Session::cancel_invocation(invocation_id)` /
+`Runtime::cancel_invocation(session_id, invocation_id)`) cancels one active invocation without
+cancelling its turn: it produces exactly one cancellation-form `tool.completed` (`is_error: true`,
+`error.code: "cancelled"`) for that invocation and the turn continues so the model sees the cancelled
+result. Unknown, completed, or other-session invocations return `not_found`; a host invocation whose
+result was already submitted returns `invalid_state`. A host completion that arrives after the
+cancellation returns `not_found`.
 
 Late, duplicate, or wrong-ID tool backfills (`complete_tool`) and bridge completes return `not_found`
 without emitting events or mutating history. Host side effects that already occurred cannot be rolled

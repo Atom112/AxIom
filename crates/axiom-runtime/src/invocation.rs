@@ -6,6 +6,7 @@ use axiom_core::event::{
     EventKind, SubagentFinishedData, SubagentFinishedStatus, ToolCompletedData,
 };
 use axiom_core::{ErrorCode, InvocationId, SessionId, ToolOutput, TurnId};
+use tokio_util::sync::CancellationToken;
 
 use crate::runtime::SubagentLink;
 use crate::runtime::{ActiveInvocation, RuntimeInner};
@@ -17,6 +18,8 @@ pub(crate) fn register_active(
     session_id: SessionId,
     turn_id: TurnId,
     tool_call_id: String,
+    cancel: CancellationToken,
+    is_host: bool,
 ) {
     inner
         .active_invocations
@@ -28,6 +31,8 @@ pub(crate) fn register_active(
                 session_id,
                 turn_id,
                 tool_call_id,
+                cancel,
+                is_host,
             },
         );
 }
@@ -76,6 +81,11 @@ pub(crate) async fn cancel_turn_cleanup(
             .unwrap_or_else(|e| e.into_inner());
         pending.retain(|_, inv| inv.session_id != session.id || inv.turn_id != turn_id);
     }
+
+    // Publish every queued progress delta before the cancellation `tool.completed` events: the
+    // active entries are gone, so no new delta can be queued for them, and the FIFO worker drains
+    // what was queued earlier before acknowledging the barrier.
+    crate::progress::flush(&inner.progress_tx).await;
 
     for (id, inv) in entries {
         let link = {
@@ -126,7 +136,7 @@ pub(crate) async fn fail_turn_cleanup(
     turn_id: TurnId,
 ) {
     let ids: Vec<InvocationId> = {
-        let active = inner
+        let mut active = inner
             .active_invocations
             .lock()
             .unwrap_or_else(|e| e.into_inner());
@@ -136,8 +146,20 @@ pub(crate) async fn fail_turn_cleanup(
             .map(|(id, _)| *id)
             .collect();
         ids.sort();
+        for id in &ids {
+            active.remove(id);
+        }
         ids
     };
+    {
+        let mut pending = inner
+            .pending_invocations
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        pending.retain(|_, inv| inv.session_id != session.id || inv.turn_id != turn_id);
+    }
+    // No terminal progress may be published after this turn's failure events.
+    crate::progress::flush(&inner.progress_tx).await;
     for id in ids {
         let link = {
             inner

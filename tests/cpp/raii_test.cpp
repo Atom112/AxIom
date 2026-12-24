@@ -47,6 +47,12 @@ int main() {
     axiom::Session empty_session;
     CHECK(empty_session.set_context("x").code == AXIOM_ERROR_INVALID_STATE);
     CHECK(empty_session.clear_context().code == AXIOM_ERROR_INVALID_STATE);
+    CHECK(empty_session.cancel_invocation(1).code == AXIOM_ERROR_INVALID_STATE);
+    // New invocation progress/cancel wrappers surface backend errors (unknown invocation).
+    auto unknown_progress = runtime.tool_progress(12345, "step");
+    CHECK(unknown_progress.code == AXIOM_ERROR_NOT_FOUND);
+    CHECK(runtime.session_cancel_invocation(sid, 12345).code == AXIOM_ERROR_NOT_FOUND);
+    CHECK(session.cancel_invocation(12345).code == AXIOM_ERROR_NOT_FOUND);
     // Timeout: code 1, no value, empty error.
     auto timeout = stream.poll(0);
     CHECK(timeout.code == AXIOM_POLL_TIMEOUT);

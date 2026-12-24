@@ -173,6 +173,13 @@ int main() {
 and its destructor does not delete the server-side session. Error strings are copied from the TLS
 last-error immediately after a failing call.
 
+Tool progress and per-invocation cancellation use `axiom_tool_progress(runtime, invocation_id, delta)`
+and `axiom_session_cancel_invocation(runtime, session_id, invocation_id)` (C++ `Runtime::tool_progress`
+/ `Runtime::session_cancel_invocation` and `Session::cancel_invocation`). Progress deltas are bounded
+(16 KiB) and may return `invalid_state` `tool_progress_queue_full` (yield and resend the same delta);
+progress events always precede that invocation's `tool.completed`. Cancelling one invocation emits one
+cancellation-form `tool.completed` and lets the turn continue.
+
 C ABI ownership and threading rules are fixed by [`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md):
 output strings are allocated by Rust and freed with `axiom_string_free` (list/export) or
 `axiom_events_free` (poll batches); `axiom_version` and `axiom_last_error` are borrowed; freeing `NULL`
@@ -272,10 +279,14 @@ await runtime.deleteSession(session.id); // Session has no delete method; delete
 await runtime.shutdown();
 ```
 
-`Session` exposes `id`, `submit`, `cancel`, `events(afterSeq = 0)`, and `exportMessages`. `AgentRuntime`
-exposes `createSession`, `session`, `listSessions`, `restoreSession`, `listSessionInfos`, `deleteSession`, `registerTool`, `registerHostTool`,
-`unregisterTool`, `registerProviderBridge`, `providerEmit`, `providerComplete`, `completeTool`, and
-`shutdown`. The event iterator pulls batches on demand through `next_batch` (at most 64 events per pull)
+`Session` exposes `id`, `submit`, `cancel`, `cancelInvocation(invocationId)`, `events(afterSeq = 0)`,
+and `exportMessages`. `AgentRuntime` exposes `createSession`, `session`, `listSessions`,
+`restoreSession`, `listSessionInfos`, `deleteSession`, `registerTool`, `registerHostTool`,
+`unregisterTool`, `registerProviderBridge`, `providerEmit`, `providerComplete`, `completeTool`,
+`toolProgress(invocationId, delta)`, and `shutdown`. `toolProgress` emits a bounded `tool.progress`
+delta (a full queue rejects with `tool_progress_queue_full`; yield and resend); `cancelInvocation`
+emits one cancellation-form `tool.completed` for that invocation and the turn continues, while a late
+`completeTool` rejects with `not_found`. The event iterator pulls batches on demand through `next_batch` (at most 64 events per pull)
 with a bounded native-to-JS callback and throws `invalid_state` if a second `next` is requested while
 one is in flight. A second `providerEmit` on a full queue raises `provider_queue_full`; yield and resend
 the same chunk rather than dropping it.
@@ -348,7 +359,8 @@ See [examples/electron/](../examples/electron/) and its [README](../examples/ele
 `crates/axiom-tauri` compiles without the optional `tauri` feature and introduces no WebView dependency.
 Enable `features = ["tauri"]` to build `AgentState` and the commands `axiom_create`, `axiom_restore`,
 `axiom_list_sessions`, `axiom_submit`, `axiom_subscribe`, `axiom_unsubscribe`, `axiom_cancel`,
-`axiom_complete_tool`, `axiom_export_messages`, and `axiom_delete`. `axiom_restore` accepts
+`axiom_complete_tool`, `axiom_tool_progress`, `axiom_cancel_invocation`, `axiom_export_messages`, and
+`axiom_delete`. `axiom_restore` accepts
 `{session_id, profile, messages}`, preserves the ID on the default in-memory store, and assigns the
 restored session to the calling window; `axiom_list_sessions` returns only the calling window's
 `{session_id, profile}` entries.

@@ -142,6 +142,31 @@ pub async fn axiom_complete_tool<R: tauri::Runtime>(
     state.complete_tool_for(window.label(), inv, output)
 }
 
+/// Emits a `tool.progress` delta for an invocation owned by the calling window.
+#[tauri::command]
+pub async fn axiom_tool_progress<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    invocation_id: u64,
+    delta: String,
+) -> Result<()> {
+    let inv = InvocationId::new(invocation_id)?;
+    state.tool_progress_for(window.label(), inv, &delta)
+}
+
+/// Cancels one active invocation on a window-owned session.
+#[tauri::command]
+pub async fn axiom_cancel_invocation<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+    invocation_id: u64,
+) -> Result<()> {
+    let sid = SessionId::new(session_id)?;
+    let inv = InvocationId::new(invocation_id)?;
+    state.cancel_invocation_for(window.label(), sid, inv)
+}
+
 /// Exports committed messages for a window-owned session.
 #[tauri::command]
 pub async fn axiom_export_messages<R: tauri::Runtime>(

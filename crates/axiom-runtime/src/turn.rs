@@ -959,22 +959,35 @@ async fn run_tool_phase(
             return Err(TurnEnd::Cancelled);
         }
         let invocation_id = allocate_invocation_id(state.inner).map_err(TurnEnd::Failed)?;
+        // Child of the turn token: cancelling the turn still cancels the invocation, while
+        // cancelling the invocation leaves the turn running.
+        let invocation_cancel = state.cancel.child_token();
+        let registered = state.allowed_map.get(&call.name);
         register_active(
             state.inner,
             invocation_id,
             state.session.id,
             state.turn_id,
             call.id.clone(),
+            invocation_cancel.clone(),
+            matches!(registered.map(|r| &r.kind), Some(ToolKind::Host)),
         );
         let tool_ctx = ToolContext {
             session_id: state.session.id,
             turn_id: state.turn_id,
             invocation_id,
             tool_call_id: call.id.clone(),
-            cancel: state.cancel.clone(),
+            cancel: invocation_cancel.clone(),
+            progress: crate::progress::InvocationProgress::handle(
+                state.inner.progress_tx.clone(),
+                state.session.clone(),
+                state.turn_id,
+                invocation_id,
+                call.id.clone(),
+            ),
         };
         let mut call_mut = call.clone();
-        let Some(registered) = state.allowed_map.get(&call.name) else {
+        let Some(registered) = registered else {
             complete_active(state.inner, invocation_id);
             let output = ToolOutput::failure(
                 ErrorCode::InvalidArgument,
@@ -1083,7 +1096,16 @@ async fn run_tool_phase(
             };
             match result {
                 Ok(completion) => {
+                    // Remove the active entry before the flush barrier: a `tool_progress` holds
+                    // the active lock across enqueueing, so once the entry is gone no `Emit` can
+                    // be enqueued after the `Flush` command, and a call after this returns
+                    // `not_found`. This runs in the driver (not `execute_prepared`) so a turn
+                    // cancellation that aborts `execute_prepared` leaves the entry for
+                    // `cancel_turn_cleanup`, which emits the cancellation-form `tool.completed`.
                     complete_active(state.inner, completion.invocation_id);
+                    // Ordering barrier: every progress event queued for this invocation is
+                    // published before its `tool.completed`.
+                    crate::progress::flush(&state.inner.progress_tx).await;
                     results[completion.pos] = Some(completion.output.clone());
                     emit_terminal_checked(
                         state,
@@ -1160,25 +1182,26 @@ async fn execute_prepared(
         let output = match &prepared.registered.kind {
             ToolKind::Rust(tool) => {
                 let tool = tool.clone();
-                let result = tool
-                    .call(prepared.call.arguments.clone(), prepared.ctx.clone())
-                    .await;
-                match result {
-                    Ok(output) => {
-                        if output.validate().is_ok() {
-                            output
-                        } else {
-                            ToolOutput::failure(
-                                ErrorCode::Internal,
-                                "tool returned an invalid ToolOutput",
-                            )
-                        }
+                let mut call =
+                    Box::pin(tool.call(prepared.call.arguments.clone(), prepared.ctx.clone()));
+                // Prefer a ready result over cancellation (same rule as commit vs cancel).
+                tokio::select! {
+                    biased;
+                    result = &mut call => match result {
+                        Ok(output) if output.validate().is_ok() => output,
+                        Ok(_) => ToolOutput::failure(
+                            ErrorCode::Internal,
+                            "tool returned an invalid ToolOutput",
+                        ),
+                        Err(error) => ToolOutput::failure(error.code, error.message),
+                    },
+                    _ = prepared.ctx.cancel.cancelled() => {
+                        ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
                     }
-                    Err(error) => ToolOutput::failure(error.code, error.message),
                 }
             }
             ToolKind::Host => {
-                let (tx, rx) = oneshot::channel();
+                let (tx, mut rx) = oneshot::channel();
                 {
                     let mut pending = state
                         .inner
@@ -1218,14 +1241,35 @@ async fn execute_prepared(
                         },
                     );
                 }
-                match rx.await {
-                    Ok(output) => output,
-                    Err(_) => {
-                        return Err(if state.cancel.is_cancelled() {
-                            AxiomError::cancelled("cancelled")
-                        } else {
-                            AxiomError::not_found("tool invocation is no longer active")
-                        });
+                // Prefer an already-submitted result over cancellation.
+                tokio::select! {
+                    biased;
+                    res = &mut rx => match res {
+                        Ok(output) => output,
+                        Err(_) => {
+                            // Removing the pending entry closes the sender: a per-invocation
+                            // cancel drops it from `cancel_invocation`, while turn cleanup drops
+                            // it only when the turn itself is being torn down.
+                            if state.cancel.is_cancelled() {
+                                return Err(AxiomError::cancelled("cancelled"));
+                            }
+                            if prepared.ctx.cancel.is_cancelled() {
+                                ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                            } else {
+                                return Err(AxiomError::not_found(
+                                    "tool invocation is no longer active",
+                                ));
+                            }
+                        }
+                    },
+                    _ = prepared.ctx.cancel.cancelled() => {
+                        state
+                            .inner
+                            .pending_invocations
+                            .lock()
+                            .unwrap_or_else(|e| e.into_inner())
+                            .remove(&invocation_id);
+                        ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
                     }
                 }
             }

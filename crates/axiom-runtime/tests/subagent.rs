@@ -1008,3 +1008,86 @@ async fn child_max_iterations_fails_with_subagent_max_iterations() {
         "child stops at its inherited iteration cap"
     );
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_subagent_invocation_cancels_child_only() {
+    let gate = Gate::new();
+    let child_started = Arc::new(AtomicUsize::new(0));
+    let provider = Arc::new(GateProvider {
+        id: "p".into(),
+        gate: gate.clone(),
+        child_started: child_started.clone(),
+    });
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider).unwrap();
+    let mut prof = profile("p", "parent");
+    prof.tools = Some(vec!["axiom_spawn_subagent".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    session.submit(TurnInput { text: "go".into() }).unwrap();
+    let (mut events, started) = pump
+        .next_where(Duration::from_secs(3), |e| {
+            matches!(e.kind, EventKind::SubagentStarted(_))
+        })
+        .await;
+    let (invocation_id, child_sid) = match &started.kind {
+        EventKind::SubagentStarted(d) => (d.invocation_id, d.child_session_id),
+        _ => unreachable!(),
+    };
+    let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
+    while child_started.load(Ordering::SeqCst) < 1 {
+        assert!(tokio::time::Instant::now() < deadline);
+        tokio::time::sleep(Duration::from_millis(5)).await;
+    }
+    session.cancel_invocation(invocation_id).unwrap();
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        let done = is_terminal(&event);
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    assert!(events.iter().any(|e| matches!(
+        &e.kind,
+        EventKind::SubagentFinished(d)
+            if d.invocation_id == invocation_id && d.status == SubagentFinishedStatus::Cancelled
+    )));
+    assert!(events.iter().any(|e| matches!(
+        &e.kind,
+        EventKind::ToolCompleted(d)
+            if d.invocation_id == invocation_id
+                && d.output.is_error
+                && d.output.error.as_ref().unwrap().code == ErrorCode::Cancelled
+    )));
+    assert!(
+        matches!(events.last().unwrap().kind, EventKind::TurnCompleted(_)),
+        "parent turn continues and completes"
+    );
+    assert_eq!(session.export_messages().last().unwrap().text(), "done");
+    let child = runtime.session(child_sid).unwrap();
+    let mut child_stream = child.subscribe(0).unwrap();
+    let mut child_terminal = None;
+    loop {
+        let batch = tokio::time::timeout(Duration::from_secs(3), child_stream.next_batch())
+            .await
+            .unwrap()
+            .unwrap();
+        let mut done = false;
+        for event in batch {
+            if is_terminal(&event) {
+                child_terminal = Some(event);
+                done = true;
+                break;
+            }
+        }
+        if done {
+            break;
+        }
+    }
+    assert!(matches!(
+        child_terminal.unwrap().kind,
+        EventKind::TurnCancelled(_)
+    ));
+}

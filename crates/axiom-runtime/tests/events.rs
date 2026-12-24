@@ -612,3 +612,28 @@ async fn eviction_never_drops_events_an_unconsumed_cursor_still_needs() {
     let mut replay = session.subscribe(final_seq).unwrap();
     assert!(replay.poll(Duration::ZERO).unwrap().is_none());
 }
+
+#[test]
+fn tool_progress_event_round_trips() {
+    let sid = axiom_core::SessionId::new(1).unwrap();
+    let tid = axiom_core::TurnId::new(2).unwrap();
+    let iid = axiom_core::InvocationId::new(3).unwrap();
+    let event = axiom_core::Event::new(
+        4,
+        sid,
+        Some(tid),
+        axiom_core::EventKind::ToolProgress(axiom_core::event::ToolProgressData {
+            invocation_id: iid,
+            tool_call_id: "call_1".into(),
+            delta: "step".into(),
+        }),
+        1_700_000_000_000,
+    );
+    let value = serde_json::to_value(&event).unwrap();
+    assert_eq!(value["type"], "tool.progress");
+    assert_eq!(value["data"]["invocation_id"], 3);
+    assert_eq!(value["data"]["tool_call_id"], "call_1");
+    assert_eq!(value["data"]["delta"], "step");
+    let round: axiom_core::Event = serde_json::from_value(value).unwrap();
+    assert_eq!(round, event);
+}

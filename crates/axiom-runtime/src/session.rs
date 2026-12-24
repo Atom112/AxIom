@@ -179,6 +179,24 @@ impl Session {
         Err(AxiomError::not_found("turn not found"))
     }
 
+    /// Cancels one active tool invocation without cancelling the turn.
+    ///
+    /// Unknown, completed, or other-session invocations return `not_found`.
+    pub fn cancel_invocation(&self, invocation_id: InvocationId) -> Result<()> {
+        let runtime = self
+            .state
+            .runtime
+            .upgrade()
+            .ok_or_else(|| AxiomError::invalid_state("runtime is no longer available"))?;
+        {
+            let st = self.state.inner.lock().unwrap_or_else(|e| e.into_inner());
+            if st.deleted {
+                return Err(AxiomError::not_found("invocation not found"));
+            }
+        }
+        crate::runtime::cancel_invocation_inner(&runtime, self.state.id, invocation_id)
+    }
+
     /// Sets or clears the temporary session-level system context.
     ///
     /// The context is injected into requests as a system message for turns that start after this

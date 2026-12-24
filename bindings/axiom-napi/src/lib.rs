@@ -265,6 +265,21 @@ impl NativeRuntime {
     }
 
     #[napi]
+    pub fn cancel_invocation(
+        &self,
+        env: Env,
+        session_id: f64,
+        invocation_id: f64,
+    ) -> NapiResult<()> {
+        let session_id = map_err(&env, safe_id(session_id, "session_id"))?;
+        let session_id = map_err(&env, SessionId::new(session_id))?;
+        let invocation_id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
+        let invocation_id = map_err(&env, InvocationId::new(invocation_id))?;
+        let session = map_err(&env, self.runtime.session(session_id))?;
+        map_err(&env, session.cancel_invocation(invocation_id))
+    }
+
+    #[napi]
     pub fn export_messages(&self, env: Env, session_id: f64) -> NapiResult<JsonValue> {
         let session_id = map_err(&env, safe_id(session_id, "session_id"))?;
         let session_id = map_err(&env, SessionId::new(session_id))?;
@@ -529,6 +544,13 @@ impl NativeRuntime {
         let id = map_err(&env, InvocationId::new(id))?;
         let output: ToolOutput = map_err(&env, parse_into(output, "ToolOutput"))?;
         map_err(&env, self.runtime.complete_tool(id, output))
+    }
+
+    #[napi]
+    pub fn tool_progress(&self, env: Env, invocation_id: f64, delta: String) -> NapiResult<()> {
+        let id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
+        let id = map_err(&env, InvocationId::new(id))?;
+        map_err(&env, self.runtime.tool_progress(id, &delta))
     }
 
     #[napi]

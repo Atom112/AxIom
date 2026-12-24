@@ -529,6 +529,55 @@
         {
           "properties": {
             "data": {
+              "$ref": "#/$defs/ToolProgressData"
+            },
+            "schema_version": {
+              "const": 1
+            },
+            "seq": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "session_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "ts_ms": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "turn_id": {
+              "oneOf": [
+                {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "tool.progress"
+            }
+          },
+          "required": [
+            "schema_version",
+            "seq",
+            "session_id",
+            "turn_id",
+            "ts_ms",
+            "type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
               "$ref": "#/$defs/ToolCompletedData"
             },
             "schema_version": {
@@ -1367,6 +1416,28 @@
         "tool_call_id",
         "tool_name",
         "arguments"
+      ],
+      "type": "object"
+    },
+    "ToolProgressData": {
+      "description": "Data for `tool.progress`.",
+      "properties": {
+        "delta": {
+          "type": "string"
+        },
+        "invocation_id": {
+          "maximum": 9007199254740991,
+          "minimum": 1,
+          "type": "integer"
+        },
+        "tool_call_id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "invocation_id",
+        "tool_call_id",
+        "delta"
       ],
       "type": "object"
     },

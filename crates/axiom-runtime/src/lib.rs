@@ -11,6 +11,7 @@ mod extensions;
 pub mod host;
 mod invocation;
 mod iteration;
+mod progress;
 mod runtime;
 mod session;
 mod store;
