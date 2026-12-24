@@ -19,6 +19,14 @@ static QJsonObject permissionDeniedOutput(const QString& message) {
     return output;
 }
 
+static QJsonObject denyResponse(const QString& message) {
+    QJsonObject result;
+    result.insert(QStringLiteral("output"), permissionDeniedOutput(message));
+    QJsonObject response;
+    response.insert(QStringLiteral("result"), result);
+    return response;
+}
+
 static QJsonObject invokeHandlerOutput(const std::function<QJsonValue(const QJsonObject&)>& handler,
                                        const QJsonObject& args) {
     QJsonObject output;
@@ -99,7 +107,15 @@ private:
 };
 
 AxiomClient::AxiomClient(std::unique_ptr<axiom::Runtime> runtime, QObject* parent)
-    : QObject(parent), runtime_(std::move(runtime)) {}
+    : QObject(parent), runtime_(std::move(runtime)) {
+    if (runtime_) {
+        auto hook = runtime_->hook_register(
+            "{\"kind\":\"on_tool_call\",\"approval_policy\":{\"auto_allow\":[\"read\"]}}");
+        if (hook.is_ok()) {
+            approval_hook_id_ = *hook;
+        }
+    }
+}
 
 AxiomClient::~AxiomClient() {
     // Final teardown: request all workers to stop, join background shutdown, then release.
@@ -138,6 +154,10 @@ AxiomClient::~AxiomClient() {
     streams_.clear();
     retiring_workers_.clear();
     shutting_workers_.clear();
+    if (runtime_ && approval_hook_id_) {
+        (void)runtime_->hook_unregister(*approval_hook_id_);
+        approval_hook_id_.reset();
+    }
     runtime_.reset();
 }
 
@@ -170,12 +190,44 @@ axiom::Result<void> AxiomClient::registerAction(
     if (!handler) {
         return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_ARGUMENT, "action handler is required");
     }
-    auto registered = registerHostTool(tool_spec_json);
+    if (!runtime_) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    const QString risk_text = risk == ActionRisk::Read
+                                  ? QStringLiteral("read")
+                                  : (risk == ActionRisk::Destructive ? QStringLiteral("destructive")
+                                                                     : QStringLiteral("write"));
+    QJsonObject action;
+    action.insert(QStringLiteral("tool"), spec);
+    action.insert(QStringLiteral("title"), title);
+    action.insert(QStringLiteral("risk"), risk_text);
+    const std::string action_json =
+        QJsonDocument(action).toJson(QJsonDocument::Compact).toStdString();
+    auto registered = runtime_->action_register(action_json);
     if (!registered.is_ok()) return registered;
     const QString name = name_value.toString();
     std::lock_guard<std::mutex> lock(handlers_mutex_);
-    actions_[name] = ActionEntry{title, risk, std::move(handler)};
+    actions_[name] = std::move(handler);
     return axiom::Result<void>::ok();
+}
+
+axiom::Result<quint64> AxiomClient::registerHook(const QString& config_json) {
+    if (!runtime_) return axiom::Result<quint64>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    return runtime_->hook_register(config_json.toStdString());
+}
+
+axiom::Result<void> AxiomClient::unregisterHook(quint64 hook_id) {
+    if (!runtime_) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    return runtime_->hook_unregister(static_cast<uint64_t>(hook_id));
+}
+
+axiom::Result<void> AxiomClient::respondHook(quint64 request_id, const QJsonObject& response) {
+    if (!runtime_) return axiom::Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime missing");
+    {
+        std::lock_guard<std::mutex> lock(approvals_mutex_);
+        pending_approvals_.erase(request_id);
+    }
+    const std::string json =
+        QJsonDocument(response).toJson(QJsonDocument::Compact).toStdString();
+    return runtime_->hook_respond(static_cast<uint64_t>(request_id), json);
 }
 
 void AxiomClient::setInteractiveApproval(bool enabled) {
@@ -188,62 +240,66 @@ void AxiomClient::resolveApproval(quint64 invocation_id, bool allow) {
 }
 
 void AxiomClient::resolvePendingApproval(quint64 invocation_id, bool allow) {
-    std::shared_ptr<PendingApproval> pending;
+    quint64 request_id = 0;
     {
         std::lock_guard<std::mutex> lock(approvals_mutex_);
-        auto it = pending_approvals_.find(invocation_id);
-        if (it == pending_approvals_.end()) return;
-        pending = it->second;
-        pending_approvals_.erase(it);
+        for (const auto& kv : pending_approvals_) {
+            if (kv.second.invocation_id == invocation_id) {
+                request_id = kv.first;
+                break;
+            }
+        }
     }
-    {
-        std::lock_guard<std::mutex> lock(pending->m);
-        pending->decided = true;
-        pending->allow = allow;
+    if (request_id == 0) return;
+    QJsonObject response;
+    if (allow) {
+        response.insert(QStringLiteral("result"), QJsonObject{});
+    } else {
+        response = denyResponse(QStringLiteral("denied by user"));
     }
-    pending->cv.notify_all();
+    (void)respondHook(request_id, response);
 }
 
 void AxiomClient::denyApprovalsForSession(quint64 session_id, std::optional<quint64> turn_id) {
-    std::vector<std::shared_ptr<PendingApproval>> targets;
+    std::vector<quint64> targets;
     {
         std::lock_guard<std::mutex> lock(approvals_mutex_);
         for (auto it = pending_approvals_.begin(); it != pending_approvals_.end();) {
             const auto& pending = it->second;
-            const bool matches_session = pending->session_id == session_id;
-            const bool matches_turn = !turn_id.has_value() || pending->turn_id == *turn_id;
+            const bool matches_session = pending.session_id == session_id;
+            const bool matches_turn = !turn_id.has_value() || pending.turn_id == *turn_id;
             if (matches_session && matches_turn) {
-                targets.push_back(pending);
+                targets.push_back(it->first);
                 it = pending_approvals_.erase(it);
             } else {
                 ++it;
             }
         }
     }
-    for (auto& pending : targets) {
-        {
-            std::lock_guard<std::mutex> lock(pending->m);
-            pending->decided = true;
-            pending->allow = false;
+    const QJsonObject response = denyResponse(QStringLiteral("denied by user"));
+    for (quint64 request_id : targets) {
+        if (runtime_) {
+            const std::string json =
+                QJsonDocument(response).toJson(QJsonDocument::Compact).toStdString();
+            (void)runtime_->hook_respond(static_cast<uint64_t>(request_id), json);
         }
-        pending->cv.notify_all();
     }
 }
 
 void AxiomClient::denyAllApprovals() {
-    std::vector<std::shared_ptr<PendingApproval>> targets;
+    std::vector<quint64> targets;
     {
         std::lock_guard<std::mutex> lock(approvals_mutex_);
-        for (auto& kv : pending_approvals_) targets.push_back(kv.second);
+        for (const auto& kv : pending_approvals_) targets.push_back(kv.first);
         pending_approvals_.clear();
     }
-    for (auto& pending : targets) {
-        {
-            std::lock_guard<std::mutex> lock(pending->m);
-            pending->decided = true;
-            pending->allow = false;
+    const QJsonObject response = denyResponse(QStringLiteral("denied by user"));
+    for (quint64 request_id : targets) {
+        if (runtime_) {
+            const std::string json =
+                QJsonDocument(response).toJson(QJsonDocument::Compact).toStdString();
+            (void)runtime_->hook_respond(static_cast<uint64_t>(request_id), json);
         }
-        pending->cv.notify_all();
     }
 }
 
@@ -392,92 +448,18 @@ void AxiomClient::onWorkerFinished(quint64 session_id, StreamWorker* worker) {
 void AxiomClient::handleToolInvocation(quint64 session_id, quint64 turn_id, quint64 invocation,
                                        const QString& name, const QJsonObject& args) {
     std::function<QJsonValue(const QJsonObject&)> handler;
-    bool is_action = false;
-    ActionRisk risk = ActionRisk::Write;
-    QString title;
     {
         std::lock_guard<std::mutex> lock(handlers_mutex_);
         auto action_it = actions_.find(name);
         if (action_it != actions_.end()) {
-            is_action = true;
-            handler = action_it->second.handler;
-            risk = action_it->second.risk;
-            title = action_it->second.title;
+            handler = action_it->second;
         } else {
             auto it = handlers_.find(name);
             if (it != handlers_.end()) handler = it->second;
         }
     }
-    if (!is_action) {
-        if (!handler) {
-            emit toolRequested(invocation, name, args);
-            return;
-        }
-        QPointer<AxiomClient> self(this);
-        handler_pool_.start([self, invocation, handler, args]() {
-            AxiomClient* client = self.data();
-            if (client) {
-                client->completeToolFromPool(invocation, invokeHandlerOutput(handler, args));
-            }
-        });
-        return;
-    }
     if (!handler) {
-        completeToolFromPool(invocation, permissionDeniedOutput(QStringLiteral("denied by user")));
-        return;
-    }
-    if (risk != ActionRisk::Read) {
-        bool interactive = false;
-        {
-            std::lock_guard<std::mutex> lock(approvals_mutex_);
-            interactive = interactive_approval_;
-        }
-        if (!interactive) {
-            completeToolFromPool(invocation,
-                                 permissionDeniedOutput(QStringLiteral("approval required")));
-            return;
-        }
-        auto pending = std::make_shared<PendingApproval>();
-        pending->session_id = session_id;
-        pending->turn_id = turn_id;
-        {
-            std::lock_guard<std::mutex> lock(approvals_mutex_);
-            pending_approvals_[invocation] = pending;
-        }
-        const QString display_title = title.isEmpty() ? name : title;
-        const QString risk_text = risk == ActionRisk::Destructive
-                                      ? QStringLiteral("destructive")
-                                      : QStringLiteral("write");
-        QPointer<AxiomClient> self(this);
-        handler_pool_.start([self, session_id, invocation, name, display_title, risk_text, args,
-                             handler, pending]() {
-            AxiomClient* client = self.data();
-            if (!client) return;
-            QMetaObject::invokeMethod(
-                client,
-                [client, session_id, invocation, name, display_title, risk_text, args]() {
-                    emit client->approvalRequested(session_id, invocation, name, display_title,
-                                                   risk_text, args);
-                },
-                Qt::QueuedConnection);
-            std::unique_lock<std::mutex> lock(pending->m);
-            pending->cv.wait(lock, [&]() { return pending->decided; });
-            const bool allow = pending->allow;
-            lock.unlock();
-            {
-                std::lock_guard<std::mutex> guard(client->approvals_mutex_);
-                auto it = client->pending_approvals_.find(invocation);
-                if (it != client->pending_approvals_.end() && it->second == pending) {
-                    client->pending_approvals_.erase(it);
-                }
-            }
-            if (!allow) {
-                client->completeToolFromPool(
-                    invocation, permissionDeniedOutput(QStringLiteral("denied by user")));
-                return;
-            }
-            client->completeToolFromPool(invocation, invokeHandlerOutput(handler, args));
-        });
+        emit toolRequested(invocation, name, args);
         return;
     }
     QPointer<AxiomClient> self(this);
@@ -489,7 +471,52 @@ void AxiomClient::handleToolInvocation(quint64 session_id, quint64 turn_id, quin
     });
 }
 
+void AxiomClient::handleHookRequest(const QJsonObject& event_obj, const QJsonObject& data) {
+    const quint64 request_id =
+        static_cast<quint64>(data.value(QStringLiteral("request_id")).toDouble());
+    const QString kind = data.value(QStringLiteral("kind")).toString();
+    const QJsonObject payload = data.value(QStringLiteral("payload")).toObject();
+    if (kind == QStringLiteral("on_tool_call") && payload.contains(QStringLiteral("approval"))) {
+        const QJsonObject approval = payload.value(QStringLiteral("approval")).toObject();
+        const QJsonObject call = payload.value(QStringLiteral("call")).toObject();
+        const quint64 session_id =
+            static_cast<quint64>(event_obj.value(QStringLiteral("session_id")).toDouble());
+        const quint64 turn_id =
+            static_cast<quint64>(event_obj.value(QStringLiteral("turn_id")).toDouble(0));
+        const quint64 invocation =
+            static_cast<quint64>(payload.value(QStringLiteral("invocation_id")).toDouble());
+        const QString tool_name = call.value(QStringLiteral("name")).toString();
+        const QString title = approval.value(QStringLiteral("title")).toString();
+        const QString risk = approval.value(QStringLiteral("risk")).toString();
+        const QJsonObject args = call.value(QStringLiteral("arguments")).toObject();
+        bool interactive = false;
+        {
+            std::lock_guard<std::mutex> lock(approvals_mutex_);
+            interactive = interactive_approval_;
+        }
+        if (!interactive) {
+            (void)respondHook(request_id,
+                              denyResponse(QStringLiteral("approval required")));
+            return;
+        }
+        {
+            std::lock_guard<std::mutex> lock(approvals_mutex_);
+            PendingApproval pending;
+            pending.request_id = request_id;
+            pending.session_id = session_id;
+            pending.turn_id = turn_id;
+            pending.invocation_id = invocation;
+            pending_approvals_[request_id] = pending;
+        }
+        emit hookRequested(request_id, kind, payload);
+        emit approvalRequested(session_id, invocation, tool_name, title, risk, args);
+        return;
+    }
+    emit hookRequested(request_id, kind, payload);
+}
+
 void AxiomClient::onBatch(quint64 session_id, const QString& batch_json, StreamWorker* worker) {
+    (void)session_id;
     const QJsonDocument doc = QJsonDocument::fromJson(batch_json.toUtf8());
     const QJsonArray events = doc.array();
     for (const QJsonValue& value : events) {
@@ -507,6 +534,9 @@ void AxiomClient::onBatch(quint64 session_id, const QString& batch_json, StreamW
             const quint64 event_turn_id =
                 static_cast<quint64>(event_obj.value(QStringLiteral("turn_id")).toDouble(0));
             handleToolInvocation(event_session_id, event_turn_id, invocation, name, args);
+        } else if (type == QStringLiteral("hook.request") && !shutting_down_) {
+            const QJsonObject data = event_obj.value(QStringLiteral("data")).toObject();
+            handleHookRequest(event_obj, data);
         }
     }
     if (worker) worker->ack();
@@ -550,6 +580,10 @@ void AxiomClient::shutdown() {
                     if (!client) return;
                     // All worker threads and handler-pool tasks have finished; release the runtime
                     // before notifying the host that teardown is complete.
+                    if (client->runtime_ && client->approval_hook_id_) {
+                        (void)client->runtime_->hook_unregister(*client->approval_hook_id_);
+                        client->approval_hook_id_.reset();
+                    }
                     client->runtime_.reset();
                     emit client->closed();
                 },
