@@ -20,7 +20,7 @@ async function runSmoke() {
       profile: {
         provider_id: 'script',
         model: 'fixture',
-        tools: ['echo', 'rust_echo', 'axiom_spawn_subagent'],
+        tools: ['echo', 'rust_echo', 'slow', 'axiom_spawn_subagent'],
       },
     },
   });
@@ -33,6 +33,13 @@ async function runSmoke() {
   let completedChild = false;
   let frontendToolCalls = 0;
   let rustToolResult = null;
+  let slowProgressSeen = false;
+  let slowProgressBeforeCompleted = false;
+  let slowCompleted = null;
+  let slowCancelError = null;
+  let verifying = false;
+  let resolveSlowProgress = null;
+  const slowProgressArrived = new Promise((resolve) => { resolveSlowProgress = resolve; });
   const subscribed = new Set();
   const channels = new Map();
 
@@ -67,10 +74,31 @@ async function runSmoke() {
   const handleEvent = async (sessionId, event) => {
     if (event.type === 'tool.invocation_requested') {
       if (event.data.tool_name === 'echo') await completeFrontendTool(event.data);
+      if (event.data.tool_name === 'slow') {
+        const invocationId = event.data.invocation_id;
+        // Report progress, wait until the tool.progress event is delivered, then cancel only this
+        // invocation; the turn continues and the model sees the cancelled tool result.
+        await invoke('axiom_tool_progress', { invocationId, delta: 'halfway' });
+        await slowProgressArrived;
+        await invoke('axiom_cancel_invocation', { sessionId: rootId, invocationId });
+      }
+    }
+    if (event.type === 'tool.progress' && event.data.tool_call_id === 'call_slow') {
+      if (event.data.delta === 'halfway') {
+        slowProgressSeen = true;
+        if (slowCompleted === null) slowProgressBeforeCompleted = true;
+        resolveSlowProgress();
+      }
     }
     if (event.type === 'tool.completed') {
       if (event.data.tool_call_id === 'call_rust') {
         rustToolResult = event.data.result;
+      }
+      if (event.data.tool_call_id === 'call_slow') {
+        slowCompleted = event.data;
+        if (event.data.is_error !== true || !event.data.error || event.data.error.code !== 'cancelled') {
+          slowCancelError = event.data;
+        }
       }
     }
     if (event.type === 'subagent.started' && event.data && event.data.child_session_id) {
@@ -97,18 +125,61 @@ async function runSmoke() {
       }
     }
     if (completedRoot && completedChild) {
-      if (childId === null) throw new Error('child session never started');
-      if (frontendToolCalls !== 2) throw new Error(`expected two frontend tool calls, got ${frontendToolCalls}`);
-      if (rustToolResult !== 'rust-hi') throw new Error(`unexpected rust tool result ${rustToolResult}`);
-      if (!childDeltas.includes('child-ok')) throw new Error('child stream was not delivered separately');
-      if (rootEvents.some((ev) => ev.session_id !== rootId)) throw new Error('parent stream mirrored child events');
-      const messages = await invoke('axiom_export_messages', { sessionId: rootId });
-      log(`root messages ${messages.length}`);
-      for (const sid of Array.from(subscribed)) {
-        await invoke('axiom_unsubscribe', { sessionId: sid });
+      if (verifying) return;
+      verifying = true;
+      try {
+        if (childId === null) throw new Error('child session never started');
+        if (frontendToolCalls !== 2) throw new Error(`expected two frontend tool calls, got ${frontendToolCalls}`);
+        if (rustToolResult !== 'rust-hi') throw new Error(`unexpected rust tool result ${rustToolResult}`);
+        if (!childDeltas.includes('child-ok')) throw new Error('child stream was not delivered separately');
+        if (rootEvents.some((ev) => ev.session_id !== rootId)) throw new Error('parent stream mirrored child events');
+        if (!slowProgressSeen) throw new Error('slow tool.progress "halfway" was not observed');
+        if (!slowProgressBeforeCompleted) throw new Error('tool.progress did not precede slow tool completion');
+        if (!slowCompleted) throw new Error('slow tool.completed was not observed');
+        if (slowCancelError) throw new Error(`slow tool completed without cancelled error: ${JSON.stringify(slowCancelError)}`);
+        const messages = await invoke('axiom_export_messages', { sessionId: rootId });
+        log(`root messages ${messages.length}`);
+
+        // Restore round-trip: stop the root subscription, delete the idle session, restore the
+        // same ID from exported history, verify listing/export, then re-subscribe with a fresh
+        // channel and verify the exported history round-trips.
+        await invoke('axiom_unsubscribe', { sessionId: rootId });
+        subscribed.delete(rootId);
+        channels.delete(rootId);
+        await invoke('axiom_delete', { sessionId: rootId });
+        const restoredId = await invoke('axiom_restore', {
+          restoreJson: {
+            session_id: rootId,
+            profile: {
+              provider_id: 'script',
+              model: 'fixture',
+              tools: ['echo', 'rust_echo', 'slow', 'axiom_spawn_subagent'],
+            },
+            messages,
+          },
+        });
+        if (restoredId !== rootId) throw new Error(`restored session id ${restoredId} != ${rootId}`);
+        const infos = await invoke('axiom_list_sessions');
+        const restoredInfo = infos.find((info) => info.session_id === rootId);
+        if (!restoredInfo) throw new Error('restored session missing from list_sessions');
+        if (!restoredInfo.profile
+          || restoredInfo.profile.provider_id !== 'script'
+          || restoredInfo.profile.model !== 'fixture') {
+          throw new Error(`unexpected restored profile ${JSON.stringify(restoredInfo.profile)}`);
+        }
+        await subscribeSession(rootId);
+        const restoredMessages = await invoke('axiom_export_messages', { sessionId: rootId });
+        if (JSON.stringify(restoredMessages) !== JSON.stringify(messages)) {
+          throw new Error('restored messages differ from exported messages');
+        }
+        for (const sid of Array.from(subscribed)) {
+          await invoke('axiom_unsubscribe', { sessionId: sid });
+        }
+        statusEl.textContent = 'smoke ok';
+        await finish(0, null);
+      } catch (err) {
+        finishFailure(err);
       }
-      statusEl.textContent = 'smoke ok';
-      await finish(0, null);
     }
   };
 

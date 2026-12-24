@@ -119,6 +119,20 @@ async fn drive_bridge(runtime: Runtime, data: ProviderRequestData) {
                     id,
                     StreamChunk::ToolCallDelta {
                         index: 0,
+                        id: Some("call_slow".into()),
+                        name: Some("slow".into()),
+                        arguments_delta: json!({}).to_string(),
+                    },
+                )
+                .await;
+                finish = "tool_calls";
+            }
+            3 => {
+                let _ = emit(
+                    &runtime,
+                    id,
+                    StreamChunk::ToolCallDelta {
+                        index: 0,
                         id: Some("call_spawn".into()),
                         name: Some("axiom_spawn_subagent".into()),
                         arguments_delta: json!({"task":"child task"}).to_string(),
@@ -189,6 +203,17 @@ pub fn run() {
             }),
         })
         .expect("host tool");
+    runtime
+        .register_host_tool(ToolSpec {
+            name: "slow".into(),
+            description: "Frontend-controlled slow tool used to demo progress and cancellation".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        })
+        .expect("slow host tool");
     runtime.register_tool(Arc::new(RustEchoTool)).expect("rust tool");
 
     let state = AgentState::new(runtime);
@@ -208,6 +233,8 @@ pub fn run() {
             axiom_tauri::axiom_unsubscribe,
             axiom_tauri::axiom_cancel,
             axiom_tauri::axiom_complete_tool,
+            axiom_tauri::axiom_tool_progress,
+            axiom_tauri::axiom_cancel_invocation,
             axiom_tauri::axiom_hook_register,
             axiom_tauri::axiom_hook_unregister,
             axiom_tauri::axiom_hook_respond,
