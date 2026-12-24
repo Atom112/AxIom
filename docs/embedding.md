@@ -295,6 +295,17 @@ remain as aliases over the same path, and `setInteractiveApproval(false)` denies
 with `permission_denied` / `approval required`. Pending approvals are denied on cancel, unsubscribe,
 shutdown, and destruction.
 
+Session access: `restoreSession(restore_json)` wraps `axiom_session_restore` for a
+`{"session_id":..,"profile":..,"messages":[..]}` payload and returns the preserved session ID; it does
+not start a stream worker, so call `subscribe(session_id)` explicitly after restoring.
+`listSessionsInfo()` wraps `axiom_session_list_info` and returns its `{session_id, profile}` JSON array
+unchanged for the host to parse. `toolProgress(invocation_id, delta)` wraps `axiom_tool_progress` and
+returns `false` for unknown or completed invocations (`not_found`) or a full progress queue
+(`tool_progress_queue_full`; yield and resend the same delta). `cancelInvocation(session_id,
+invocation_id)` wraps `axiom_session_cancel_invocation`, cancelling only that active invocation while
+its turn continues; the invocation yields one cancelled `tool.completed` (`is_error: true`,
+`error.code: "cancelled"`) and any pending local approval for it is denied.
+
 Call `shutdown()` to request interruption of stream workers and wait for the handler pool; `closed()` is
 emitted after workers and pool tasks finish and the runtime is released. Wait for `closed()` (or join
 destruction) before destroying the client. The full host pattern is in

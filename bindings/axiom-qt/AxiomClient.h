@@ -52,7 +52,15 @@ public:
     axiom::Result<void> submit(quint64 session_id, const std::string& input_json,
                                quint64* out_turn_id);
     axiom::Result<void> cancel(quint64 session_id, quint64 turn_id);
+    /// Restores a session with a preserved ID from {"session_id","profile","messages"} JSON.
+    axiom::Result<quint64> restoreSession(const std::string& restore_json) const;
+    /// Lists {session_id, profile} entries as a JSON array string.
+    axiom::Result<std::string> listSessionsInfo() const;
     axiom::Result<std::string> exportMessages(quint64 session_id);
+    /// Emits one bounded tool.progress delta for an active invocation.
+    bool toolProgress(quint64 invocation_id, const QString& delta) const;
+    /// Cancels one active invocation without cancelling its turn.
+    axiom::Result<void> cancelInvocation(quint64 session_id, quint64 invocation_id) const;
     bool completeTool(quint64 invocation_id, const QJsonObject& output);
     bool providerEmit(quint64 request_id, const QJsonObject& chunk);
     bool providerComplete(quint64 request_id, const QJsonObject* error = nullptr);
@@ -111,8 +119,8 @@ private:
     std::mutex handlers_mutex_;
     std::map<QString, std::function<QJsonValue(const QJsonObject&)>> handlers_;
     std::map<QString, std::function<QJsonValue(const QJsonObject&)>> actions_;
-    std::map<quint64, PendingApproval> pending_approvals_;
-    std::mutex approvals_mutex_;
+    mutable std::map<quint64, PendingApproval> pending_approvals_;
+    mutable std::mutex approvals_mutex_;
     bool interactive_approval_ = false;
     QThreadPool handler_pool_;
     bool shutting_down_ = false;
