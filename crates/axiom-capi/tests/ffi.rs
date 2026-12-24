@@ -1440,3 +1440,137 @@ fn hook_queue_full_maps_to_turn_failed_over_c_abi() {
     axiom_stream_close(stream_b);
     axiom_runtime_free(runtime);
 }
+
+#[test]
+fn image_parts_pass_through_over_c_abi() {
+    let runtime = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+
+    let sentinel = "U0VOVElORUxfWFla";
+    let image = json!({
+        "type": "image",
+        "source": {"kind": "base64", "media_type": "image/png", "data": sentinel},
+        "detail": "auto"
+    });
+    let init_image = json!({
+        "type": "image",
+        "source": {"kind": "base64", "media_type": "image/png", "data": sentinel}
+    });
+    let config = json!({
+        "profile": {"provider_id": "script", "model": "fixture", "tools": []},
+        "initial_messages": [
+            {
+                "role": "user",
+                "content": [{"type": "text", "text": "init"}, init_image],
+                "tool_calls": []
+            },
+            {
+                "role": "assistant",
+                "content": [{"type": "text", "text": "ready"}],
+                "tool_calls": []
+            }
+        ]
+    });
+    let config = cs(&config.to_string());
+    let mut sid = 0u64;
+    assert_eq!(
+        axiom_session_create(runtime, config.as_ptr(), &mut sid),
+        0,
+        "session_create failed: {:?}",
+        last_error_text()
+    );
+    let stream = axiom_session_subscribe(runtime, sid, 0);
+    assert!(!stream.is_null());
+    let first = poll_event(stream, 500);
+    assert_eq!(first["type"], "session.created");
+    assert_eq!(first["schema_version"], 2);
+
+    let input = cs(&json!({
+        "text": "look",
+        "images": [image]
+    })
+    .to_string());
+    let mut turn_id = 0u64;
+    assert_eq!(
+        axiom_session_submit(runtime, sid, input.as_ptr(), &mut turn_id),
+        0,
+        "submit failed: {:?}",
+        last_error_text()
+    );
+
+    let mut provider_request = None;
+    let mut other_events = Vec::new();
+    for _ in 0..32 {
+        let event = poll_event(stream, 500);
+        if event["type"] == "provider.request" {
+            provider_request = Some(event);
+            break;
+        }
+        other_events.push(event);
+    }
+    let request_event = provider_request.expect("provider.request event");
+    let request = &request_event["data"]["request"];
+    assert_eq!(request["messages"][0]["content"][1], init_image);
+    assert_eq!(
+        request["messages"][2]["content"],
+        json!([{"type": "text", "text": "look"}, image])
+    );
+    let req_id = request_event["data"]["request_id"].as_u64().unwrap();
+    assert_eq!(
+        emit(
+            runtime,
+            req_id,
+            json!({"type": "text_delta", "delta": "ok"})
+        ),
+        0
+    );
+    assert_eq!(emit(runtime, req_id, json!({"type": "finish", "reason": "stop"})), 0);
+    assert_eq!(complete_ok(runtime, req_id), 0);
+
+    let mut terminal = None;
+    for _ in 0..32 {
+        let event = poll_event(stream, 500);
+        if matches!(
+            event["type"].as_str(),
+            Some("turn.completed" | "turn.failed" | "turn.cancelled")
+        ) {
+            terminal = Some(event);
+            break;
+        }
+        other_events.push(event);
+    }
+    let terminal = terminal.expect("terminal event");
+    assert_eq!(terminal["type"], "turn.completed", "{terminal}");
+    assert!(!terminal.to_string().contains(sentinel));
+    for event in &other_events {
+        assert!(
+            !event.to_string().contains(sentinel),
+            "image bytes leaked into event {event}"
+        );
+    }
+
+    let mut exported_ptr: *mut c_char = ptr::null_mut();
+    assert_eq!(
+        axiom_session_export_messages(runtime, sid, &mut exported_ptr),
+        0
+    );
+    let exported_text = unsafe { text_of(exported_ptr) };
+    axiom_string_free(exported_ptr);
+    let exported: Value = serde_json::from_str(&exported_text).unwrap();
+    let messages = exported.as_array().unwrap();
+    assert_eq!(messages.len(), 4);
+    assert_eq!(messages[0]["content"][1], init_image);
+    assert_eq!(
+        messages[2]["content"],
+        json!([{"type": "text", "text": "look"}, image])
+    );
+    assert_eq!(
+        messages[3]["content"],
+        json!([{"type": "text", "text": "ok"}])
+    );
+
+    axiom_stream_close(stream);
+    axiom_runtime_free(runtime);
+}
