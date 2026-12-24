@@ -1,0 +1,8 @@
+data: {"id":"chatcmpl-img","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"role":"assistant","content":"synthetic"},"finish_reason":null}]}
+
+data: {"id":"chatcmpl-img","object":"chat.completion.chunk","choices":[{"index":0,"delta":{"content":" image reply"},"finish_reason":"stop"}]}
+
+data: {"id":"chatcmpl-img","object":"chat.completion.chunk","choices":[]}
+
+data: [DONE]
+

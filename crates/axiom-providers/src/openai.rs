@@ -7,8 +7,8 @@ use async_stream::try_stream;
 use async_trait::async_trait;
 use axiom_core::config::{ProviderConfig, validate_provider_config};
 use axiom_core::{
-    AxiomError, ChatRequest, ChunkStream, FinishReason, Message, Provider, ProviderError, Role,
-    StreamChunk, Usage,
+    AxiomError, ChatRequest, ChunkStream, ContentPart, FinishReason, ImageSource, Message,
+    Provider, ProviderError, Role, StreamChunk, Usage,
 };
 use futures::StreamExt;
 use serde_json::{Map, Value, json};
@@ -102,6 +102,28 @@ impl OpenAiCompatible {
 fn openai_message(msg: &Message) -> Value {
     match msg.role {
         Role::System => json!({ "role": "system", "content": msg.text() }),
+        Role::User if msg.has_image() => {
+            let content: Vec<Value> = msg
+                .content
+                .iter()
+                .map(|part| match part {
+                    ContentPart::Text { text } => json!({ "type": "text", "text": text }),
+                    ContentPart::Image { source, detail } => {
+                        let ImageSource::Base64 { media_type, data } = source;
+                        let mut image_url = Map::new();
+                        image_url.insert(
+                            "url".into(),
+                            Value::String(format!("data:{media_type};base64,{data}")),
+                        );
+                        if let Some(detail) = detail {
+                            image_url.insert("detail".into(), Value::String(detail.as_str().into()));
+                        }
+                        json!({ "type": "image_url", "image_url": Value::Object(image_url) })
+                    }
+                })
+                .collect();
+            json!({ "role": "user", "content": content })
+        }
         Role::User => json!({ "role": "user", "content": msg.text() }),
         Role::Assistant => {
             let mut out = Map::new();

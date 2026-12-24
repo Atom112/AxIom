@@ -6,8 +6,9 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use axiom_core::{
-    ChatRequest, FinishReason, GenerationParams, Message, ProviderConfig, ProviderError,
-    ProviderKind, RetryConfig, Role, StreamChunk, ToolCall, ToolOutput, ToolSpec, Usage,
+    ChatRequest, ContentPart, FinishReason, GenerationParams, ImageDetail, ImageSource, Message,
+    ProviderConfig, ProviderError, ProviderKind, RetryConfig, Role, StreamChunk, ToolCall,
+    ToolOutput, ToolSpec, Usage,
 };
 use axiom_providers::sse::SseDecoder;
 use axiom_providers::{Anthropic, OpenAiCompatible, RetryPolicy, build_provider};
@@ -18,6 +19,8 @@ use tokio::net::TcpListener;
 use tokio_util::sync::CancellationToken;
 
 const OPENAI_TEXT: &[u8] = include_bytes!("fixtures/openai_text.sse");
+const OPENAI_IMAGE_INPUT: &[u8] = include_bytes!("fixtures/openai_image_input.sse");
+const ANTHROPIC_IMAGE_INPUT: &[u8] = include_bytes!("fixtures/anthropic_image_input.sse");
 const OPENAI_TOOL: &[u8] = include_bytes!("fixtures/openai_tool_interleaved.sse");
 const OPENAI_TRUNCATED: &[u8] = include_bytes!("fixtures/openai_truncated.sse");
 const OPENAI_MALFORMED: &[u8] = include_bytes!("fixtures/openai_malformed.sse");
@@ -1129,5 +1132,333 @@ fn build_provider_validates_configuration() {
     assert_eq!(
         build_provider(bad_oai).err().unwrap().code,
         axiom_core::ErrorCode::InvalidArgument
+    );
+}
+
+const TINY_PNG_B64: &str =
+    "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAYAAAAfFcSJAAAADUlEQVR42mP8z8BQDwAEhQGAhKmMIQAAAABJRU5ErkJggg==";
+
+fn image_message(parts: Vec<ContentPart>) -> Message {
+    Message {
+        role: Role::User,
+        content: parts,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    }
+}
+
+fn image_part(media_type: &str, data: &str, detail: Option<ImageDetail>) -> ContentPart {
+    ContentPart::Image {
+        source: ImageSource::Base64 {
+            media_type: media_type.into(),
+            data: data.into(),
+        },
+        detail,
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn openai_image_input_request_mapping_and_chunking() {
+    let server = start_server(vec![
+        ResponseSpec::ok(OPENAI_IMAGE_INPUT),
+        ResponseSpec::ok_chunks(OPENAI_IMAGE_INPUT, 1),
+        ResponseSpec::ok_chunks(OPENAI_IMAGE_INPUT, 5),
+        ResponseSpec::status(400, vec![]),
+    ])
+    .await;
+    let provider = build_provider(openai_config(server.addr)).unwrap();
+    let mut req = chat_request("gpt-test");
+    req.messages.push(image_message(vec![
+        ContentPart::text("describe this"),
+        image_part("image/png", TINY_PNG_B64, Some(ImageDetail::Low)),
+        image_part("image/webp", "AAAA", None),
+    ]));
+    let expected_chunks = vec![
+        StreamChunk::TextDelta {
+            delta: "synthetic".into(),
+        },
+        StreamChunk::TextDelta {
+            delta: " image reply".into(),
+        },
+        StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: 0,
+                output_tokens: 0,
+            },
+        },
+        StreamChunk::Finish {
+            reason: FinishReason::Stop,
+        },
+    ];
+    for _ in 0..3 {
+        let chunks = collect_chunks(
+            provider.clone(),
+            req.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(chunks, expected_chunks);
+    }
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 3);
+    for request in &requests {
+        let body = &request.body;
+        // Text-only messages stay plain string content, byte-identical to v1 output.
+        assert_eq!(body["messages"][0]["content"], "system rules");
+        assert_eq!(body["messages"][1]["content"], "hello");
+        assert!(body["messages"][1]["content"].is_string());
+        // Image-bearing user message maps to an ordered content array.
+        assert_eq!(
+            body["messages"][2]["content"],
+            json!([
+                { "type": "text", "text": "describe this" },
+                {
+                    "type": "image_url",
+                    "image_url": {
+                        "url": format!("data:image/png;base64,{TINY_PNG_B64}"),
+                        "detail": "low"
+                    }
+                },
+                {
+                    "type": "image_url",
+                    "image_url": { "url": "data:image/webp;base64,AAAA" }
+                }
+            ])
+        );
+        assert_eq!(body["messages"][2]["role"], "user");
+    }
+
+    // Upstream rejection maps to provider_error and never retries/rewrites as text.
+    let err = collect_chunks(provider.clone(), req.clone(), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, Some(400));
+    assert_eq!(
+        serde_json::to_value(&err).unwrap()["code"],
+        json!("provider_error")
+    );
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4, "no retry after rejection");
+    assert!(
+        requests[3].body.to_string().contains("image_url"),
+        "rejected request must keep image parts"
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_image_input_request_mapping_chunking_and_merge() {
+    let server = start_server(vec![
+        ResponseSpec::ok(ANTHROPIC_IMAGE_INPUT),
+        ResponseSpec::ok(ANTHROPIC_IMAGE_INPUT),
+        ResponseSpec::ok_chunks(ANTHROPIC_IMAGE_INPUT, 1),
+        ResponseSpec::ok_chunks(ANTHROPIC_IMAGE_INPUT, 5),
+        ResponseSpec::status(400, vec![]),
+    ])
+    .await;
+    let provider = build_provider(anthropic_config(server.addr, None)).unwrap();
+
+    // Text-only user message keeps the single text block shape.
+    let text_only = chat_request("claude-test");
+    collect_chunks(provider.clone(), text_only, CancellationToken::new())
+        .await
+        .unwrap();
+    {
+        let requests = server.requests.lock().unwrap().clone();
+        let body = &requests[0].body;
+        assert_eq!(
+            body["messages"],
+            json!([{ "role": "user", "content": [{ "type": "text", "text": "hello" }] }])
+        );
+        assert!(body.to_string().find("detail").is_none());
+    }
+
+    let tool_out = |call: &str| Message {
+        role: Role::Tool,
+        content: vec![ContentPart::text(
+            serde_json::to_string(&ToolOutput::success(call)).unwrap(),
+        )],
+        tool_calls: Vec::new(),
+        tool_call_id: Some(call.into()),
+        name: None,
+        anthropic_blocks: None,
+    };
+    let mut req = chat_request("claude-test");
+    req.messages = vec![
+        Message::system("system rules"),
+        image_message(vec![
+            ContentPart::text("describe this"),
+            image_part("image/png", TINY_PNG_B64, Some(ImageDetail::High)),
+            image_part("image/jpeg", "AAAA", None),
+        ]),
+        Message {
+            role: Role::Assistant,
+            content: Vec::new(),
+            tool_calls: vec![
+                ToolCall {
+                    id: "call_1".into(),
+                    name: "echo".into(),
+                    arguments: json!({"text":"x"}),
+                },
+                ToolCall {
+                    id: "call_2".into(),
+                    name: "echo".into(),
+                    arguments: json!({"text":"y"}),
+                },
+            ],
+            tool_call_id: None,
+            name: None,
+            anthropic_blocks: None,
+        },
+        tool_out("call_1"),
+        tool_out("call_2"),
+    ];
+    let expected_chunks = vec![
+        StreamChunk::TextDelta {
+            delta: "synthetic".into(),
+        },
+        StreamChunk::TextDelta {
+            delta: " image reply".into(),
+        },
+        StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: 12,
+                output_tokens: 4,
+            },
+        },
+        StreamChunk::Finish {
+            reason: FinishReason::Stop,
+        },
+    ];
+    for _ in 0..3 {
+        let chunks = collect_chunks(
+            provider.clone(),
+            req.clone(),
+            CancellationToken::new(),
+        )
+        .await
+        .unwrap();
+        assert_eq!(chunks, expected_chunks);
+    }
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 4);
+    for request in &requests[1..] {
+        let body = &request.body;
+        assert_eq!(body["system"], "system rules");
+        let messages = body["messages"].as_array().unwrap();
+        assert_eq!(messages.len(), 3);
+        assert_eq!(
+            messages[0]["content"],
+            json!([
+                { "type": "text", "text": "describe this" },
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/png",
+                        "data": TINY_PNG_B64
+                    }
+                },
+                {
+                    "type": "image",
+                    "source": {
+                        "type": "base64",
+                        "media_type": "image/jpeg",
+                        "data": "AAAA"
+                    }
+                }
+            ])
+        );
+        assert!(
+            !body.to_string().contains("detail"),
+            "anthropic mapping must not emit detail"
+        );
+        assert_eq!(messages[1]["role"], "assistant");
+        assert_eq!(messages[1]["content"].as_array().unwrap().len(), 2);
+        assert_eq!(messages[1]["content"][0]["type"], "tool_use");
+        // Adjacent tool results still merge into one user message.
+        assert_eq!(messages[2]["role"], "user");
+        let results = messages[2]["content"].as_array().unwrap();
+        assert_eq!(results.len(), 2);
+        assert_eq!(results[0]["type"], "tool_result");
+        assert_eq!(results[0]["tool_use_id"], "call_1");
+        assert_eq!(results[1]["tool_use_id"], "call_2");
+    }
+
+    // Rejection maps to provider_error without retrying as text.
+    let err = collect_chunks(provider.clone(), req.clone(), CancellationToken::new())
+        .await
+        .unwrap_err();
+    assert_eq!(err.status, Some(400));
+    assert_eq!(
+        serde_json::to_value(&err).unwrap()["code"],
+        json!("provider_error")
+    );
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 5, "no retry after rejection");
+    assert!(requests[4].body.to_string().contains("\"type\":\"image\""));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn anthropic_preserve_thinking_does_not_alter_user_image_mapping() {
+    let server = start_server(vec![
+        ResponseSpec::ok(ANTHROPIC_IMAGE_INPUT),
+        ResponseSpec::ok(ANTHROPIC_IMAGE_INPUT),
+    ])
+    .await;
+    let blocks = vec![
+        json!({"type":"thinking","thinking":"plan","signature":"sig"}),
+        json!({"type":"text","text":"done"}),
+    ];
+    let req = ChatRequest {
+        model: "claude-test".into(),
+        messages: vec![
+            Message::system("system rules"),
+            image_message(vec![
+                ContentPart::text("look"),
+                image_part("image/png", TINY_PNG_B64, Some(ImageDetail::Auto)),
+            ]),
+            Message {
+                role: Role::Assistant,
+                content: vec![ContentPart::text("done")],
+                tool_calls: Vec::new(),
+                tool_call_id: None,
+                name: None,
+                anthropic_blocks: Some(blocks.clone()),
+            },
+            Message::user("next"),
+        ],
+        tools: Vec::new(),
+        params: GenerationParams::default(),
+    };
+    let preserve = build_provider(anthropic_config(server.addr, Some(true))).unwrap();
+    let plain = build_provider(anthropic_config(server.addr, None)).unwrap();
+    for provider in [preserve, plain] {
+        collect_chunks(provider, req.clone(), CancellationToken::new())
+            .await
+            .unwrap();
+    }
+    let requests = server.requests.lock().unwrap().clone();
+    assert_eq!(requests.len(), 2);
+    // User image mapping is identical with and without preserve_thinking.
+    assert_eq!(
+        requests[0].body["messages"][0],
+        requests[1].body["messages"][0]
+    );
+    assert_eq!(
+        requests[0].body["messages"][0]["content"][1]["type"],
+        "image"
+    );
+    // preserve_thinking=true re-sends stored anthropic_blocks unchanged.
+    assert_eq!(
+        requests[0].body["messages"][1]["content"],
+        Value::Array(blocks.clone())
+    );
+    // preserve_thinking=false rebuilds assistant blocks from text.
+    assert_eq!(
+        requests[1].body["messages"][1]["content"],
+        json!([{ "type": "text", "text": "done" }])
     );
 }
