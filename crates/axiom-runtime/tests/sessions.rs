@@ -2,7 +2,10 @@ mod support;
 
 use std::time::Duration;
 
-use axiom_core::{ErrorCode, MAX_SESSION_CONTEXT_BYTES, ProviderError, TurnId, TurnInput};
+use axiom_core::{
+    ErrorCode, MAX_HISTORY_BYTES, MAX_SESSION_CONTEXT_BYTES, Message, ProviderError, TurnId,
+    TurnInput,
+};
 use axiom_runtime::MemorySessionStore;
 use serde_json::json;
 use std::sync::Arc;
@@ -439,6 +442,29 @@ async fn set_context_rejects_oversized_context() {
     // A context exactly at the limit is accepted.
     let at_limit = "x".repeat(MAX_SESSION_CONTEXT_BYTES);
     session.set_context(Some(at_limit)).unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn create_session_rejects_oversized_initial_messages() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider).unwrap();
+
+    let mut oversized = session_config(profile("p", "m"));
+    oversized.initial_messages = vec![
+        Message::user("a".repeat(MAX_HISTORY_BYTES)),
+        Message::assistant("ok"),
+    ];
+    let err = runtime.create_session(oversized).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"), "{err:?}");
+    assert!(runtime.list_sessions().is_empty());
+
+    // A small valid initial history is still accepted.
+    let mut ok = session_config(profile("p", "m"));
+    ok.initial_messages = vec![Message::user("hi"), Message::assistant("ok")];
+    let sid = runtime.create_session(ok).unwrap();
+    assert_eq!(runtime.session(sid).unwrap().export_messages().len(), 2);
 }
 
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]

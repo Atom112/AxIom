@@ -11,7 +11,8 @@ use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
 use crate::config::{
-    MAX_HISTORY_IMAGE_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE, MAX_MESSAGE_IMAGE_BYTES,
+    MAX_HISTORY_BYTES, MAX_HISTORY_IMAGE_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE,
+    MAX_MESSAGE_IMAGE_BYTES,
 };
 use crate::error::{AxiomError, Result};
 
@@ -1169,6 +1170,114 @@ impl JsonSchema for ToolOutput {
         });
         Schema::try_from(value).expect("valid tool output schema")
     }
+}
+
+/// Estimated serialized JSON length of a JSON value, in bytes.
+///
+/// Pure, allocation-free, and saturating. Strings are counted as their UTF-8 byte length plus
+/// quotes (JSON escapes are not expanded), so this is an estimate, not an exact serialization
+/// length.
+fn json_len(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(_) => 24,
+        Value::String(s) => s.len().saturating_add(2),
+        Value::Array(items) => json_array_len(items),
+        Value::Object(map) => {
+            let mut len = 2usize;
+            for (idx, (key, val)) in map.iter().enumerate() {
+                if idx > 0 {
+                    len = len.saturating_add(1);
+                }
+                len = len
+                    .saturating_add(key.len())
+                    .saturating_add(3) // quotes + colon
+                    .saturating_add(json_len(val));
+            }
+            len
+        }
+    }
+}
+
+fn json_array_len(items: &[Value]) -> usize {
+    let mut len = 2usize;
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            len = len.saturating_add(1);
+        }
+        len = len.saturating_add(json_len(item));
+    }
+    len
+}
+
+/// Estimated serialized JSON size of a message history, in bytes.
+///
+/// Covers every serialized field: role, content parts (text byte length, or image media type +
+/// base64 data + detail), tool calls (`id`, `name`, recursive `arguments`), optional
+/// `tool_call_id` and `name`, and recursive `anthropic_blocks`, plus fixed field overhead.
+/// It is an over-approximating policy estimate, not an exact serialization length; arithmetic is
+/// saturating so pathological inputs cannot overflow.
+pub fn history_json_len(messages: &[Message]) -> usize {
+    const MESSAGE_OVERHEAD: usize = 64;
+    const PART_OVERHEAD: usize = 32;
+    const TOOL_CALL_OVERHEAD: usize = 32;
+    const OPTIONAL_FIELD_OVERHEAD: usize = 24;
+    let mut total = 2usize; // enclosing array brackets
+    for msg in messages {
+        let mut len = MESSAGE_OVERHEAD.saturating_add(msg.role.as_str().len());
+        for part in &msg.content {
+            len = len.saturating_add(PART_OVERHEAD);
+            match part {
+                ContentPart::Text { text } => len = len.saturating_add(text.len()),
+                ContentPart::Image { source, detail } => {
+                    len = len
+                        .saturating_add(source.media_type().len())
+                        .saturating_add(source.data().len());
+                    if let Some(detail) = detail {
+                        len = len
+                            .saturating_add(OPTIONAL_FIELD_OVERHEAD)
+                            .saturating_add(detail.as_str().len());
+                    }
+                }
+            }
+        }
+        for call in &msg.tool_calls {
+            len = len
+                .saturating_add(TOOL_CALL_OVERHEAD)
+                .saturating_add(call.id.len())
+                .saturating_add(call.name.len())
+                .saturating_add(json_len(&call.arguments));
+        }
+        if let Some(id) = &msg.tool_call_id {
+            len = len
+                .saturating_add(OPTIONAL_FIELD_OVERHEAD)
+                .saturating_add(id.len());
+        }
+        if let Some(name) = &msg.name {
+            len = len
+                .saturating_add(OPTIONAL_FIELD_OVERHEAD)
+                .saturating_add(name.len());
+        }
+        if let Some(blocks) = &msg.anthropic_blocks {
+            len = len.saturating_add(json_array_len(blocks));
+        }
+        total = total.saturating_add(len);
+    }
+    total
+}
+
+/// Validates history shape ([`validate_history`]) and rejects histories whose estimated
+/// serialized size exceeds [`MAX_HISTORY_BYTES`] with `invalid_argument`.
+pub fn validate_history_bounded(messages: &[Message]) -> Result<()> {
+    validate_history(messages)?;
+    if history_json_len(messages) > MAX_HISTORY_BYTES {
+        return Err(AxiomError::invalid_argument(
+            "history exceeds MAX_HISTORY_BYTES",
+        ));
+    }
+    Ok(())
 }
 
 /// Validates an imported/restored complete history for role order and tool-call pairing.

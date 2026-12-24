@@ -1430,6 +1430,138 @@ fn history_image_total_limit_enforced_at_boundaries() {
 }
 
 #[test]
+fn history_size_boundary_is_enforced_with_invalid_argument() {
+    let base = vec![Message::user("a"), Message::assistant("ok")];
+    let base_len = history_json_len(&base);
+    assert!(base_len < MAX_HISTORY_BYTES);
+    let fill = MAX_HISTORY_BYTES - base_len + 1;
+    let mut user_text = "a".repeat(fill);
+    let at_limit = vec![Message::user(user_text.clone()), Message::assistant("ok")];
+    assert_eq!(history_json_len(&at_limit), MAX_HISTORY_BYTES);
+    assert_eq!(validate_history_bounded(&at_limit), Ok(()));
+    drop(at_limit);
+
+    user_text.push('b');
+    let over_limit = vec![Message::user(user_text), Message::assistant("ok")];
+    assert_eq!(history_json_len(&over_limit), MAX_HISTORY_BYTES + 1);
+    let err = validate_history_bounded(&over_limit).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"));
+    // validate_history itself remains size-agnostic for internal callers.
+    assert_eq!(validate_history(&over_limit), Ok(()));
+}
+
+#[test]
+fn history_size_counts_nested_tool_calls_and_anthropic_blocks() {
+    // Small visible text; the tool-call arguments push the estimate over the limit.
+    let big = "a".repeat(MAX_HISTORY_BYTES);
+    let tool_history = vec![
+        Message::user("hi"),
+        Message {
+            role: Role::Assistant,
+            content: vec![],
+            tool_calls: vec![ToolCall {
+                id: "call_1".into(),
+                name: "echo".into(),
+                arguments: json!({"x": big}),
+            }],
+            tool_call_id: None,
+            name: None,
+            anthropic_blocks: None,
+        },
+        Message {
+            role: Role::Tool,
+            content: vec![ContentPart::text(
+                serde_json::to_string(&ToolOutput::success("ok")).unwrap(),
+            )],
+            tool_calls: vec![],
+            tool_call_id: Some("call_1".into()),
+            name: None,
+            anthropic_blocks: None,
+        },
+    ];
+    assert!(history_json_len(&tool_history) > MAX_HISTORY_BYTES);
+    let err = validate_history_bounded(&tool_history).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"));
+    assert_eq!(validate_history(&tool_history), Ok(()));
+    drop(tool_history);
+
+    // Small visible text; preserved anthropic_blocks push the estimate over the limit.
+    let big_block = "b".repeat(MAX_HISTORY_BYTES);
+    let block_history = vec![
+        Message::user("hi"),
+        Message {
+            role: Role::Assistant,
+            content: vec![ContentPart::text("ok")],
+            tool_calls: vec![],
+            tool_call_id: None,
+            name: None,
+            anthropic_blocks: Some(vec![json!({"type": "text", "text": big_block})]),
+        },
+    ];
+    assert!(history_json_len(&block_history) > MAX_HISTORY_BYTES);
+    let err = validate_history_bounded(&block_history).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"));
+    assert_eq!(validate_history(&block_history), Ok(()));
+}
+
+#[test]
+fn history_size_counts_image_parts() {
+    let five_mib = b64_for(MAX_IMAGE_BYTES);
+    let image_message = |data: &str| Message {
+        role: Role::User,
+        content: (0..4)
+            .map(|_| ContentPart::Image {
+                source: ImageSource::Base64 {
+                    media_type: "image/png".into(),
+                    data: data.to_string(),
+                },
+                detail: Some(ImageDetail::High),
+            })
+            .collect(),
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+    // 2 * 20 MiB decoded images stay within MAX_HISTORY_IMAGE_BYTES (64 MiB decoded), but
+    // their base64 text exceeds MAX_HISTORY_BYTES (32 MiB estimated JSON).
+    let history = vec![
+        image_message(&five_mib),
+        Message::assistant("ok"),
+        image_message(&five_mib),
+        Message::assistant("ok"),
+    ];
+    assert!(history_json_len(&history) > MAX_HISTORY_BYTES);
+    let err = validate_history_bounded(&history).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"));
+    assert_eq!(validate_history(&history), Ok(()));
+}
+
+#[test]
+fn session_config_rejects_oversized_initial_messages() {
+    let oversized = SessionConfig {
+        profile: AgentProfile::new("p", "m"),
+        initial_messages: vec![
+            Message::user("a".repeat(MAX_HISTORY_BYTES)),
+            Message::assistant("ok"),
+        ],
+    };
+    let err = oversized.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"));
+
+    let small = SessionConfig {
+        profile: AgentProfile::new("p", "m"),
+        initial_messages: vec![Message::user("hi"), Message::assistant("ok")],
+    };
+    assert_eq!(small.validate(), Ok(()));
+}
+
+#[test]
 fn turn_input_image_shapes_schema_and_round_trip() {
     let full = axiom_core::schema::config_schema();
     let input_schema = validator(&ref_schema(&full, "TurnInput"));

@@ -585,6 +585,45 @@ fn session_restore_and_list_info_over_c_abi() {
 }
 
 #[test]
+fn session_restore_rejects_oversized_history_over_c_abi() {
+    let runtime = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+    let big = "a".repeat(axiom_core::MAX_HISTORY_BYTES);
+    let restore = cs(&json!({
+        "session_id": 7u64,
+        "profile": {"provider_id":"script","model":"fixture","tools":[]},
+        "messages": [
+            {"role":"user","content":[{"type":"text","text":big}],"tool_calls":[]},
+            {"role":"assistant","content":[{"type":"text","text":"ok"}],"tool_calls":[]}
+        ]
+    })
+    .to_string());
+    let mut restored_id = 0u64;
+    assert_eq!(
+        axiom_session_restore(runtime, restore.as_ptr(), &mut restored_id),
+        -1
+    );
+    assert_eq!(restored_id, 0);
+    assert_eq!(last_error_code(), "invalid_argument");
+    let err = last_error_text();
+    assert!(
+        err["message"]
+            .as_str()
+            .unwrap_or("")
+            .contains("MAX_HISTORY_BYTES"),
+        "unexpected error: {err}"
+    );
+    let mut list_ptr: *mut c_char = ptr::null_mut();
+    assert_eq!(axiom_session_list(runtime, &mut list_ptr), 0);
+    let list_json = unsafe { text_of(list_ptr) };
+    axiom_string_free(list_ptr);
+    assert_eq!(list_json, "[]", "no session may be registered");
+    axiom_runtime_free(runtime);
+}
+
+#[test]
 fn session_list_info_after_delete_over_c_abi() {
     let runtime = axiom_runtime_create(cs("{}").as_ptr());
     assert!(!runtime.is_null());

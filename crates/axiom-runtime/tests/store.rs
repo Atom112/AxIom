@@ -9,8 +9,8 @@ use async_trait::async_trait;
 use axiom_core::event::EventKind;
 use axiom_core::{
     AxiomError, ContentPart, ContextBudget, ErrorCode, ImageDetail, ImagePart, ImageSource,
-    MAX_HISTORY_IMAGE_BYTES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES, Message, Result, Role,
-    SessionConfig, SessionId, SessionStore, ToolOutput, TurnInput,
+    MAX_HISTORY_BYTES, MAX_HISTORY_IMAGE_BYTES, MAX_IMAGE_BYTES, MAX_MESSAGE_IMAGE_BYTES, Message,
+    Result, Role, SessionConfig, SessionId, SessionStore, ToolOutput, TurnInput,
 };
 use axiom_runtime::Runtime;
 use support::*;
@@ -949,4 +949,83 @@ async fn oversized_image_history_rejected_before_session_exposure() {
     assert_eq!(err.code, ErrorCode::InvalidArgument);
     assert!(err.message.contains("MAX_HISTORY_IMAGE_BYTES"));
     assert!(runtime.session(id).is_err(), "session must not be exposed");
+}
+
+fn oversized_history() -> Vec<Message> {
+    vec![
+        Message::user("a".repeat(MAX_HISTORY_BYTES)),
+        Message::assistant("ok"),
+    ]
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_session_rejects_oversized_stored_history() {
+    let store = Arc::new(TestStore::default());
+    let runtime = Runtime::with_store(turn_config(), store.clone()).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let prof = profile("p", "m");
+    let id = SessionId::new(61).unwrap();
+    store.put(id, oversized_history());
+    let err = runtime.restore_session(id, prof.clone()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"), "{err:?}");
+    assert_eq!(
+        runtime.session(id).unwrap_err().code,
+        ErrorCode::NotFound,
+        "oversized session must not be exposed"
+    );
+    // Reservation released: retry reports the size error again, not "already being restored".
+    let err = runtime.restore_session(id, prof.clone()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"), "{err:?}");
+
+    // A small valid stored history still restores.
+    let ok_id = SessionId::new(62).unwrap();
+    store.put(ok_id, vec![Message::user("hi"), Message::assistant("ok")]);
+    assert_eq!(runtime.restore_session(ok_id, prof).unwrap(), ok_id);
+    assert_eq!(runtime.session(ok_id).unwrap().export_messages().len(), 2);
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn import_session_rejects_oversized_history() {
+    let runtime = Runtime::new(turn_config()).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let prof = profile("p", "m");
+    let id = SessionId::new(901).unwrap();
+    let err = runtime
+        .import_session(id, prof.clone(), oversized_history())
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"), "{err:?}");
+    assert_eq!(runtime.session(id).unwrap_err().code, ErrorCode::NotFound);
+    // Reservation released: retry reports the size error again, not "already being restored".
+    let err = runtime
+        .import_session(id, prof.clone(), oversized_history())
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(err.message.contains("MAX_HISTORY_BYTES"), "{err:?}");
+    // No store entry was written: restoring the same ID finds nothing in the memory store.
+    assert_eq!(
+        runtime.restore_session(id, prof.clone()).unwrap_err().code,
+        ErrorCode::NotFound,
+        "oversized import must not write the store"
+    );
+
+    // A small valid history still imports.
+    let ok_id = SessionId::new(902).unwrap();
+    assert_eq!(
+        runtime
+            .import_session(
+                ok_id,
+                prof,
+                vec![Message::user("hi"), Message::assistant("ok")]
+            )
+            .unwrap(),
+        ok_id
+    );
+    assert_eq!(runtime.session(ok_id).unwrap().export_messages().len(), 2);
 }

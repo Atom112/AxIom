@@ -212,8 +212,15 @@ back.
 
 - Creating a session performs no store I/O; `initial_messages` is written with the first successful
   `append`, once. Restored sessions are not rewritten.
+- All history-ingestion paths (`SessionConfig.initial_messages`, `Runtime::import_session`, and
+  `restore_session` after `store.load`) enforce `MAX_HISTORY_BYTES` (32 MiB estimated serialized
+  JSON size, counting text, image media type/base64 data/detail, tool-call arguments, and
+  `anthropic_blocks`); an oversized history is rejected with `invalid_argument` before any session
+  becomes visible. Growth of a live session's history over many turns and `export_messages()` are
+  not bounded by this limit.
 - `restore_session(id, profile)` validates the ID, profile, and provider, reserves the ID against
-  duplicate restore, calls `store.load(id)`, validates the loaded history, registers the session with
+  duplicate restore, calls `store.load(id)`, validates the loaded history (shape, image limits, and
+  `MAX_HISTORY_BYTES`), registers the session with
   its preserved ID, advances the runtime session-ID high-water mark, and emits `session.created` on its
   fresh event bus. Failure releases the reservation and never exposes a partial session. Empty history
   is valid.
@@ -233,8 +240,9 @@ back.
 inline history instead of a store callback (this is what the C ABI, Node, and Tauri bindings use):
 
 - Validates the ID, profile, provider, and history (`invalid_argument` for a bad ordering, such as an
-  assistant message with no preceding user message); rejects an existing or concurrently restoring ID
-  with `invalid_state`; an unknown provider is `not_found`.
+  assistant message with no preceding user message, or a history exceeding `MAX_HISTORY_BYTES`);
+  rejects an existing or concurrently restoring ID with `invalid_state`; an unknown provider is
+  `not_found`.
 - Writes the history into the in-memory store before emitting `session.created` as the first event,
   preserves the ID, advances the session-ID high-water mark so the ID is never reused, and does not
   re-append the imported history on the next turn.
