@@ -261,7 +261,7 @@ pub fn base64_decoded_len(data: &str) -> Result<usize> {
             "image data is not valid base64",
         ));
     }
-    if bytes.len() % 4 != 0 {
+    if !bytes.len().is_multiple_of(4) {
         return Err(AxiomError::invalid_argument(
             "image data is not valid base64",
         ));
@@ -277,11 +277,7 @@ pub fn base64_decoded_len(data: &str) -> Result<usize> {
                     "image data is not valid base64",
                 ));
             }
-        } else if seen_padding {
-            return Err(AxiomError::invalid_argument(
-                "image data is not valid base64",
-            ));
-        } else if !(byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/') {
+        } else if seen_padding || !(byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/') {
             return Err(AxiomError::invalid_argument(
                 "image data is not valid base64",
             ));
