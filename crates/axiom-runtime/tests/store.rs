@@ -516,7 +516,9 @@ async fn import_session_round_trip_and_failures() {
     runtime.register_provider(provider.clone()).unwrap();
     let mut prof = profile("p", "m");
     prof.tools = Some(Vec::new());
-    let sid = runtime.create_session(session_config(prof.clone())).unwrap();
+    let sid = runtime
+        .create_session(session_config(prof.clone()))
+        .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(text_items("first reply", 2, 3));
@@ -608,7 +610,9 @@ async fn import_session_round_trip_and_failures() {
     );
 
     // High-water mark: creating a new session after importing ID N yields an ID > N.
-    let new_sid = runtime2.create_session(session_config(prof.clone())).unwrap();
+    let new_sid = runtime2
+        .create_session(session_config(prof.clone()))
+        .unwrap();
     assert!(new_sid.get() > sid.get());
     drop(pump2);
 

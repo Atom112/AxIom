@@ -16,9 +16,9 @@ use axiom::{
     axiom_runtime_create, axiom_runtime_free, axiom_runtime_shutdown, axiom_runtime_t,
     axiom_session_cancel, axiom_session_create, axiom_session_delete,
     axiom_session_export_messages, axiom_session_list, axiom_session_list_info,
-    axiom_session_restore, axiom_session_set_context,
-    axiom_session_submit, axiom_session_subscribe, axiom_set_log_callback, axiom_stream_close,
-    axiom_stream_poll, axiom_stream_t, axiom_string_free, axiom_tool_complete, axiom_tool_register,
+    axiom_session_restore, axiom_session_set_context, axiom_session_submit,
+    axiom_session_subscribe, axiom_set_log_callback, axiom_stream_close, axiom_stream_poll,
+    axiom_stream_t, axiom_string_free, axiom_tool_complete, axiom_tool_register,
     axiom_tool_unregister, axiom_version,
 };
 use serde_json::{Value, json};
@@ -528,14 +528,12 @@ fn session_restore_and_list_info_over_c_abi() {
     assert_eq!(axiom_provider_register_bridge(runtime2, bridge.as_ptr()), 0);
     let profile = json!({"provider_id":"script","model":"fixture","tools":[]});
     let messages: Value = serde_json::from_str(&exported_json).unwrap();
-    let restore = cs(
-        &json!({
-            "session_id": sid,
-            "profile": profile,
-            "messages": messages
-        })
-        .to_string(),
-    );
+    let restore = cs(&json!({
+        "session_id": sid,
+        "profile": profile,
+        "messages": messages
+    })
+    .to_string());
     // Null out parameter is rejected and resets nothing.
     assert_eq!(
         axiom_session_restore(runtime2, restore.as_ptr(), ptr::null_mut()),
@@ -565,7 +563,9 @@ fn session_restore_and_list_info_over_c_abi() {
     let info_text = unsafe { text_of(info_ptr) };
     axiom_string_free(info_ptr);
     let info: Value = serde_json::from_str(&info_text).unwrap();
-    let entries = info.as_array().unwrap_or_else(|| panic!("not an array: {info_text}"));
+    let entries = info
+        .as_array()
+        .unwrap_or_else(|| panic!("not an array: {info_text}"));
     assert_eq!(entries.len(), 1, "expected one session: {info_text}");
     assert_eq!(entries[0]["session_id"], json!(sid));
     assert_eq!(entries[0]["profile"]["provider_id"], "script");

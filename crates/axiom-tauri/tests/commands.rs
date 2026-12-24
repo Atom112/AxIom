@@ -771,7 +771,9 @@ async fn restore_and_window_scoped_list() {
     runtime2.register_provider(provider2).unwrap();
     let state2 = AgentState::new(runtime2);
     assert_eq!(
-        state2.restore_for("win-b", sid, profile.clone(), messages.clone()).unwrap(),
+        state2
+            .restore_for("win-b", sid, profile.clone(), messages.clone())
+            .unwrap(),
         sid
     );
     // Restored session is owned by the restoring window.
@@ -790,7 +792,9 @@ async fn restore_and_window_scoped_list() {
         ErrorCode::InvalidState
     );
     // Another window's session is not listed for win-b.
-    let other = state2.create_for("win-a", config("p", "m", Some(vec![]))).unwrap();
+    let other = state2
+        .create_for("win-a", config("p", "m", Some(vec![])))
+        .unwrap();
     let listed_b = state2.list_for("win-b");
     assert_eq!(listed_b.len(), 1);
     assert_eq!(listed_b[0]["session_id"], serde_json::json!(sid));

@@ -23,8 +23,9 @@ use std::time::Duration;
 
 use axiom_core::event::Event;
 use axiom_core::{
-    AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, ProviderError, RequestId, Result,
-    RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
+    AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, ProviderError, RequestId,
+    Result, RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId,
+    TurnInput,
 };
 use axiom_runtime::Runtime;
 
