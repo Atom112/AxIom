@@ -179,6 +179,22 @@ back.
 `Session::export_messages()` returns a snapshot of committed history, including imported
 `initial_messages`. `Runtime::list_sessions()` returns ascending IDs.
 
+`Runtime::import_session(id, profile, history)` restores a session on the default memory store from an
+inline history instead of a store callback (this is what the C ABI, Node, and Tauri bindings use):
+
+- Validates the ID, profile, provider, and history (`invalid_argument` for a bad ordering, such as an
+  assistant message with no preceding user message); rejects an existing or concurrently restoring ID
+  with `invalid_state`; an unknown provider is `not_found`.
+- Writes the history into the in-memory store before emitting `session.created` as the first event,
+  preserves the ID, advances the session-ID high-water mark so the ID is never reused, and does not
+  re-append the imported history on the next turn.
+- A runtime built with `Runtime::with_store` rejects `import_session` with `invalid_state`; custom stores
+  use `restore_session` plus `store.load`.
+
+`Session::profile()` returns a snapshot of the session's profile. Bindings expose the profile alongside
+each session through `axiom_session_list_info`, `listSessionInfos`, and `AgentState::list_for`, as sorted
+`{session_id, profile}` entries.
+
 `shutdown()` is idempotent: it stops accepting new work (`invalid_state`), cancels active and queued
 turns, closes session buses, wakes stream and backpressure waiters, and reaps the manager thread.
 Explicit teardown does not guarantee terminal event delivery when no consumer exists; hosts should

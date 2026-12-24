@@ -180,6 +180,20 @@ is safe; runtime handles may cross threads for non-destroy calls while streams a
 host serializes close/free with all calls on the same handle and waits for an in-flight poll to exit
 before closing.
 
+Session persistence recipe (C ABI / C++):
+
+1. Run turns, then call `axiom_session_export_messages` (or `session.export_messages()`) and persist
+   `{session_id, profile, messages}` in host storage. `axiom_session_list_info` /
+   `runtime.session_list_info()` returns `{"session_id": .., "profile": ..}` entries for every live
+   session.
+2. On restart create the runtime, register the same provider/bridge and tools, then call
+   `axiom_session_restore(runtime, restore_json, &session_id)` (`runtime.session_restore(json)` with
+   `{"session_id":..,"profile":..,"messages":[..]}`). The session keeps its original ID, `session.created`
+   is the first event on its new stream, and its history continues from the restored messages. This path
+   uses the runtime's default in-memory store; duplicate IDs return `invalid_state`.
+3. If the host does not need the original ID, `axiom_session_create` with `initial_messages` is an
+   equivalent way to seed a fresh session from the stored history.
+
 ## Qt6
 
 Link `AxIom::qt` with `find_package(AxIom CONFIG REQUIRED COMPONENTS Qt)`. Construct
@@ -259,12 +273,20 @@ await runtime.shutdown();
 ```
 
 `Session` exposes `id`, `submit`, `cancel`, `events(afterSeq = 0)`, and `exportMessages`. `AgentRuntime`
-exposes `createSession`, `session`, `listSessions`, `deleteSession`, `registerTool`, `registerHostTool`,
+exposes `createSession`, `session`, `listSessions`, `restoreSession`, `listSessionInfos`, `deleteSession`, `registerTool`, `registerHostTool`,
 `unregisterTool`, `registerProviderBridge`, `providerEmit`, `providerComplete`, `completeTool`, and
 `shutdown`. The event iterator pulls batches on demand through `next_batch` (at most 64 events per pull)
 with a bounded native-to-JS callback and throws `invalid_state` if a second `next` is requested while
 one is in flight. A second `providerEmit` on a full queue raises `provider_queue_full`; yield and resend
 the same chunk rather than dropping it.
+
+`restoreSession(restore)` and `listSessionInfos()` extend the same surface: persist the session ID,
+profile, and `exportMessages()` result (`{session_id, profile, messages}`); on restart construct a new
+`AgentRuntime`, register the same provider bridge or provider config, then call
+`await runtime.restoreSession({ session_id, profile, messages })` to continue with the original ID (the
+default in-memory store only; duplicate IDs reject with `invalid_state`). `listSessionInfos()` returns
+`{session_id, profile}` entries. If the original ID is not needed, `createSession` with
+`initial_messages` seeds a fresh session from the same export.
 
 `createControlledSession(config, options)` wraps the session in a `ControlledSession` that pumps events
 internally and drives host actions and approvals:
@@ -324,9 +346,12 @@ See [examples/electron/](../examples/electron/) and its [README](../examples/ele
 ## Tauri v2
 
 `crates/axiom-tauri` compiles without the optional `tauri` feature and introduces no WebView dependency.
-Enable `features = ["tauri"]` to build `AgentState` and the commands `axiom_create`, `axiom_submit`,
-`axiom_subscribe`, `axiom_unsubscribe`, `axiom_cancel`, `axiom_complete_tool`,
-`axiom_export_messages`, and `axiom_delete`.
+Enable `features = ["tauri"]` to build `AgentState` and the commands `axiom_create`, `axiom_restore`,
+`axiom_list_sessions`, `axiom_submit`, `axiom_subscribe`, `axiom_unsubscribe`, `axiom_cancel`,
+`axiom_complete_tool`, `axiom_export_messages`, and `axiom_delete`. `axiom_restore` accepts
+`{session_id, profile, messages}`, preserves the ID on the default in-memory store, and assigns the
+restored session to the calling window; `axiom_list_sessions` returns only the calling window's
+`{session_id, profile}` entries.
 
 Backend setup (illustrative, matching [examples/tauri](../examples/tauri/)):
 
