@@ -133,6 +133,21 @@ test('restoreSession and listSessionInfos round-trip a session', async () => {
   await rt2.shutdown();
 });
 
+test('listSessionInfos omits a session deleted before the listing', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  const profileA = { provider_id: 'script', model: 'model-a', tools: [] };
+  const profileB = { provider_id: 'script', model: 'model-b', tools: [] };
+  const keep = await rt.createSession({ profile: profileA });
+  const drop = await rt.createSession({ profile: profileB });
+  await rt.deleteSession(drop.id);
+  const infos = await rt.listSessionInfos();
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0].session_id, keep.id);
+  assert.equal(infos[0].profile.model, 'model-a');
+  await rt.shutdown();
+});
+
 test('registerTool dispatches async handlers once, converts results and failures', async () => {
   const rt = new AgentRuntime({});
   await rt.registerProviderBridge({ id: 'script' });

@@ -224,8 +224,7 @@ pub extern "C" fn axiom_session_list_info(
             return Err(AxiomError::invalid_argument("out_json is null"));
         }
         let mut entries = Vec::new();
-        for id in handle.runtime.list_sessions() {
-            let profile = handle.runtime.session(id)?.profile();
+        for (id, profile) in handle.runtime.list_session_infos() {
             entries.push(serde_json::json!({
                 "session_id": id.get(),
                 "profile": profile,

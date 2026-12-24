@@ -756,6 +756,24 @@ impl Runtime {
         ids
     }
 
+    /// Returns `(session_id, profile)` pairs for all registered sessions, sorted by ascending ID.
+    ///
+    /// The snapshot is taken under a single lock on the sessions table, so a concurrent delete
+    /// cannot make the listing fail part-way through.
+    pub fn list_session_infos(&self) -> Vec<(SessionId, AgentProfile)> {
+        let sessions = self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut infos: Vec<(SessionId, AgentProfile)> = sessions
+            .iter()
+            .map(|(id, state)| (*id, state.profile.clone()))
+            .collect();
+        infos.sort_by_key(|(id, _)| *id);
+        infos
+    }
+
     fn check_idle_for_delete(state: &Arc<SessionState>) -> Result<()> {
         let st = state.inner.lock().unwrap_or_else(|e| e.into_inner());
         if st.deleted {

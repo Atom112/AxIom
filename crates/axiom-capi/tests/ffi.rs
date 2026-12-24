@@ -585,6 +585,36 @@ fn session_restore_and_list_info_over_c_abi() {
 }
 
 #[test]
+fn session_list_info_after_delete_over_c_abi() {
+    let runtime = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+    let first = create_session(runtime, &[]);
+    let second = create_session(runtime, &[]);
+    assert_eq!(axiom_session_delete(runtime, first), 0);
+
+    let mut info_ptr: *mut c_char = ptr::null_mut();
+    assert_eq!(axiom_session_list_info(runtime, &mut info_ptr), 0);
+    let info_text = unsafe { text_of(info_ptr) };
+    axiom_string_free(info_ptr);
+    let info: Value = serde_json::from_str(&info_text).unwrap();
+    let entries = info
+        .as_array()
+        .unwrap_or_else(|| panic!("not an array: {info_text}"));
+    assert_eq!(
+        entries.len(),
+        1,
+        "expected one remaining session: {info_text}"
+    );
+    assert_eq!(entries[0]["session_id"], json!(second));
+    assert_eq!(entries[0]["profile"]["provider_id"], "script");
+    assert_eq!(entries[0]["profile"]["model"], "fixture");
+    assert_eq!(entries[0]["profile"]["tools"], json!([]));
+    axiom_runtime_free(runtime);
+}
+
+#[test]
 fn cancel_flow_late_completion_and_shutdown_wakeup() {
     let runtime = axiom_runtime_create(cs("{}").as_ptr());
     assert!(!runtime.is_null());
