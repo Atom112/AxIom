@@ -31,6 +31,18 @@ async function emitWithRetry(runtime, requestId, chunk) {
 async function runScenario(name, scenario) {
   const runtime = new AgentRuntime(scenario.runtime ?? {});
   await runtime.registerProviderBridge({ id: 'script' });
+  for (const hook of scenario.hooks ?? []) await runtime.registerHook(hook);
+  for (const action of scenario.actions ?? []) {
+    const tool = action.tool;
+    await runtime.registerAction({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+      title: action.title,
+      risk: action.risk,
+      execute: async () => null,
+    });
+  }
   for (const tool of scenario.tools ?? []) await runtime.registerHostTool(tool);
   const root = await runtime.createSession(scenario.session);
   const aliases = { root: { session: root, events: [] } };
@@ -72,6 +84,8 @@ async function runScenario(name, scenario) {
       else await runtime.providerComplete(data.request_id, value);
     } else if (op === 'resolve') {
       await runtime.completeTool(data.invocation_id, value);
+    } else if (op === 'hook_respond') {
+      await runtime.hookRespond(data.request_id, value);
     } else if (op === 'cancel') {
       const session = aliases[alias].session;
       const turnId = event.turn_id ?? data.turn_id;
