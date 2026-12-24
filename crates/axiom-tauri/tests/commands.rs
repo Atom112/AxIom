@@ -733,5 +733,206 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
     state.shutdown().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_and_window_scoped_list() {
+    // First state: run one turn and export the committed history.
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    let state = AgentState::new(runtime);
+    let restore_config = config("p", "m", Some(vec![]));
+    let profile = restore_config.profile.clone();
+    let sid = state.create_for("win-a", restore_config).unwrap();
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    provider.push(text_items("persisted", 1, 1));
+    state
+        .submit_for("win-a", sid, TurnInput { text: "hi".into() })
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    let messages = state.export_for("win-a", sid).unwrap();
+    assert_eq!(messages.len(), 2);
+    state.shutdown().await.unwrap();
+
+    // Second state: restore the session owned by a different window.
+    let runtime2 = Runtime::new(zero_retry()).unwrap();
+    let provider2 = ScriptedProvider::new("p");
+    runtime2.register_provider(provider2).unwrap();
+    let state2 = AgentState::new(runtime2);
+    assert_eq!(
+        state2
+            .restore_for("win-b", sid, profile.clone(), messages.clone())
+            .unwrap(),
+        sid
+    );
+    // Restored session is owned by the restoring window.
+    assert_eq!(state2.export_for("win-b", sid).unwrap(), messages);
+    assert_eq!(
+        state2.export_for("win-a", sid).err().unwrap().code,
+        ErrorCode::NotFound
+    );
+    // Duplicate restore is rejected.
+    assert_eq!(
+        state2
+            .restore_for("win-b", sid, profile.clone(), messages)
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::InvalidState
+    );
+    // Another window's session is not listed for win-b.
+    let other = state2
+        .create_for("win-a", config("p", "m", Some(vec![])))
+        .unwrap();
+    let listed_b = state2.list_for("win-b");
+    assert_eq!(listed_b.len(), 1);
+    assert_eq!(listed_b[0]["session_id"], serde_json::json!(sid));
+    assert_eq!(listed_b[0]["profile"]["provider_id"], "p");
+    assert_eq!(listed_b[0]["profile"]["model"], "m");
+    let listed_a = state2.list_for("win-a");
+    assert_eq!(listed_a.len(), 1, "win-a sees only its own session");
+    assert_eq!(listed_a[0]["session_id"], serde_json::json!(other));
+    state2.shutdown().await.unwrap();
+}
+
 #[allow(dead_code)]
 fn _keep_imports(_: &dyn SessionStore, _: &dyn std::fmt::Debug, _: &dyn Fn(EventStream, Message)) {}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_progress_and_cancel_invocation_are_window_owned() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime
+        .register_host_tool(ToolSpec {
+            name: "echo".into(),
+            description: "Echo".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}),
+        })
+        .unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec!["echo"])))
+        .unwrap();
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    provider.push(tool_items(
+        "echo",
+        "call_1",
+        serde_json::json!({"text":"A"}),
+    ));
+    provider.push(text_items("done", 1, 1));
+    state
+        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+        })
+        .await
+    );
+    let invocation = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolInvocationRequested(d) => Some(d.invocation_id),
+            _ => None,
+        })
+        .unwrap();
+    // Wrong window cannot report progress or cancel the invocation.
+    assert_eq!(
+        state
+            .tool_progress_for("win-b", invocation, "step 1")
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        state
+            .cancel_invocation_for("win-b", sid, invocation)
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state
+        .tool_progress_for("win-a", invocation, "step 1")
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(&e.kind, EventKind::ToolProgress(d) if d.delta == "step 1"))
+        })
+        .await
+    );
+    state
+        .cancel_invocation_for("win-a", sid, invocation)
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    let events = seen.lock().unwrap().clone();
+    let progress_seq = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolProgress(d) if d.delta == "step 1" => Some(e.seq),
+            _ => None,
+        })
+        .expect("tool.progress emitted");
+    let completed = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if d.invocation_id == invocation => {
+                Some((e.seq, d.output.clone()))
+            }
+            _ => None,
+        })
+        .expect("tool.completed emitted");
+    assert!(progress_seq < completed.0);
+    assert!(completed.1.is_error);
+    assert_eq!(
+        completed.1.error.as_ref().unwrap().code,
+        ErrorCode::Cancelled
+    );
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+    // Late completion after cancellation is rejected.
+    assert_eq!(
+        state
+            .complete_tool_for("win-a", invocation, ToolOutput::success("late"))
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state.shutdown().await.unwrap();
+}

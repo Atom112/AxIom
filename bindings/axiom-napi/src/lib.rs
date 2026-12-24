@@ -9,8 +9,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axiom_core::config::{BridgeConfig, RuntimeConfig, SessionConfig};
 use axiom_core::{
-    AxiomError, ErrorCode, InvocationId, MAX_SAFE_ID, ProviderError, RequestId, SessionId,
-    StreamChunk, Tool, ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput,
+    AgentProfile, AxiomError, ErrorCode, InvocationId, MAX_SAFE_ID, Message, ProviderError,
+    RequestId, SessionId, StreamChunk, Tool, ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use axiom_runtime::{EventStream, Runtime};
 use napi::bindgen_prelude::{Either, JsFunction, Result as NapiResult, spawn};
@@ -207,6 +207,37 @@ impl NativeRuntime {
     }
 
     #[napi]
+    pub fn restore_session(&self, env: Env, restore: JsonValue) -> NapiResult<f64> {
+        #[derive(serde::Deserialize)]
+        struct RestoreSessionJson {
+            session_id: u64,
+            profile: AgentProfile,
+            messages: Vec<Message>,
+        }
+        let restore: RestoreSessionJson = map_err(&env, parse_into(restore, "session restore"))?;
+        let id = map_err(&env, SessionId::new(restore.session_id))?;
+        let id = map_err(
+            &env,
+            self.runtime
+                .import_session(id, restore.profile, restore.messages),
+        )?;
+        Ok(id_number(id.get()))
+    }
+
+    #[napi]
+    pub fn list_session_infos(&self, env: Env) -> NapiResult<JsonValue> {
+        let mut infos = Vec::new();
+        for id in self.runtime.list_sessions() {
+            let session = map_err(&env, self.runtime.session(id))?;
+            infos.push(json!({
+                "session_id": id.get(),
+                "profile": session.profile(),
+            }));
+        }
+        map_err(&env, parse_out(&infos))
+    }
+
+    #[napi]
     pub fn delete_session(&self, env: Env, session_id: f64) -> NapiResult<()> {
         let id = map_err(&env, safe_id(session_id, "session_id"))?;
         let id = map_err(&env, SessionId::new(id))?;
@@ -231,6 +262,21 @@ impl NativeRuntime {
         let turn_id = map_err(&env, TurnId::new(turn_id))?;
         let session = map_err(&env, self.runtime.session(session_id))?;
         map_err(&env, session.cancel(turn_id))
+    }
+
+    #[napi]
+    pub fn cancel_invocation(
+        &self,
+        env: Env,
+        session_id: f64,
+        invocation_id: f64,
+    ) -> NapiResult<()> {
+        let session_id = map_err(&env, safe_id(session_id, "session_id"))?;
+        let session_id = map_err(&env, SessionId::new(session_id))?;
+        let invocation_id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
+        let invocation_id = map_err(&env, InvocationId::new(invocation_id))?;
+        let session = map_err(&env, self.runtime.session(session_id))?;
+        map_err(&env, session.cancel_invocation(invocation_id))
     }
 
     #[napi]
@@ -498,6 +544,13 @@ impl NativeRuntime {
         let id = map_err(&env, InvocationId::new(id))?;
         let output: ToolOutput = map_err(&env, parse_into(output, "ToolOutput"))?;
         map_err(&env, self.runtime.complete_tool(id, output))
+    }
+
+    #[napi]
+    pub fn tool_progress(&self, env: Env, invocation_id: f64, delta: String) -> NapiResult<()> {
+        let id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
+        let id = map_err(&env, InvocationId::new(id))?;
+        map_err(&env, self.runtime.tool_progress(id, &delta))
     }
 
     #[napi]

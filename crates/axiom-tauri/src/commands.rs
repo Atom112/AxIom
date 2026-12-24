@@ -3,7 +3,10 @@
 use std::sync::Arc;
 
 use axiom_core::event::Event;
-use axiom_core::{InvocationId, Result, SessionConfig, SessionId, ToolOutput, TurnId, TurnInput};
+use axiom_core::{
+    AgentProfile, InvocationId, Message, Result, SessionConfig, SessionId, ToolOutput, TurnId,
+    TurnInput,
+};
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{State, Window};
 
@@ -17,6 +20,41 @@ pub async fn axiom_create<R: tauri::Runtime>(
     config: SessionConfig,
 ) -> Result<u64> {
     state.create_for(window.label(), config).map(|id| id.get())
+}
+
+/// Restore payload for `axiom_restore`: preserved ID, profile, and committed history.
+#[derive(serde::Deserialize)]
+pub struct SessionRestoreInput {
+    pub session_id: u64,
+    pub profile: AgentProfile,
+    pub messages: Vec<Message>,
+}
+
+/// Restores a session with a preserved ID and inline history, owned by the calling window.
+#[tauri::command]
+pub async fn axiom_restore<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    restore_json: SessionRestoreInput,
+) -> Result<u64> {
+    let id = SessionId::new(restore_json.session_id)?;
+    state
+        .restore_for(
+            window.label(),
+            id,
+            restore_json.profile,
+            restore_json.messages,
+        )
+        .map(|id| id.get())
+}
+
+/// Lists `{session_id, profile}` entries for sessions owned by the calling window.
+#[tauri::command]
+pub async fn axiom_list_sessions<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+) -> Result<Vec<serde_json::Value>> {
+    Ok(state.list_for(window.label()))
 }
 
 /// Submits a turn on a window-owned session and returns its turn ID.
@@ -102,6 +140,31 @@ pub async fn axiom_complete_tool<R: tauri::Runtime>(
 ) -> Result<()> {
     let inv = InvocationId::new(invocation_id)?;
     state.complete_tool_for(window.label(), inv, output)
+}
+
+/// Emits a `tool.progress` delta for an invocation owned by the calling window.
+#[tauri::command]
+pub async fn axiom_tool_progress<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    invocation_id: u64,
+    delta: String,
+) -> Result<()> {
+    let inv = InvocationId::new(invocation_id)?;
+    state.tool_progress_for(window.label(), inv, &delta)
+}
+
+/// Cancels one active invocation on a window-owned session.
+#[tauri::command]
+pub async fn axiom_cancel_invocation<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+    invocation_id: u64,
+) -> Result<()> {
+    let sid = SessionId::new(session_id)?;
+    let inv = InvocationId::new(invocation_id)?;
+    state.cancel_invocation_for(window.label(), sid, inv)
 }
 
 /// Exports committed messages for a window-owned session.

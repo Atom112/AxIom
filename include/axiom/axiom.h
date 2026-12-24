@@ -143,9 +143,25 @@ int32_t axiom_session_create(struct axiom_runtime_t *runtime,
 AXIOM_API int32_t axiom_session_delete(struct axiom_runtime_t *runtime, uint64_t session_id);
 
 /**
+ * Restores a session with a preserved ID and inline committed history (default memory store).
+ *
+ * `restore_json` is `{"session_id": u64, "profile": AgentProfile, "messages": [Message]}`.
+ * Uses `Runtime::import_session`; custom stores are rejected with `invalid_state`.
+ */
+AXIOM_API
+int32_t axiom_session_restore(struct axiom_runtime_t *runtime,
+                              const char *restore_json,
+                              uint64_t *out_session_id);
+
+/**
  * Lists session IDs as a JSON array string (free with `axiom_string_free`).
  */
 AXIOM_API int32_t axiom_session_list(struct axiom_runtime_t *runtime, char **out_sessions_json);
+
+/**
+ * Lists `{session_id, profile}` objects as a JSON array string (free with `axiom_string_free`).
+ */
+AXIOM_API int32_t axiom_session_list_info(struct axiom_runtime_t *runtime, char **out_json);
 
 /**
  * Subscribes the single event consumer for a session. Returns NULL on error.
@@ -171,6 +187,17 @@ AXIOM_API
 int32_t axiom_session_cancel(struct axiom_runtime_t *runtime,
                              uint64_t session_id,
                              uint64_t turn_id);
+
+/**
+ * Cancels one active tool invocation without cancelling its turn.
+ *
+ * Unknown, completed, or other-session invocations return `not_found`; a host invocation whose
+ * result was already submitted returns `invalid_state`.
+ */
+AXIOM_API
+int32_t axiom_session_cancel_invocation(struct axiom_runtime_t *runtime,
+                                        uint64_t session_id,
+                                        uint64_t invocation_id);
 
 /**
  * Sets or clears the temporary session-level system context; `context = NULL` clears it.
@@ -220,6 +247,18 @@ AXIOM_API
 int32_t axiom_tool_complete(struct axiom_runtime_t *runtime,
                             uint64_t invocation_id,
                             const char *result_json);
+
+/**
+ * Emits a `tool.progress` delta for an active tool invocation.
+ *
+ * Empty or oversized deltas return `invalid_argument`; unknown or completed invocations return
+ * `not_found`; a full progress queue returns `invalid_state` with message
+ * `tool_progress_queue_full` (yield and resend the same delta).
+ */
+AXIOM_API
+int32_t axiom_tool_progress(struct axiom_runtime_t *runtime,
+                            uint64_t invocation_id,
+                            const char *delta);
 
 /**
  * Registers a provider bridge from a `BridgeConfig` JSON string.

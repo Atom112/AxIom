@@ -19,9 +19,23 @@ Runtime and sessions:
 - `int32_t axiom_session_create(axiom_runtime_t*, const char *session_config_json, uint64_t *out_session_id)`
 - `int32_t axiom_session_delete(axiom_runtime_t*, uint64_t session_id)` - idle memory-store sessions only.
 - `int32_t axiom_session_list(axiom_runtime_t*, char **out_sessions_json)` - JSON array of numbers.
+- `int32_t axiom_session_restore(axiom_runtime_t*, const char *restore_json, uint64_t *out_session_id)` -
+  restores a session with a preserved ID and inline committed history on the default in-memory store.
+  `restore_json` is `{"session_id": u64, "profile": AgentProfile, "messages": [Message]}`. Validates the
+  profile, provider, history, and ID; rejects an existing ID with `invalid_state`; emits `session.created`
+  as the first event; advances the session-ID high-water mark. Custom stores are rejected with
+  `invalid_state` (those hosts use the Rust `restore_session` API). Invalid JSON or history is
+  `invalid_argument`; an unknown provider is `not_found`.
+- `int32_t axiom_session_list_info(axiom_runtime_t*, char **out_json)` - JSON array of
+  `{"session_id": u64, "profile": AgentProfile}` objects sorted by session ID.
 - `axiom_stream_t *axiom_session_subscribe(axiom_runtime_t*, uint64_t session_id, uint64_t after_seq)` - `NULL` on error.
 - `int32_t axiom_session_submit(axiom_runtime_t*, uint64_t session_id, const char *input_json, uint64_t *out_turn_id)`
 - `int32_t axiom_session_cancel(axiom_runtime_t*, uint64_t session_id, uint64_t turn_id)`
+- `int32_t axiom_session_cancel_invocation(axiom_runtime_t*, uint64_t session_id, uint64_t invocation_id)` -
+  cancels one active invocation without cancelling its turn; it produces one cancellation-form
+  `tool.completed` (`is_error: true`, `error.code: "cancelled"`) and the turn continues. Unknown,
+  completed, or other-session invocations return `not_found`; a host invocation whose result was
+  already submitted returns `invalid_state`.
 - `int32_t axiom_session_set_context(axiom_runtime_t*, uint64_t session_id, const char *context)` -
   sets or clears the temporary session-level system context; `context` is UTF-8 NUL-terminated and
   `NULL` clears it; effective from the next turn that starts and never persisted to history.
@@ -37,6 +51,11 @@ Tools, bridges, and logs:
 - `int32_t axiom_tool_register(axiom_runtime_t*, const char *tool_spec_json)` - registers a host tool spec.
 - `int32_t axiom_tool_unregister(axiom_runtime_t*, const char *name)`
 - `int32_t axiom_tool_complete(axiom_runtime_t*, uint64_t invocation_id, const char *result_json)` - JSON `ToolOutput`.
+- `int32_t axiom_tool_progress(axiom_runtime_t*, uint64_t invocation_id, const char *delta)` - emits a
+  `tool.progress` delta for an active invocation; non-empty and at most 16 KiB, else `invalid_argument`.
+  A full queue returns `invalid_state` with message `tool_progress_queue_full` (yield asynchronously and
+  resend the same delta); after completion it returns `not_found`. Progress events for an invocation
+  always precede its `tool.completed`.
 - `int32_t axiom_provider_register_bridge(axiom_runtime_t*, const char *bridge_config_json)`
 - `int32_t axiom_provider_emit(axiom_runtime_t*, uint64_t request_id, const char *chunk_json)` - `StreamChunk`
   bounded queue; on `invalid_state`/`provider_queue_full`, yield asynchronously and resend the same chunk.

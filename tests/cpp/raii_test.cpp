@@ -47,6 +47,12 @@ int main() {
     axiom::Session empty_session;
     CHECK(empty_session.set_context("x").code == AXIOM_ERROR_INVALID_STATE);
     CHECK(empty_session.clear_context().code == AXIOM_ERROR_INVALID_STATE);
+    CHECK(empty_session.cancel_invocation(1).code == AXIOM_ERROR_INVALID_STATE);
+    // New invocation progress/cancel wrappers surface backend errors (unknown invocation).
+    auto unknown_progress = runtime.tool_progress(12345, "step");
+    CHECK(unknown_progress.code == AXIOM_ERROR_NOT_FOUND);
+    CHECK(runtime.session_cancel_invocation(sid, 12345).code == AXIOM_ERROR_NOT_FOUND);
+    CHECK(session.cancel_invocation(12345).code == AXIOM_ERROR_NOT_FOUND);
     // Timeout: code 1, no value, empty error.
     auto timeout = stream.poll(0);
     CHECK(timeout.code == AXIOM_POLL_TIMEOUT);
@@ -96,6 +102,34 @@ int main() {
     moved.close();
     CHECK(moved.closed());
     moved.close(); // idempotent
+    // Restore the exported session on a fresh runtime with its original ID.
+    CHECK(messages.is_ok());
+    const std::string exported = *messages;
+    const std::string restore_json = "{\"session_id\":" + std::to_string(sid) +
+                                     ",\"profile\":{\"provider_id\":\"script\","
+                                     "\"model\":\"fixture\",\"tools\":[]},"
+                                     "\"messages\":" +
+                                     exported + "}";
+    auto rt2_result = axiom::Runtime::create("{}");
+    CHECK(rt2_result.is_ok());
+    axiom::Runtime runtime2 = std::move(*rt2_result);
+    CHECK(runtime2.provider_register_bridge("{\"id\":\"script\"}").is_ok());
+    auto restored = runtime2.session_restore(restore_json);
+    CHECK(restored.is_ok());
+    CHECK(*restored == sid);
+    auto duplicate = runtime2.restore_session(restore_json);
+    CHECK(duplicate.code == AXIOM_ERROR_INVALID_STATE);
+    auto restored_messages = runtime2.session(sid)->export_messages();
+    CHECK(restored_messages.is_ok());
+    CHECK(*restored_messages == exported);
+    auto infos = runtime2.session_list_info();
+    CHECK(infos.is_ok());
+    const std::string sid_text = "\"session_id\":" + std::to_string(sid);
+    CHECK(infos->find(sid_text) != std::string::npos);
+    CHECK(infos->find("\"provider_id\":\"script\"") != std::string::npos);
+    auto infos_alias = runtime2.list_session_infos();
+    CHECK(infos_alias.is_ok());
+    CHECK(*infos_alias == *infos);
     // Error-code mapper covers every stable wire code, including permission_denied (-9).
     {
         struct CodeCase { const char* json; int32_t expected; };

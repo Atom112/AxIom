@@ -520,3 +520,545 @@ async fn remote_ref_schema_fails_registration() {
         ErrorCode::InvalidArgument
     );
 }
+
+struct ProgressTool;
+
+#[async_trait]
+impl Tool for ProgressTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "progress".into(),
+            description: "Emits two progress deltas".into(),
+            parameters: json!({"type": "object"}),
+        }
+    }
+
+    async fn call(
+        &self,
+        _args: Value,
+        ctx: ToolContext,
+    ) -> std::result::Result<ToolOutput, AxiomError> {
+        ctx.progress.emit("a").unwrap();
+        ctx.progress.emit("b").unwrap();
+        Ok(ToolOutput::success("done"))
+    }
+}
+
+struct PendingTool {
+    started: Arc<tokio::sync::Notify>,
+    invocation: Arc<std::sync::Mutex<Option<axiom_core::InvocationId>>>,
+    delta: Option<&'static str>,
+}
+
+#[async_trait]
+impl Tool for PendingTool {
+    fn spec(&self) -> ToolSpec {
+        ToolSpec {
+            name: "stuck".into(),
+            description: "Never resolves on its own".into(),
+            parameters: json!({"type": "object"}),
+        }
+    }
+
+    async fn call(
+        &self,
+        _args: Value,
+        ctx: ToolContext,
+    ) -> std::result::Result<ToolOutput, AxiomError> {
+        *self.invocation.lock().unwrap() = Some(ctx.invocation_id);
+        if let Some(delta) = self.delta {
+            ctx.progress.emit(delta).unwrap();
+        }
+        self.started.notify_one();
+        std::future::pending::<std::result::Result<ToolOutput, AxiomError>>().await
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn rust_tool_progress_precedes_completed() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime.register_tool(Arc::new(ProgressTool)).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["progress".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "progress", &json!({}), 1, 1));
+    provider.push(text_items("ok", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "progress".into(),
+        })
+        .unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    let progress: Vec<(String, String, u64)> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolProgress(d) => Some((d.tool_call_id.clone(), d.delta.clone(), e.seq)),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(
+        progress
+            .iter()
+            .map(|(id, delta, _)| (id.as_str(), delta.as_str()))
+            .collect::<Vec<_>>(),
+        vec![("call_1", "a"), ("call_1", "b")]
+    );
+    let completed_seq = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if d.tool_call_id == "call_1" => Some(e.seq),
+            _ => None,
+        })
+        .expect("tool.completed emitted");
+    assert!(progress.iter().all(|(_, _, seq)| *seq < completed_seq));
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn host_tool_progress_via_runtime() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime.register_host_tool(echo_spec()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["echo".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
+    provider.push(text_items("done", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "work".into(),
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        if let EventKind::ToolInvocationRequested(d) = &event.kind {
+            runtime.tool_progress(d.invocation_id, "step 1").unwrap();
+            runtime
+                .complete_tool(d.invocation_id, ToolOutput::success("A"))
+                .unwrap();
+        }
+        let done = is_terminal(&event);
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    let progress_seq = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolProgress(d) if d.delta == "step 1" => Some(e.seq),
+            _ => None,
+        })
+        .expect("tool.progress emitted");
+    let completed_seq = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolCompleted(_) => Some(e.seq),
+            _ => None,
+        })
+        .expect("tool.completed emitted");
+    assert!(progress_seq < completed_seq);
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_invocation_host_tool_turn_continues() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime.register_host_tool(echo_spec()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["echo".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
+    provider.push(text_items("done", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "cancel me".into(),
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    let mut invocation_id = None;
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        if let EventKind::ToolInvocationRequested(d) = &event.kind {
+            invocation_id = Some(d.invocation_id);
+            session.cancel_invocation(d.invocation_id).unwrap();
+        }
+        let done = is_terminal(&event);
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    let inv = invocation_id.expect("invocation requested");
+    let completed: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if d.invocation_id == inv => Some(d.output.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed.len(), 1);
+    assert!(completed[0].is_error);
+    assert_eq!(
+        completed[0].error.as_ref().unwrap().code,
+        ErrorCode::Cancelled
+    );
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+    assert_eq!(
+        runtime
+            .complete_tool(inv, ToolOutput::success("late"))
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(provider.request_count(), 2);
+    let req2 = provider.requests()[1].clone();
+    let tool_msg = req2
+        .messages
+        .iter()
+        .find(|m| m.role == axiom_core::Role::Tool)
+        .expect("tool message in second request");
+    assert!(tool_msg.text().contains("cancelled"));
+    assert_eq!(session.export_messages().last().unwrap().text(), "done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_invocation_rust_tool() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let invocation = Arc::new(std::sync::Mutex::new(None));
+    runtime
+        .register_tool(Arc::new(PendingTool {
+            started: started.clone(),
+            invocation: invocation.clone(),
+            delta: None,
+        }))
+        .unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["stuck".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "stuck", &json!({}), 1, 1));
+    provider.push(text_items("done", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "run stuck".into(),
+        })
+        .unwrap();
+    started.notified().await;
+    let inv = invocation.lock().unwrap().unwrap();
+    session.cancel_invocation(inv).unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    let completed: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if d.invocation_id == inv => Some(d.output.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed.len(), 1);
+    assert!(completed[0].is_error);
+    assert_eq!(
+        completed[0].error.as_ref().unwrap().code,
+        ErrorCode::Cancelled
+    );
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+    assert_eq!(provider.request_count(), 2);
+    assert_eq!(session.export_messages().last().unwrap().text(), "done");
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn cancel_invocation_errors() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime.register_host_tool(echo_spec()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["echo".into()]);
+    let sid = runtime
+        .create_session(session_config(prof.clone()))
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let other_sid = runtime.create_session(session_config(prof)).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
+    provider.push(text_items("done", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "errors".into(),
+        })
+        .unwrap();
+    let (_prefix, trigger) = pump
+        .next_where(Duration::from_secs(3), |e| {
+            matches!(e.kind, EventKind::ToolInvocationRequested(_))
+        })
+        .await;
+    let inv = match &trigger.kind {
+        EventKind::ToolInvocationRequested(d) => d.invocation_id,
+        _ => unreachable!(),
+    };
+    // Unknown invocation.
+    assert_eq!(
+        runtime
+            .cancel_invocation(sid, axiom_core::InvocationId::new(9999).unwrap())
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        session
+            .cancel_invocation(axiom_core::InvocationId::new(9999).unwrap())
+            .unwrap_err()
+            .code,
+        ErrorCode::NotFound
+    );
+    // Invocation belonging to another session.
+    assert_eq!(
+        runtime.cancel_invocation(other_sid, inv).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+    // Result submitted but not yet processed: `complete_tool` removes the pending entry before
+    // `cancel_invocation` runs, so either cancel sees a still-active invocation (`invalid_state`)
+    // or the driver already removed it (`not_found`); never `Ok`.
+    runtime
+        .complete_tool(inv, ToolOutput::success("A"))
+        .unwrap();
+    let race = runtime.cancel_invocation(sid, inv).unwrap_err();
+    assert!(
+        race.code == ErrorCode::InvalidState || race.code == ErrorCode::NotFound,
+        "unexpected cancel error: {race:?}"
+    );
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    let completed: Vec<_> = events
+        .iter()
+        .filter_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if d.invocation_id == inv => Some(d.output.clone()),
+            _ => None,
+        })
+        .collect();
+    assert_eq!(completed.len(), 1);
+    assert!(!completed[0].is_error, "first result must win the race");
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+    // Completed invocation.
+    assert_eq!(
+        runtime.cancel_invocation(sid, inv).unwrap_err().code,
+        ErrorCode::NotFound
+    );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn progress_queue_full_reported() {
+    let mut cfg = turn_config();
+    cfg.event_capacity = 2;
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(cfg);
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime.register_host_tool(echo_spec()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["echo".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
+    provider.push(text_items("done", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "full".into(),
+        })
+        .unwrap();
+    let (_prefix, trigger) = pump
+        .next_where(Duration::from_secs(3), |e| {
+            matches!(e.kind, EventKind::ToolInvocationRequested(_))
+        })
+        .await;
+    let inv = match &trigger.kind {
+        EventKind::ToolInvocationRequested(d) => d.invocation_id,
+        _ => unreachable!(),
+    };
+    let mut full_error = None;
+    for _ in 0..64 {
+        match runtime.tool_progress(inv, "x") {
+            Ok(()) => {}
+            Err(e) => {
+                full_error = Some(e);
+                break;
+            }
+        }
+    }
+    let err = full_error.expect("progress queue should report full");
+    assert_eq!(err.code, ErrorCode::InvalidState);
+    assert_eq!(err.message, "tool_progress_queue_full");
+    runtime
+        .complete_tool(inv, ToolOutput::success("A"))
+        .unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(events.iter().any(|e| matches!(
+        &e.kind,
+        EventKind::ToolProgress(d) if d.delta == "x"
+    )));
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn progress_after_result_submission_is_rejected() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime.register_host_tool(echo_spec()).unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["echo".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "echo", &json!({"text":"A"}), 1, 1));
+    provider.push(text_items("done", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "submit".into(),
+        })
+        .unwrap();
+    let mut events = Vec::new();
+    let mut invocation_id = None;
+    loop {
+        let event = pump.next(Duration::from_secs(3)).await;
+        if let EventKind::ToolInvocationRequested(d) = &event.kind {
+            invocation_id = Some(d.invocation_id);
+            runtime
+                .complete_tool(d.invocation_id, ToolOutput::success("A"))
+                .unwrap();
+            let late = runtime.tool_progress(d.invocation_id, "late").unwrap_err();
+            assert_eq!(late.code, ErrorCode::NotFound);
+        }
+        let done = is_terminal(&event);
+        events.push(event);
+        if done {
+            break;
+        }
+    }
+    let inv = invocation_id.expect("invocation requested");
+    let completed_seq = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if d.invocation_id == inv => Some(e.seq),
+            _ => None,
+        })
+        .expect("tool.completed emitted");
+    for event in &events {
+        if let EventKind::ToolProgress(d) = &event.kind {
+            assert_eq!(d.invocation_id, inv);
+            assert!(
+                event.seq < completed_seq,
+                "progress {} must precede tool.completed {completed_seq}",
+                event.seq
+            );
+        }
+    }
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn queued_progress_precedes_turn_cancel_cleanup() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let started = Arc::new(tokio::sync::Notify::new());
+    let invocation = Arc::new(std::sync::Mutex::new(None));
+    runtime
+        .register_tool(Arc::new(PendingTool {
+            started: started.clone(),
+            invocation: invocation.clone(),
+            delta: Some("queued"),
+        }))
+        .unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(vec!["stuck".into()]);
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(tool_items("call_1", "stuck", &json!({}), 1, 1));
+    provider.push(text_items("never", 1, 1));
+    let turn = session
+        .submit(TurnInput {
+            text: "cancel".into(),
+        })
+        .unwrap();
+    started.notified().await;
+    let inv = invocation.lock().unwrap().unwrap();
+    session.cancel(turn).unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    let mut progress_seqs = Vec::new();
+    let mut completed_seq = None;
+    for event in &events {
+        match &event.kind {
+            EventKind::ToolProgress(d) if d.invocation_id == inv => {
+                assert_eq!(d.delta, "queued");
+                progress_seqs.push(event.seq);
+            }
+            EventKind::ToolCompleted(d) if d.invocation_id == inv => {
+                assert!(d.output.is_error);
+                assert_eq!(d.output.error.as_ref().unwrap().code, ErrorCode::Cancelled);
+                completed_seq = Some(event.seq);
+            }
+            _ => {}
+        }
+    }
+    let terminal_seqs: Vec<u64> = events
+        .iter()
+        .filter(|e| is_terminal(e))
+        .map(|e| e.seq)
+        .collect();
+    assert_eq!(terminal_seqs.len(), 1, "exactly one terminal event");
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCancelled(_)
+    ));
+    assert!(!events.iter().any(|e| matches!(
+        e.kind,
+        EventKind::TurnCompleted(_) | EventKind::TurnFailed(_)
+    )));
+    let completed_seq = completed_seq.expect("cancelled tool.completed emitted");
+    assert!(!progress_seqs.is_empty(), "queued progress was published");
+    for seq in &progress_seqs {
+        assert!(
+            *seq < completed_seq,
+            "progress after cancelled tool.completed"
+        );
+        assert!(*seq < terminal_seqs[0], "progress after terminal event");
+    }
+}

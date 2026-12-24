@@ -12,9 +12,9 @@ pub mod telemetry;
 pub mod traits;
 
 pub use config::{
-    AgentProfile, BridgeConfig, MAX_SESSION_CONTEXT_BYTES, MAX_TURN_INPUT_BYTES, ProfileOverrides,
-    ProviderConfig, ProviderKind, RetryConfig, RuntimeConfig, SessionConfig, SpawnArgs, TurnInput,
-    TurnPolicy,
+    AgentProfile, BridgeConfig, MAX_SESSION_CONTEXT_BYTES, MAX_TOOL_PROGRESS_DELTA_BYTES,
+    MAX_TURN_INPUT_BYTES, ProfileOverrides, ProviderConfig, ProviderKind, RetryConfig,
+    RuntimeConfig, SessionConfig, SpawnArgs, TurnInput, TurnPolicy,
 };
 pub use error::{AxiomError, ErrorCode, ProviderError, Result, ToolError};
 pub use event::{Event, EventBatch, EventKind};
@@ -24,8 +24,8 @@ pub use model::{
     TurnId, Usage, check_wire_id,
 };
 pub use traits::{
-    IterationContext, PromptSource, Provider, SessionStore, Tool, ToolContext, ToolProvider,
-    TurnContext, TurnHook,
+    IterationContext, ProgressSink, PromptSource, Provider, SessionStore, Tool, ToolContext,
+    ToolProgress, ToolProvider, TurnContext, TurnHook,
 };
 
 /// Event/config JSON schema version.

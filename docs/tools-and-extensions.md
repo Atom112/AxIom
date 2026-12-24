@@ -42,6 +42,27 @@ the profile's `tool_concurrency` window; completion order does not change histor
   message at the original call index.
 - Late, duplicate, or wrong-ID backfills find no active pending invocation and return `not_found`
   without emitting events or mutating history.
+- Progress: host tools call `Runtime::tool_progress(invocation_id, delta)` and Rust tools call
+  `ToolContext::progress.emit(delta)` (or `ToolProgress::silent()` when no channel is attached). The
+  delta must be non-empty and at most `MAX_TOOL_PROGRESS_DELTA_BYTES` (16 KiB), else `invalid_argument`;
+  a full progress queue returns `invalid_state` with message `tool_progress_queue_full` and the caller
+  must yield and resend the same delta. Progress is accepted only while the invocation is active
+  (`not_found` afterward; for a host invocation, `not_found` as soon as `complete_tool` has accepted
+  the result). Every `tool.progress` for an invocation is published before that invocation's
+  `tool.completed`: the turn driver removes the active entry and flushes the progress queue before
+  completing it, and turn cancellation/failure cleanup flushes before emitting cancellation or
+  failure events. Binding surfaces: C ABI `axiom_tool_progress`, C++ `Runtime::tool_progress`, Node
+  `AgentRuntime.toolProgress`, Tauri `axiom_tool_progress`.
+- Per-invocation cancellation: `Session::cancel_invocation(invocation_id)` (or
+  `Runtime::cancel_invocation(session_id, invocation_id)`) cancels one active invocation — Rust or
+  host, including a subagent wait — without cancelling the turn. It emits exactly one
+  cancellation-form `tool.completed` for that invocation and the turn continues to the next iteration;
+  unknown, completed, or other-session invocations return `not_found`, and a host invocation whose
+  result was already submitted returns `invalid_state`. Existing turn-level cancellation still revokes
+  every unfinished invocation and ends with `turn.cancelled`. Binding surfaces: C ABI
+  `axiom_session_cancel_invocation`, C++ `Session::cancel_invocation` /
+  `Runtime::session_cancel_invocation`, Node `Session.cancelInvocation`, Tauri
+  `axiom_cancel_invocation`.
 - Cancellation produces a cancellation-form `tool.completed` (`is_error: true`,
   `error.code: "cancelled"`) for unfinished invocations in invocation-id order.
 

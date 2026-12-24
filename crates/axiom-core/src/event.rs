@@ -57,6 +57,14 @@ pub struct ToolInvocationRequestedData {
     pub arguments: Value,
 }
 
+/// Data for `tool.progress`.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ToolProgressData {
+    pub invocation_id: InvocationId,
+    pub tool_call_id: String,
+    pub delta: String,
+}
+
 /// Data for `tool.completed`; `ToolOutput` fields are flattened into `data`.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
 pub struct ToolCompletedData {
@@ -230,6 +238,7 @@ pub enum EventKind {
     ReasoningDelta(DeltaData),
     MessageCompleted(MessageCompletedData),
     ToolInvocationRequested(ToolInvocationRequestedData),
+    ToolProgress(ToolProgressData),
     ToolCompleted(ToolCompletedData),
     ProviderRequest(ProviderRequestData),
     ProviderRetry(ProviderRetryData),
@@ -251,6 +260,7 @@ impl EventKind {
             EventKind::ReasoningDelta(_) => "reasoning.delta",
             EventKind::MessageCompleted(_) => "message.completed",
             EventKind::ToolInvocationRequested(_) => "tool.invocation_requested",
+            EventKind::ToolProgress(_) => "tool.progress",
             EventKind::ToolCompleted(_) => "tool.completed",
             EventKind::ProviderRequest(_) => "provider.request",
             EventKind::ProviderRetry(_) => "provider.retry",
@@ -317,6 +327,7 @@ impl Serialize for Event {
             EventKind::ReasoningDelta(d) => map.serialize_entry("data", d)?,
             EventKind::MessageCompleted(d) => map.serialize_entry("data", d)?,
             EventKind::ToolInvocationRequested(d) => map.serialize_entry("data", d)?,
+            EventKind::ToolProgress(d) => map.serialize_entry("data", d)?,
             EventKind::ToolCompleted(d) => map.serialize_entry("data", d)?,
             EventKind::ProviderRequest(d) => map.serialize_entry("data", d)?,
             EventKind::ProviderRetry(d) => map.serialize_entry("data", d)?,
@@ -386,6 +397,7 @@ impl<'de> Deserialize<'de> for Event {
             "reasoning.delta" => EventKind::ReasoningDelta(parse(data)?),
             "message.completed" => EventKind::MessageCompleted(parse(data)?),
             "tool.invocation_requested" => EventKind::ToolInvocationRequested(parse(data)?),
+            "tool.progress" => EventKind::ToolProgress(parse(data)?),
             "tool.completed" => EventKind::ToolCompleted(parse(data)?),
             "provider.request" => EventKind::ProviderRequest(parse(data)?),
             "provider.retry" => EventKind::ProviderRetry(parse(data)?),
@@ -459,6 +471,7 @@ impl JsonSchema for Event {
             variant!("reasoning.delta", DeltaData),
             variant!("message.completed", MessageCompletedData),
             variant!("tool.invocation_requested", ToolInvocationRequestedData),
+            variant!("tool.progress", ToolProgressData),
             variant!("tool.completed", ToolCompletedData),
             variant!("provider.request", ProviderRequestData),
             variant!("provider.retry", ProviderRetryData),

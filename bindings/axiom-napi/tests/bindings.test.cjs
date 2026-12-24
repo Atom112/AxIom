@@ -91,6 +91,48 @@ test('bridge and manual host tool flow preserves events and history', async () =
   await rt.shutdown();
 });
 
+test('restoreSession and listSessionInfos round-trip a session', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  const profile = { provider_id: 'script', model: 'fixture', tools: [] };
+  const session = await rt.createSession({ profile });
+  assert.equal(session.id, 1);
+  await session.submit({ text: 'remember me' });
+  for await (const event of session.events()) {
+    if (event.type === 'provider.request') {
+      const rid = event.data.request_id;
+      await rt.providerEmit(rid, { type: 'text_delta', delta: 'saved' });
+      await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 2, output_tokens: 1 } });
+      await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+      await rt.providerComplete(rid);
+    } else if (event.type === 'turn.completed') {
+      break;
+    }
+  }
+  const exported = await session.exportMessages();
+  assert.equal(exported.length, 2);
+  await rt.shutdown();
+
+  const rt2 = new AgentRuntime({});
+  await rt2.registerProviderBridge({ id: 'script' });
+  const restore = { session_id: session.id, profile, messages: exported };
+  const restored = await rt2.restoreSession(restore);
+  assert.equal(restored.id, session.id);
+  assert.deepEqual(await restored.exportMessages(), exported);
+  const infos = await rt2.listSessionInfos();
+  assert.equal(infos.length, 1);
+  assert.equal(infos[0].session_id, session.id);
+  assert.equal(infos[0].profile.provider_id, 'script');
+  assert.equal(infos[0].profile.model, 'fixture');
+  assert.equal(infos[0].profile.system_prompt, '');
+  assert.deepEqual(infos[0].profile.tools, []);
+  await assert.rejects(
+    () => rt2.restoreSession(restore),
+    (e) => e.code === 'invalid_state',
+  );
+  await rt2.shutdown();
+});
+
 test('registerTool dispatches async handlers once, converts results and failures', async () => {
   const rt = new AgentRuntime({});
   await rt.registerProviderBridge({ id: 'script' });
@@ -323,5 +365,79 @@ test('orphaned in-flight pull settles when the iterator is returned', async () =
   });
   const settled = await Promise.race([pending, timeout]);
   assert.deepEqual(settled, { done: true, value: undefined });
+  await rt.shutdown();
+});
+
+test('tool progress and per-invocation cancel keep the turn running', async () => {
+  const rt = new AgentRuntime({});
+  await rt.registerProviderBridge({ id: 'script' });
+  await rt.registerHostTool(echoSpec);
+  const session = await rt.createSession({
+    profile: { provider_id: 'script', model: 'fixture', tools: ['echo'] },
+  });
+  const events = [];
+  let requests = 0;
+  let invocation = null;
+  let progressSeq = null;
+  let completedSeq = null;
+  let completed = false;
+  await session.submit({ text: 'progress' });
+  for await (const event of session.events()) {
+    events.push(event);
+    if (event.type === 'provider.request') {
+      requests += 1;
+      const rid = event.data.request_id;
+      if (requests === 1) {
+        await rt.providerEmit(rid, {
+          type: 'tool_call_delta',
+          index: 0,
+          id: 'call_1',
+          name: 'echo',
+          arguments_delta: '{"text":"A"}',
+        });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await rt.providerComplete(rid);
+      } else {
+        const toolMessage = event.data.request.messages.find((m) => m.role === 'tool');
+        assert.ok(toolMessage);
+        assert.match(toolMessage.content[0].text, /cancelled/);
+        await rt.providerEmit(rid, { type: 'text_delta', delta: 'done' });
+        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await rt.providerComplete(rid);
+      }
+    } else if (event.type === 'tool.invocation_requested') {
+      invocation = event.data.invocation_id;
+      await rt.toolProgress(invocation, 'step 1');
+      await assert.rejects(
+        () => rt.toolProgress(invocation, ''),
+        (e) => e.code === 'invalid_argument',
+      );
+    } else if (event.type === 'tool.progress') {
+      assert.equal(event.data.invocation_id, invocation);
+      assert.equal(event.data.tool_call_id, 'call_1');
+      assert.equal(event.data.delta, 'step 1');
+      progressSeq = event.seq;
+      await session.cancelInvocation(invocation);
+      await assert.rejects(
+        () => rt.completeTool(invocation, { is_error: false, result: 'late' }),
+        (e) => e.code === 'not_found',
+      );
+    } else if (event.type === 'tool.completed') {
+      assert.equal(event.data.invocation_id, invocation);
+      assert.equal(event.data.is_error, true);
+      assert.equal(event.data.error.code, 'cancelled');
+      completedSeq = event.seq;
+    } else if (event.type === 'turn.completed') {
+      completed = true;
+      assert.equal(event.data.reason, 'complete');
+      assert.equal(event.data.final_message.content[0].text, 'done');
+      break;
+    }
+  }
+  assert.ok(completed);
+  assert.equal(requests, 2);
+  assert.ok(progressSeq < completedSeq);
+  const messages = await session.exportMessages();
+  assert.equal(messages[messages.length - 1].content[0].text, 'done');
   await rt.shutdown();
 });

@@ -23,8 +23,9 @@ use std::time::Duration;
 
 use axiom_core::event::Event;
 use axiom_core::{
-    AxiomError, BridgeConfig, InvocationId, ProviderError, RequestId, Result, RuntimeConfig,
-    SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
+    AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, ProviderError, RequestId,
+    Result, RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId,
+    TurnInput,
 };
 use axiom_runtime::Runtime;
 
@@ -148,6 +149,42 @@ pub extern "C" fn axiom_session_delete(runtime: *mut axiom_runtime_t, session_id
     })
 }
 
+/// Restores a session with a preserved ID and inline committed history (default memory store).
+///
+/// `restore_json` is `{"session_id": u64, "profile": AgentProfile, "messages": [Message]}`.
+/// Uses `Runtime::import_session`; custom stores are rejected with `invalid_state`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_restore(
+    runtime: *mut axiom_runtime_t,
+    restore_json: *const c_char,
+    out_session_id: *mut u64,
+) -> i32 {
+    if !out_session_id.is_null() {
+        unsafe { *out_session_id = 0 };
+    }
+    #[derive(serde::Deserialize)]
+    struct RestoreSessionJson {
+        session_id: u64,
+        profile: AgentProfile,
+        messages: Vec<Message>,
+    }
+    catch_code(|| {
+        if out_session_id.is_null() {
+            return Err(AxiomError::invalid_argument("out_session_id is null"));
+        }
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(restore_json, "restore_json")?;
+        let restore: RestoreSessionJson = parse_json(text, "session restore")?;
+        let id = SessionId::new(restore.session_id)?;
+        let id = handle
+            .runtime
+            .import_session(id, restore.profile, restore.messages)?;
+        unsafe { *out_session_id = id.get() };
+        Ok(())
+    })
+}
+
 /// Lists session IDs as a JSON array string (free with `axiom_string_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn axiom_session_list(
@@ -167,6 +204,36 @@ pub extern "C" fn axiom_session_list(
         let json = to_json(&ids)?;
         let ptr = to_c_string(json)?;
         unsafe { *out_sessions_json = ptr };
+        Ok(())
+    })
+}
+
+/// Lists `{session_id, profile}` objects as a JSON array string (free with `axiom_string_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_list_info(
+    runtime: *mut axiom_runtime_t,
+    out_json: *mut *mut c_char,
+) -> i32 {
+    if !out_json.is_null() {
+        unsafe { *out_json = ptr::null_mut() };
+    }
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        if out_json.is_null() {
+            return Err(AxiomError::invalid_argument("out_json is null"));
+        }
+        let mut entries = Vec::new();
+        for id in handle.runtime.list_sessions() {
+            let profile = handle.runtime.session(id)?.profile();
+            entries.push(serde_json::json!({
+                "session_id": id.get(),
+                "profile": profile,
+            }));
+        }
+        let json = to_json(&entries)?;
+        let ptr = to_c_string(json)?;
+        unsafe { *out_json = ptr };
         Ok(())
     })
 }
@@ -230,6 +297,25 @@ pub extern "C" fn axiom_session_cancel(
         let sid = SessionId::new(session_id)?;
         let tid = TurnId::new(turn_id)?;
         handle.runtime.session(sid)?.cancel(tid)
+    })
+}
+
+/// Cancels one active tool invocation without cancelling its turn.
+///
+/// Unknown, completed, or other-session invocations return `not_found`; a host invocation whose
+/// result was already submitted returns `invalid_state`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_cancel_invocation(
+    runtime: *mut axiom_runtime_t,
+    session_id: u64,
+    invocation_id: u64,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let sid = SessionId::new(session_id)?;
+        let iid = InvocationId::new(invocation_id)?;
+        handle.runtime.cancel_invocation(sid, iid)
     })
 }
 
@@ -397,6 +483,26 @@ pub extern "C" fn axiom_tool_complete(
         let output: ToolOutput = parse_json(text, "ToolOutput")?;
         let id = InvocationId::new(invocation_id)?;
         handle.runtime.complete_tool(id, output)
+    })
+}
+
+/// Emits a `tool.progress` delta for an active tool invocation.
+///
+/// Empty or oversized deltas return `invalid_argument`; unknown or completed invocations return
+/// `not_found`; a full progress queue returns `invalid_state` with message
+/// `tool_progress_queue_full` (yield and resend the same delta).
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_tool_progress(
+    runtime: *mut axiom_runtime_t,
+    invocation_id: u64,
+    delta: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(delta, "delta")?;
+        let id = InvocationId::new(invocation_id)?;
+        handle.runtime.tool_progress(id, text)
     })
 }
 

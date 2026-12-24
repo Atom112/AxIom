@@ -10,6 +10,8 @@ import type {
   ProviderError,
   RuntimeConfig,
   SessionConfig,
+  SessionInfo,
+  SessionRestore,
   StreamChunk,
   ToolContext,
   ToolHandler,
@@ -242,6 +244,10 @@ export class Session {
     return callNative(() => this.native.cancel(this.id, turnId));
   }
 
+  async cancelInvocation(invocationId: number): Promise<void> {
+    return callNative(() => this.native.cancelInvocation(this.id, invocationId));
+  }
+
   async setContext(text: string | null): Promise<void> {
     return callNative(() => this.native.setSessionContext(this.id, text));
   }
@@ -283,6 +289,15 @@ export class AgentRuntime {
 
   async listSessions(): Promise<number[]> {
     return callNative(() => this.native.listSessions());
+  }
+
+  async restoreSession(restore: SessionRestore): Promise<Session> {
+    const id = callNative(() => this.native.restoreSession(restore));
+    return new Session(this.native, id);
+  }
+
+  async listSessionInfos(): Promise<SessionInfo[]> {
+    return callNative(() => this.native.listSessionInfos());
   }
 
   async deleteSession(id: number): Promise<void> {
@@ -352,6 +367,10 @@ export class AgentRuntime {
 
   async completeTool(invocationId: number, output: ToolOutput): Promise<void> {
     callNative(() => this.native.completeTool(invocationId, output));
+  }
+
+  async toolProgress(invocationId: number, delta: string): Promise<void> {
+    callNative(() => this.native.toolProgress(invocationId, delta));
   }
 
   async shutdown(): Promise<void> {

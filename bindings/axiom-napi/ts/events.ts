@@ -40,6 +40,12 @@ export interface ToolInvocationRequestedData {
   arguments: any;
 }
 
+export interface ToolProgressData {
+  invocation_id: number;
+  tool_call_id: string;
+  delta: string;
+}
+
 export type ToolCompletedData = {
   invocation_id: number;
   tool_call_id: string;
@@ -100,6 +106,7 @@ export type EventType =
   | 'reasoning.delta'
   | 'message.completed'
   | 'tool.invocation_requested'
+  | 'tool.progress'
   | 'tool.completed'
   | 'provider.request'
   | 'provider.retry'
@@ -118,6 +125,7 @@ export type EventTypeMap = {
   'reasoning.delta': DeltaData;
   'message.completed': MessageCompletedData;
   'tool.invocation_requested': ToolInvocationRequestedData;
+  'tool.progress': ToolProgressData;
   'tool.completed': ToolCompletedData;
   'provider.request': ProviderRequestData;
   'provider.retry': ProviderRetryData;
