@@ -261,6 +261,45 @@ int32_t axiom_tool_progress(struct axiom_runtime_t *runtime,
                             const char *delta);
 
 /**
+ * Registers a host hook from a `HookConfig` JSON string.
+ *
+ * Writes the new hook ID to `out_hook_id` (reset to `0` before validation). Phase 1 accepts
+ * `prompt_source` and `on_tool_call`; the other kinds fail with `invalid_argument`.
+ */
+AXIOM_API
+int32_t axiom_hook_register(struct axiom_runtime_t *runtime,
+                            const char *hook_config_json,
+                            uint64_t *out_hook_id);
+
+/**
+ * Unregisters a host hook by ID; future turn snapshots no longer include it.
+ */
+AXIOM_API int32_t axiom_hook_unregister(struct axiom_runtime_t *runtime, uint64_t hook_id);
+
+/**
+ * Answers a pending `hook.request` from a `HookResponse` JSON string.
+ *
+ * Structural validation happens before the request is consumed: an invalid response returns
+ * `invalid_argument` and leaves the request pending so the host may resend a corrected reply.
+ * Unknown, expired, cancelled, or duplicate IDs return `not_found`.
+ */
+AXIOM_API
+int32_t axiom_hook_respond(struct axiom_runtime_t *runtime,
+                           uint64_t request_id,
+                           const char *response_json);
+
+/**
+ * Atomically registers a host action from an `ActionConfig` JSON string: the host tool and its
+ * approval metadata.
+ */
+AXIOM_API int32_t axiom_action_register(struct axiom_runtime_t *runtime, const char *action_json);
+
+/**
+ * Unregisters a host action by UTF-8 tool name and removes its host tool.
+ */
+AXIOM_API int32_t axiom_action_unregister(struct axiom_runtime_t *runtime, const char *name);
+
+/**
  * Registers a provider bridge from a `BridgeConfig` JSON string.
  */
 AXIOM_API

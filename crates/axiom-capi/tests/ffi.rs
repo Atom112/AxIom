@@ -11,11 +11,12 @@ use std::sync::{Arc, Mutex};
 use std::time::{Duration, Instant};
 
 use axiom::{
-    axiom_abi_version, axiom_events_free, axiom_last_error, axiom_log_callback_t,
-    axiom_provider_complete, axiom_provider_emit, axiom_provider_register_bridge,
-    axiom_runtime_create, axiom_runtime_free, axiom_runtime_shutdown, axiom_runtime_t,
-    axiom_session_cancel, axiom_session_cancel_invocation, axiom_session_create,
-    axiom_session_delete, axiom_session_export_messages, axiom_session_list,
+    axiom_abi_version, axiom_action_register, axiom_action_unregister, axiom_events_free,
+    axiom_hook_register, axiom_hook_respond, axiom_hook_unregister, axiom_last_error,
+    axiom_log_callback_t, axiom_provider_complete, axiom_provider_emit,
+    axiom_provider_register_bridge, axiom_runtime_create, axiom_runtime_free,
+    axiom_runtime_shutdown, axiom_runtime_t, axiom_session_cancel, axiom_session_cancel_invocation,
+    axiom_session_create, axiom_session_delete, axiom_session_export_messages, axiom_session_list,
     axiom_session_list_info, axiom_session_restore, axiom_session_set_context,
     axiom_session_submit, axiom_session_subscribe, axiom_set_log_callback, axiom_stream_close,
     axiom_stream_poll, axiom_stream_t, axiom_string_free, axiom_tool_complete, axiom_tool_progress,
@@ -1063,5 +1064,379 @@ fn tool_progress_and_cancel_invocation_over_c_abi() {
     assert!(invocation_id.is_some());
     assert!(progress_seq.unwrap() < completed_seq.unwrap());
     axiom_stream_close(stream);
+    axiom_runtime_free(runtime);
+}
+
+fn register_hook(runtime: *mut axiom_runtime_t, config: Value) -> std::result::Result<u64, i32> {
+    let text = cs(&config.to_string());
+    let mut id = 12345u64;
+    let code = axiom_hook_register(runtime, text.as_ptr(), &mut id);
+    if code == 0 {
+        assert!(id > 0);
+        Ok(id)
+    } else {
+        assert_eq!(id, 0, "out_hook_id must be reset to 0 before validation");
+        Err(code)
+    }
+}
+
+fn respond_hook(runtime: *mut axiom_runtime_t, request_id: u64, response: Value) -> i32 {
+    let text = cs(&response.to_string());
+    axiom_hook_respond(runtime, request_id, text.as_ptr())
+}
+
+#[test]
+fn hook_and_action_exports_over_c_abi() {
+    let runtime = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+
+    // NULL and out-param validation.
+    assert_eq!(
+        axiom_hook_register(
+            ptr::null_mut(),
+            cs("{\"kind\":\"prompt_source\"}").as_ptr(),
+            &mut 1u64
+        ),
+        -1
+    );
+    let mut out = 777u64;
+    assert_eq!(
+        axiom_hook_register(
+            runtime,
+            cs("{\"kind\":\"prompt_source\"}").as_ptr(),
+            ptr::null_mut()
+        ),
+        -1
+    );
+    assert_eq!(out, 777);
+    let bad_json = cs("{bad");
+    out = 777;
+    assert_eq!(
+        axiom_hook_register(runtime, bad_json.as_ptr(), &mut out),
+        -1
+    );
+    assert_eq!(out, 0);
+    assert_eq!(last_error_code(), "invalid_argument");
+    assert_eq!(
+        register_hook(runtime, json!({"kind":"prompt_source","extra":1})),
+        Err(-1)
+    );
+    assert_eq!(
+        register_hook(
+            runtime,
+            json!({"kind":"prompt_source","approval_policy":{}})
+        ),
+        Err(-1)
+    );
+    assert_eq!(
+        register_hook(runtime, json!({"kind":"before_iteration"})),
+        Err(-1)
+    );
+    assert_eq!(
+        register_hook(runtime, json!({"kind":"after_iteration"})),
+        Err(-1)
+    );
+    assert_eq!(
+        register_hook(runtime, json!({"kind":"tool_provider"})),
+        Err(-1)
+    );
+    assert_eq!(axiom_hook_unregister(runtime, 0), -1);
+    assert_eq!(axiom_hook_unregister(runtime, 999), -3);
+    assert_eq!(respond_hook(runtime, 0, json!({"result": {}})), -1);
+    assert_eq!(
+        respond_hook(
+            runtime,
+            1,
+            json!({"result": {}, "error": {"code":"internal","message":"x"}})
+        ),
+        -1
+    );
+    assert_eq!(last_error_code(), "invalid_argument");
+    assert_eq!(axiom_hook_respond(runtime, 1, ptr::null()), -1);
+    assert_eq!(
+        axiom_action_register(ptr::null_mut(), cs("{}").as_ptr()),
+        -1
+    );
+    assert_eq!(axiom_action_register(runtime, cs("{bad").as_ptr()), -1);
+    assert_eq!(axiom_action_unregister(runtime, cs("").as_ptr()), -1);
+    assert_eq!(
+        axiom_action_unregister(ptr::null_mut(), cs("x").as_ptr()),
+        -1
+    );
+    assert_eq!(axiom_action_unregister(runtime, cs("").as_ptr()), -1);
+    assert_eq!(axiom_action_unregister(runtime, cs("missing").as_ptr()), -3);
+
+    // Prompt-source hook flow: validation-before-consume, respond, duplicate, late reply.
+    let prompt_hook = register_hook(runtime, json!({"kind":"prompt_source"})).unwrap();
+    let sid = create_session(runtime, &[]);
+    let stream = axiom_session_subscribe(runtime, sid, 0);
+    assert!(!stream.is_null());
+    assert_eq!(poll_event(stream, 500)["type"], "session.created");
+    let input = cs(&json!({"text":"go"}).to_string());
+    let mut turn_id = 0u64;
+    assert_eq!(
+        axiom_session_submit(runtime, sid, input.as_ptr(), &mut turn_id),
+        0
+    );
+    assert_eq!(poll_event(stream, 500)["type"], "turn.started");
+    let hook_event = poll_event(stream, 500);
+    assert_eq!(hook_event["type"], "hook.request");
+    assert_eq!(hook_event["data"]["kind"], "prompt_source");
+    assert_eq!(hook_event["data"]["hook_id"], prompt_hook);
+    let request_id = hook_event["data"]["request_id"].as_u64().unwrap();
+
+    // Wrong shape for the kind: invalid_argument, request stays pending.
+    assert_eq!(
+        respond_hook(
+            runtime,
+            request_id,
+            json!({"result": {"fragments": "nope"}})
+        ),
+        -1
+    );
+    assert_eq!(last_error_code(), "invalid_argument");
+    assert_eq!(
+        respond_hook(runtime, 9999, json!({"result": {"fragments": []}})),
+        -3
+    );
+    let fragments = json!({"result": {"fragments": [{
+        "role": "system",
+        "content": [{"type": "text", "text": "C-SYS"}],
+        "tool_calls": []
+    }]}});
+    assert_eq!(respond_hook(runtime, request_id, fragments), 0);
+    assert_eq!(
+        respond_hook(runtime, request_id, json!({"result": {"fragments": []}})),
+        -3
+    );
+    assert_eq!(last_error_code(), "not_found");
+
+    // Provider request carries the fragment; complete the turn.
+    let provider_event = loop {
+        let event = poll_event(stream, 500);
+        if event["type"] == "provider.request" {
+            break event;
+        }
+        assert_eq!(event["type"], "iteration.started");
+    };
+    let messages = &provider_event["data"]["request"]["messages"];
+    assert_eq!(messages[0]["role"], "system");
+    assert_eq!(messages[0]["content"][0]["text"], "C-SYS");
+    let rid = provider_event["data"]["request_id"].as_u64().unwrap();
+    assert_eq!(
+        emit(runtime, rid, json!({"type":"text_delta","delta":"done"})),
+        0
+    );
+    assert_eq!(
+        emit(runtime, rid, json!({"type":"finish","reason":"stop"})),
+        0
+    );
+    assert_eq!(complete_ok(runtime, rid), 0);
+    let terminal = loop {
+        let event = poll_event(stream, 500);
+        if event["type"] == "turn.completed" || event["type"] == "turn.failed" {
+            break event;
+        }
+    };
+    assert_eq!(terminal["type"], "turn.completed");
+    assert_eq!(axiom_hook_unregister(runtime, prompt_hook), 0);
+    assert_eq!(axiom_hook_unregister(runtime, prompt_hook), -3);
+
+    // Action + approval hook flow: allow executes the host tool.
+    let write_spec = json!({
+        "name": "write_tool",
+        "description": "Write",
+        "parameters": {"type":"object","properties":{"text":{"type":"string"}},
+                       "required":["text"],"additionalProperties":false}
+    });
+    let action = json!({"tool": write_spec, "title": "Write tool", "risk": "write"});
+    assert_eq!(
+        axiom_action_register(runtime, cs(&action.to_string()).as_ptr()),
+        0
+    );
+    assert_eq!(
+        axiom_action_register(runtime, cs(&action.to_string()).as_ptr()),
+        -1
+    );
+    assert_eq!(last_error_code(), "invalid_argument");
+    let approval = register_hook(
+        runtime,
+        json!({"kind":"on_tool_call","approval_policy":{"auto_allow":["read"]}}),
+    )
+    .unwrap();
+    let sid2 = create_session(runtime, &["write_tool"]);
+    let stream2 = axiom_session_subscribe(runtime, sid2, 0);
+    assert_eq!(poll_event(stream2, 500)["type"], "session.created");
+    let mut turn2 = 0u64;
+    assert_eq!(
+        axiom_session_submit(runtime, sid2, input.as_ptr(), &mut turn2),
+        0
+    );
+    let mut saw_approval = false;
+    let mut completed_tool = false;
+    let mut terminal2 = false;
+    let mut provider_requests = 0usize;
+    while !terminal2 {
+        let event = poll_event(stream2, 500);
+        let ty = event["type"].as_str().unwrap().to_owned();
+        match ty.as_str() {
+            "provider.request" => {
+                provider_requests += 1;
+                let rid = event["data"]["request_id"].as_u64().unwrap();
+                if provider_requests == 1 {
+                    assert_eq!(
+                        emit(
+                            runtime,
+                            rid,
+                            json!({
+                                "type":"tool_call_delta","index":0,"id":"call_1",
+                                "name":"write_tool","arguments_delta":"{\"text\":\"W\"}"
+                            })
+                        ),
+                        0
+                    );
+                    assert_eq!(
+                        emit(runtime, rid, json!({"type":"finish","reason":"tool_calls"})),
+                        0
+                    );
+                    assert_eq!(complete_ok(runtime, rid), 0);
+                } else {
+                    assert_eq!(
+                        emit(runtime, rid, json!({"type":"text_delta","delta":"ok"})),
+                        0
+                    );
+                    assert_eq!(
+                        emit(runtime, rid, json!({"type":"finish","reason":"stop"})),
+                        0
+                    );
+                    assert_eq!(complete_ok(runtime, rid), 0);
+                }
+            }
+            "hook.request" => {
+                saw_approval = true;
+                let data = &event["data"];
+                assert_eq!(data["kind"], "on_tool_call");
+                assert_eq!(data["hook_id"], approval);
+                assert_eq!(data["payload"]["approval"]["title"], "Write tool");
+                assert_eq!(data["payload"]["approval"]["risk"], "write");
+                let req_id = data["request_id"].as_u64().unwrap();
+                assert_eq!(respond_hook(runtime, req_id, json!({"result": {}})), 0);
+            }
+            "tool.invocation_requested" => {
+                let inv = event["data"]["invocation_id"].as_u64().unwrap();
+                assert_eq!(
+                    axiom_tool_complete(
+                        runtime,
+                        inv,
+                        cs("{\"is_error\":false,\"result\":\"W-ok\"}").as_ptr()
+                    ),
+                    0
+                );
+            }
+            "tool.completed" => {
+                completed_tool = event["data"]["is_error"] == false;
+            }
+            "turn.completed" => terminal2 = true,
+            "turn.failed" => panic!("unexpected turn.failed: {event}"),
+            _ => {}
+        }
+    }
+    assert!(saw_approval);
+    assert!(completed_tool);
+    assert_eq!(provider_requests, 2);
+    assert_eq!(
+        axiom_action_unregister(runtime, cs("write_tool").as_ptr()),
+        0
+    );
+    assert_eq!(
+        axiom_action_unregister(runtime, cs("write_tool").as_ptr()),
+        -3
+    );
+    axiom_stream_close(stream);
+    axiom_stream_close(stream2);
+
+    // Shutdown rejects hook/action entry points with invalid_state.
+    assert_eq!(axiom_runtime_shutdown(runtime), 0);
+    assert_eq!(
+        register_hook(runtime, json!({"kind":"prompt_source"})),
+        Err(-2)
+    );
+    assert_eq!(axiom_hook_unregister(runtime, 1), -2);
+    assert_eq!(respond_hook(runtime, 1, json!({"result": {}})), -2);
+    assert_eq!(
+        axiom_action_register(runtime, cs(&action.to_string()).as_ptr()),
+        -2
+    );
+    assert_eq!(
+        axiom_action_unregister(runtime, cs("write_tool").as_ptr()),
+        -2
+    );
+    axiom_runtime_free(runtime);
+}
+
+#[test]
+fn hook_queue_full_maps_to_turn_failed_over_c_abi() {
+    let runtime = axiom_runtime_create(cs("{\"event_capacity\":1}").as_ptr());
+    assert!(!runtime.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+    assert!(register_hook(runtime, json!({"kind":"prompt_source"})).unwrap() > 0);
+    let session_cfg = cs(&json!({
+        "profile": {"provider_id":"script","model":"fixture","tools":[]}
+    })
+    .to_string());
+    let mut sid_a = 0u64;
+    assert_eq!(
+        axiom_session_create(runtime, session_cfg.as_ptr(), &mut sid_a),
+        0
+    );
+    let stream_a = axiom_session_subscribe(runtime, sid_a, 0);
+    assert!(!stream_a.is_null());
+    assert_eq!(poll_event(stream_a, 500)["type"], "session.created");
+    let input = cs(&json!({"text":"a"}).to_string());
+    let mut turn_a = 0u64;
+    assert_eq!(
+        axiom_session_submit(runtime, sid_a, input.as_ptr(), &mut turn_a),
+        0
+    );
+    let pending_request = loop {
+        let event = poll_event(stream_a, 500);
+        if event["type"] == "hook.request" {
+            break event["data"]["request_id"].as_u64().unwrap();
+        }
+    };
+    let mut sid_b = 0u64;
+    assert_eq!(
+        axiom_session_create(runtime, session_cfg.as_ptr(), &mut sid_b),
+        0
+    );
+    let stream_b = axiom_session_subscribe(runtime, sid_b, 0);
+    assert_eq!(poll_event(stream_b, 500)["type"], "session.created");
+    let mut turn_b = 0u64;
+    assert_eq!(
+        axiom_session_submit(runtime, sid_b, input.as_ptr(), &mut turn_b),
+        0
+    );
+    let failed = loop {
+        let event = poll_event(stream_b, 500);
+        if event["type"] == "turn.failed" {
+            break event;
+        }
+    };
+    assert_eq!(failed["data"]["error"]["code"], "invalid_state");
+    assert_eq!(failed["data"]["error"]["message"], "hook_queue_full");
+    // A's request remains answerable even though B failed.
+    assert_eq!(
+        respond_hook(
+            runtime,
+            pending_request,
+            json!({"result": {"fragments": []}})
+        ),
+        0
+    );
+    axiom_stream_close(stream_a);
+    axiom_stream_close(stream_b);
     axiom_runtime_free(runtime);
 }

@@ -273,6 +273,74 @@ int main(void) {
     CHECK(axiom_tool_complete(rt, invocation_id, "{\"is_error\":false,\"result\":1,\"error\":{\"code\":\"internal\",\"message\":\"x\"}}") == AXIOM_ERROR_INVALID_ARGUMENT);
     check_last_error_code("invalid_argument");
 
+    /* Minimal host hook path: register prompt_source, answer hook.request, complete the turn. */
+    uint64_t hook_id = 0;
+    CHECK(axiom_hook_register(rt, "{\"kind\":\"prompt_source\"}", &hook_id) == AXIOM_OK);
+    CHECK(hook_id > 0);
+    uint64_t rejected_hook = 999;
+    CHECK(axiom_hook_register(rt, "{\"kind\":\"before_iteration\"}", &rejected_hook) == AXIOM_ERROR_INVALID_ARGUMENT);
+    CHECK(rejected_hook == 0);
+    check_last_error_code("invalid_argument");
+    const char *hook_session_cfg =
+        "{\"profile\":{\"provider_id\":\"script\",\"model\":\"fixture\",\"tools\":[]}}";
+    uint64_t hook_sid = 0;
+    CHECK(axiom_session_create(rt, hook_session_cfg, &hook_sid) == AXIOM_OK);
+    axiom_stream_t *hook_stream = axiom_session_subscribe(rt, hook_sid, 0);
+    CHECK(hook_stream != NULL);
+    Pump hook_pump;
+    pump_init(&hook_pump, hook_stream);
+    ev = pump_next(&hook_pump, 1000);
+    CHECK(strcmp(json_str(ev, "type"), "session.created") == 0);
+    uint64_t hook_turn = 0;
+    CHECK(axiom_session_submit(rt, hook_sid, "{\"text\":\"hook\"}", &hook_turn) == AXIOM_OK);
+    ev = pump_next(&hook_pump, 1000);
+    CHECK(strcmp(json_str(ev, "type"), "turn.started") == 0);
+    ev = pump_next(&hook_pump, 1000);
+    CHECK(strcmp(json_str(ev, "type"), "hook.request") == 0);
+    cJSON *hook_data = cJSON_GetObjectItemCaseSensitive(ev, "data");
+    CHECK(strcmp(json_str(hook_data, "kind"), "prompt_source") == 0);
+    CHECK(json_u64(hook_data, "hook_id") == hook_id);
+    uint64_t hook_request_id = json_u64(hook_data, "request_id");
+    const char *good_fragments =
+        "{\"result\":{\"fragments\":[{\"role\":\"system\",\"content\":[{\"type\":\"text\","
+        "\"text\":\"C-HOOK-SYS\"}],\"tool_calls\":[]}]}}";
+    CHECK(axiom_hook_respond(rt, hook_request_id,
+                             "{\"result\":{\"fragments\":\"bad\"}}") == AXIOM_ERROR_INVALID_ARGUMENT);
+    CHECK(axiom_hook_respond(rt, hook_request_id, good_fragments) == AXIOM_OK);
+    CHECK(axiom_hook_respond(rt, hook_request_id, good_fragments) == AXIOM_ERROR_NOT_FOUND);
+    ev = pump_next(&hook_pump, 1000);
+    CHECK(strcmp(json_str(ev, "type"), "iteration.started") == 0);
+    ev = pump_next(&hook_pump, 1000);
+    CHECK(strcmp(json_str(ev, "type"), "provider.request") == 0);
+    cJSON *hook_provider_data = cJSON_GetObjectItemCaseSensitive(ev, "data");
+    uint64_t hook_rid = json_u64(hook_provider_data, "request_id");
+    {
+        cJSON *request = cJSON_GetObjectItemCaseSensitive(hook_provider_data, "request");
+        cJSON *messages_arr = cJSON_GetObjectItemCaseSensitive(request, "messages");
+        cJSON *first_msg = cJSON_GetArrayItem(messages_arr, 0);
+        CHECK(strcmp(json_str(first_msg, "role"), "system") == 0);
+        cJSON *content = cJSON_GetObjectItemCaseSensitive(first_msg, "content");
+        CHECK(strcmp(json_str(cJSON_GetArrayItem(content, 0), "text"), "C-HOOK-SYS") == 0);
+    }
+    emit(rt, hook_rid, "{\"type\":\"text_delta\",\"delta\":\"hooked\"}");
+    emit(rt, hook_rid, "{\"type\":\"finish\",\"reason\":\"stop\"}");
+    CHECK(axiom_provider_complete(rt, hook_rid, NULL) == AXIOM_OK);
+    int hook_terminals = 0;
+    while (hook_terminals == 0) {
+        ev = pump_next(&hook_pump, 5000);
+        const char *type = json_str(ev, "type");
+        if (strcmp(type, "turn.completed") == 0) {
+            hook_terminals++;
+        } else if (strcmp(type, "turn.failed") == 0 || strcmp(type, "turn.cancelled") == 0) {
+            CHECK(0 && "unexpected hook turn terminal");
+        }
+    }
+    CHECK(axiom_hook_unregister(rt, hook_id) == AXIOM_OK);
+    CHECK(axiom_hook_unregister(rt, hook_id) == AXIOM_ERROR_NOT_FOUND);
+    pump_clear(&hook_pump);
+    axiom_stream_close(hook_stream);
+    CHECK(axiom_session_delete(rt, hook_sid) == AXIOM_OK);
+
     axiom_stream_close(stream);
     CHECK(axiom_session_delete(rt, sid) == AXIOM_OK);
     CHECK(axiom_session_delete(rt, sid) == AXIOM_ERROR_NOT_FOUND);
