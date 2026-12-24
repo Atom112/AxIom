@@ -1,7 +1,10 @@
 # Design: language-neutral host hooks and extensions
 
-> Status: proposal (spike output). Delete this file after the implementation
-> described here lands (AGENTS.md §6).
+> Status: proposal (spike output). Phase 1 is implemented: `prompt_source` and
+> `on_tool_call` (including `approval_policy`, action registration, contract
+> vectors, and the C/C++/Node/Qt/Tauri surfaces). Phase 2
+> (`before_iteration`, `after_iteration`, `tool_provider`) remains and is
+> additive. Delete this file when phase 2 lands (AGENTS.md §6).
 
 ## Problem and positioning
 
