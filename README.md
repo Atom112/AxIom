@@ -72,6 +72,11 @@ Those concerns stay in the host application or integrate through tools, prompts,
 | Anthropic | Messages (`/messages`) | Streaming text, thinking blocks with optional signed preservation, tool use/results, usage |
 | Custom | Rust `Provider` trait or host provider bridge | In-process providers or host-driven streaming across language boundaries |
 
+Providers beyond the two built-ins are out of scope for this release: custom protocols use the host
+provider bridge or the Rust `Provider` trait. See
+[Writing a host provider bridge for another protocol](docs/providers.md#writing-a-host-provider-bridge-for-another-protocol)
+for the host-side recipe.
+
 ## Embedding surfaces
 
 | Surface | Entry point | Best for |
