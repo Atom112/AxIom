@@ -17,6 +17,7 @@ field definitions and constraints are in [`schema/config.v1.json`](../schema/con
 | `max_iterations` | `16` | Positive integer |
 | `tool_concurrency` | `1` | Positive integer; configured tool concurrency window |
 | `turn_policy` | `"reject"` | `"reject"` or `"fifo"` for turns submitted while another turn is active |
+| `context_budget` | omitted | Optional `{ max_input_tokens }` positive integer input-token budget; omitted disables trimming |
 
 `TurnInput = { text }` rejects blank (whitespace-only) text with `invalid_argument`.
 
@@ -39,7 +40,14 @@ Each session runs one turn at a time through a serial driver:
   (1,048,576 bytes), counted in bytes; inputs exceeding either limit are rejected at entry with
   `invalid_argument`.
 - Each request is built from the session system prompt, extension fragments, committed history, and
-  staged messages for the current turn.
+  staged messages for the current turn. When `AgentProfile.context_budget` is set, each request omits
+  the oldest complete committed turns so that the estimated input size (`messages` plus `tools`,
+  bytes/3 heuristic) does not exceed `max_input_tokens`; protected content (system prompt, session
+  context, prompt-source fragments, current turn input and all staged messages, tools) and
+  tool-call/result groups are kept or dropped whole and never split; committed history, the store,
+  and `export_messages` are unchanged. A request whose protected content exceeds the budget fails
+  the turn with `invalid_argument` (`context_budget_exceeded`) without sending it. Trimming runs
+  before `before_iteration` hooks and once per iteration; retries reuse the same request.
 - Retryable provider failures emit `provider.retry` and perform a cancellable sleep without adding an
   iteration. Exhausted retries, failure after a host-visible delta event was emitted, or a stream
   without a finish result in `turn.failed`.

@@ -84,7 +84,10 @@ cancellation.
   the request, including parameters and filtering tools. After hooks run, generation parameters and
   model are revalidated and every tool must be an exact, unchanged spec from the session's allowed set;
   hooks may only filter tools, not modify or add them. `before_iteration` is rerun for each iteration;
-  retries reuse the same request without rerunning hooks.
+  retries reuse the same request without rerunning hooks. Built-in context-budget trimming runs
+  before hooks, so hooks receive the already-trimmed request and must keep it within
+  `AgentProfile.context_budget`; a request over budget after hooks fails the turn with
+  `invalid_argument` (`context_budget_exceeded`) without sending it.
 - **TurnHook::on_tool_call**: runs in registration order with the call context and a mutable
   `ToolCall`. Arguments may be changed and are revalidated before execution; the original `id` and
   `name` must remain unchanged (otherwise the turn fails with `invalid_argument`). The first hook
