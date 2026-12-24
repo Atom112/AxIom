@@ -334,6 +334,12 @@ pub enum TurnPolicy {
     Fifo,
 }
 
+/// Optional input-token budget for request trimming.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextBudget {
+    pub max_input_tokens: u32,
+}
+
 /// Conversation profile captured at session creation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentProfile {
@@ -351,6 +357,8 @@ pub struct AgentProfile {
     pub tool_concurrency: u32,
     #[serde(default)]
     pub turn_policy: TurnPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_budget: Option<ContextBudget>,
 }
 
 impl AgentProfile {
@@ -365,6 +373,7 @@ impl AgentProfile {
             max_iterations: default_max_iterations(),
             tool_concurrency: default_tool_concurrency(),
             turn_policy: TurnPolicy::Reject,
+            context_budget: None,
         }
     }
 
@@ -387,6 +396,13 @@ impl AgentProfile {
         if self.tool_concurrency == 0 {
             return Err(AxiomError::invalid_argument(
                 "profile.tool_concurrency must be a positive integer",
+            ));
+        }
+        if let Some(budget) = &self.context_budget
+            && budget.max_input_tokens == 0
+        {
+            return Err(AxiomError::invalid_argument(
+                "profile.context_budget.max_input_tokens must be a positive integer",
             ));
         }
         self.params.validate()?;

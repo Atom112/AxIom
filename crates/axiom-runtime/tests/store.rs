@@ -8,7 +8,8 @@ use std::time::Duration;
 use async_trait::async_trait;
 use axiom_core::event::EventKind;
 use axiom_core::{
-    AxiomError, ErrorCode, Message, Result, SessionId, SessionStore, ToolOutput, TurnInput,
+    AxiomError, ContextBudget, ErrorCode, Message, Result, SessionId, SessionStore, ToolOutput,
+    TurnInput,
 };
 use axiom_runtime::Runtime;
 use support::*;
@@ -630,4 +631,94 @@ async fn import_session_round_trip_and_failures() {
         "message should point to restore_session, got {:?}",
         err.message
     );
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_session_validates_context_budget() {
+    let store = Arc::new(TestStore::default());
+    let runtime = Runtime::with_store(turn_config(), store.clone()).unwrap();
+    runtime
+        .register_provider(ScriptedProvider::new("p"))
+        .unwrap();
+    let mut zero = profile("p", "m");
+    zero.context_budget = Some(ContextBudget {
+        max_input_tokens: 0,
+    });
+    let sid = SessionId::new(7).unwrap();
+    store.put(sid, vec![Message::user("u"), Message::assistant("a")]);
+    let err = runtime.restore_session(sid, zero.clone()).unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        err.message,
+        "profile.context_budget.max_input_tokens must be a positive integer"
+    );
+    assert_eq!(store.load_calls.load(Ordering::SeqCst), 0);
+    assert_eq!(
+        runtime.session(sid).unwrap_err().code,
+        ErrorCode::NotFound,
+        "no partial session registered"
+    );
+    // The same validation rejects session creation before any task starts.
+    let err = runtime
+        .create_session(axiom_core::SessionConfig {
+            profile: zero,
+            initial_messages: Vec::new(),
+        })
+        .unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert!(runtime.list_sessions().is_empty());
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restored_session_trims_without_rewriting_store() {
+    let store = Arc::new(TestStore::default());
+    let provider = ScriptedProvider::new("p");
+    let runtime = Runtime::with_store(turn_config(), store.clone()).unwrap();
+    runtime.register_provider(provider.clone()).unwrap();
+    let sid = SessionId::new(9).unwrap();
+    let initial = vec![
+        Message::user("u".repeat(1500)),
+        Message::assistant("a".repeat(1500)),
+        Message::user("v".repeat(1500)),
+        Message::assistant("b".repeat(1500)),
+        Message::user("new"),
+        Message::assistant("new-a"),
+    ];
+    store.put(sid, initial.clone());
+    let mut prof = profile("p", "m");
+    prof.tools = Some(Vec::new());
+    prof.context_budget = Some(ContextBudget {
+        max_input_tokens: 50,
+    });
+    assert_eq!(runtime.restore_session(sid, prof).unwrap(), sid);
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(text_items("ok", 1, 1));
+    session.submit(TurnInput { text: "now".into() }).unwrap();
+    let terminal = wait_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(matches!(terminal.kind, EventKind::TurnCompleted(_)));
+
+    assert_eq!(
+        provider.requests()[0].messages,
+        vec![
+            Message::user("new"),
+            Message::assistant("new-a"),
+            Message::user("now"),
+        ]
+    );
+    let mut expected = initial;
+    expected.push(Message::user("now"));
+    expected.push(Message::assistant("ok"));
+    assert_eq!(session.export_messages(), expected);
+    {
+        let appended = store.appended.lock().unwrap();
+        assert_eq!(appended.len(), 1);
+        assert_eq!(
+            appended[0].1,
+            vec![Message::user("now"), Message::assistant("ok")],
+            "only the new staged turn is appended"
+        );
+    }
+    assert_eq!(store.load(sid).await.unwrap(), expected);
+    assert_eq!(store.append_calls.load(Ordering::SeqCst), 1);
 }

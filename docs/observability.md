@@ -27,7 +27,8 @@ by structured `LogRecord`s and, when enabled, `diagnostic` events.
 
 `session_id`, `parent_session_id`, `child_session_id`, `turn_id`, `invocation_id`, `request_id`,
 `parent_invocation_id`, `iteration`, `provider_id`, `model`, `tool_name`, `attempt`, `delay_ms`,
-`duration_ms`, `input_tokens`, `output_tokens`, `status`, `error_code`, `level`, `target`, `message`.
+`duration_ms`, `input_tokens`, `output_tokens`, `dropped_messages`, `budget_tokens`, `status`,
+`error_code`, `level`, `target`, `message`.
 
 `LogRecord` has top-level `level`, `target`, and `message` fields plus a `fields` map. The runtime filters
 every entry placed in `fields` through `is_allowed_field`; top-level record fields are structured
@@ -36,7 +37,10 @@ fields of the record, not entries that are automatically copied into `fields`.
 Lifecycle records flow to `tracing` with target `axiom` and to the optional host sink. Typical records
 carry metadata only: session lifecycle (`session_id`, `provider_id`, `model`), turn status (`status`,
 `input_tokens`, `output_tokens`, `error_code`), provider request/retry/failure (`iteration`, `attempt`,
-`delay_ms`, `error_code`), and tool invocation/completion (`invocation_id`, `tool_name`, `status`).
+`delay_ms`, `error_code`), context-budget trimming (`iteration`, `input_tokens`, `dropped_messages`,
+`budget_tokens`), and tool invocation/completion (`invocation_id`, `tool_name`, `status`). When at
+least one committed turn is dropped, one `info` record is emitted with target `axiom.context_budget`
+and message `history trimmed`.
 Record messages are fixed lifecycle descriptions, never model or tool content.
 
 ## Host integration
@@ -73,7 +77,10 @@ unload ordering.
 warnings are also appended to that session's event stream as `diagnostic` events with
 `{level, target, message, fields}` where `fields` contains only allow-listed metadata. The current
 warning emission is provider retry, with `level = warn`, `target = "axiom.provider"`, and fields
-`attempt`, `delay_ms`, `error_code`, and `provider_id`. `diagnostic` events are never logged recursively.
+`attempt`, `delay_ms`, `error_code`, and `provider_id`. A trimmed iteration also emits one `info`
+diagnostic with `target = "axiom.context_budget"`, message `history trimmed`, and fields
+`session_id`, `turn_id`, `iteration`, `input_tokens`, `dropped_messages`, and `budget_tokens`.
+`diagnostic` events are never logged recursively.
 Enabling diagnostics does not change the payloads of non-diagnostic events; it adds `diagnostic` events
 (which occupy sequence numbers).
 

@@ -47,6 +47,7 @@ async fn main() -> axiom_core::Result<()> {
 
     let mut profile = AgentProfile::new("script", "fixture");
     profile.tools = Some(vec!["echo".into()]);
+    // Optional: set profile.context_budget for request trimming (see below).
     let session_id = runtime.create_session(SessionConfig {
         profile,
         initial_messages: Vec::new(),
@@ -96,6 +97,10 @@ async fn main() -> axiom_core::Result<()> {
     Ok(())
 }
 ```
+
+The optional `AgentProfile.context_budget: { max_input_tokens }` field (part of the profile JSON on
+every binding) trims the oldest complete committed turns from requests only; see
+[sessions-and-events.md](sessions-and-events.md).
 
 Native Rust tools implement `axiom_core::Tool` and register with `Runtime::register_tool`; prompt
 sources, turn hooks, and dynamic tool providers use `register_prompt_source`, `register_turn_hook`, and

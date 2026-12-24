@@ -978,3 +978,64 @@ fn hook_config_action_config_and_response_validation() {
         );
     }
 }
+
+#[test]
+fn profile_context_budget_round_trip_and_validation() {
+    let p: AgentProfile = serde_json::from_value(json!({"provider_id":"p","model":"m"})).unwrap();
+    assert!(p.context_budget.is_none());
+    let encoded = serde_json::to_value(&p).unwrap();
+    assert!(
+        encoded.get("context_budget").is_none(),
+        "omitted when absent"
+    );
+
+    let with_budget: AgentProfile = serde_json::from_value(
+        json!({"provider_id":"p","model":"m","context_budget":{"max_input_tokens":128}}),
+    )
+    .unwrap();
+    assert_eq!(
+        with_budget.context_budget,
+        Some(ContextBudget {
+            max_input_tokens: 128
+        })
+    );
+    let encoded = serde_json::to_value(&with_budget).unwrap();
+    assert_eq!(encoded["context_budget"], json!({"max_input_tokens": 128}));
+
+    // Within a schema version, additive object fields inside the budget are tolerated.
+    let tolerant: AgentProfile = serde_json::from_value(
+        json!({"provider_id":"p","model":"m","context_budget":{"max_input_tokens":128,"future":true}}),
+    )
+    .unwrap();
+    assert_eq!(
+        tolerant.context_budget,
+        Some(ContextBudget {
+            max_input_tokens: 128
+        })
+    );
+
+    let mut zero = with_budget.clone();
+    zero.context_budget = Some(ContextBudget {
+        max_input_tokens: 0,
+    });
+    let err = zero.validate().unwrap_err();
+    assert_eq!(err.code, ErrorCode::InvalidArgument);
+    assert_eq!(
+        err.message,
+        "profile.context_budget.max_input_tokens must be a positive integer"
+    );
+
+    let cfg = SessionConfig {
+        profile: zero,
+        initial_messages: Vec::new(),
+    };
+    assert_eq!(cfg.validate().unwrap_err().code, ErrorCode::InvalidArgument);
+
+    // A subagent override cannot carry a context budget.
+    assert!(
+        serde_json::from_value::<SpawnArgs>(
+            json!({"task":"x","profile_overrides":{"context_budget":{"max_input_tokens":10}}})
+        )
+        .is_err()
+    );
+}

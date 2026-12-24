@@ -459,11 +459,71 @@ async fn run_iteration(
     )
     .await?;
 
-    let mut messages = Vec::new();
-    messages.extend(state.system_msgs.iter().cloned());
-    messages.extend(state.committed.iter().cloned());
-    messages.extend(state.user_frags.iter().cloned());
-    messages.extend(state.staged.iter().cloned());
+    let budget_tokens = state
+        .profile
+        .context_budget
+        .as_ref()
+        .map(|budget| u64::from(budget.max_input_tokens));
+    let messages = match budget_tokens {
+        Some(max_input_tokens) => {
+            let Some(trimmed) = crate::budget::build_trimmed_request(
+                &state.system_msgs,
+                &state.committed,
+                &state.user_frags,
+                &state.staged,
+                &state.tool_specs,
+                max_input_tokens,
+            ) else {
+                return Err(TurnEnd::Failed(AxiomError::invalid_argument(
+                    "context_budget_exceeded",
+                )));
+            };
+            if trimmed.dropped_messages > 0 {
+                let dropped_messages = trimmed.dropped_messages as u64;
+                state.inner.log(
+                    DiagnosticLevel::Info,
+                    "axiom.context_budget",
+                    "history trimmed",
+                    [
+                        ("session_id", Value::from(state.session.id.get())),
+                        ("turn_id", Value::from(state.turn_id.get())),
+                        ("iteration", Value::from(iteration)),
+                        ("input_tokens", Value::from(trimmed.input_tokens)),
+                        ("dropped_messages", Value::from(dropped_messages)),
+                        ("budget_tokens", Value::from(max_input_tokens)),
+                    ],
+                );
+                if state.inner.config.diagnostics {
+                    let mut fields = Map::new();
+                    fields.insert("session_id".into(), Value::from(state.session.id.get()));
+                    fields.insert("turn_id".into(), Value::from(state.turn_id.get()));
+                    fields.insert("iteration".into(), Value::from(iteration));
+                    fields.insert("input_tokens".into(), Value::from(trimmed.input_tokens));
+                    fields.insert("dropped_messages".into(), Value::from(dropped_messages));
+                    fields.insert("budget_tokens".into(), Value::from(max_input_tokens));
+                    emit_checked(
+                        state,
+                        EventKind::Diagnostic(DiagnosticData {
+                            level: DiagnosticLevel::Info,
+                            target: "axiom.context_budget".into(),
+                            message: "history trimmed".into(),
+                            fields,
+                        }),
+                    )
+                    .await?;
+                }
+            }
+            trimmed.messages
+        }
+        None => {
+            let mut messages = Vec::new();
+            messages.extend(state.system_msgs.iter().cloned());
+            messages.extend(state.committed.iter().cloned());
+            messages.extend(state.user_frags.iter().cloned());
+            messages.extend(state.staged.iter().cloned());
+            messages
+        }
+    };
     let mut request = ChatRequest {
         model: state.profile.model.clone(),
         messages,
@@ -516,6 +576,13 @@ async fn run_iteration(
                 ))));
             }
         }
+    }
+    if let Some(max_input_tokens) = budget_tokens
+        && crate::budget::estimate_request(&request.messages, &request.tools) > max_input_tokens
+    {
+        return Err(TurnEnd::Failed(AxiomError::invalid_argument(
+            "context_budget_exceeded",
+        )));
     }
 
     let provider_entry = state

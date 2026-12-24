@@ -69,6 +69,7 @@ export interface AgentProfile {
   max_iterations?: number;
   tool_concurrency?: number;
   turn_policy?: 'reject' | 'fifo';
+  context_budget?: { max_input_tokens: number };
 }
 export interface SessionConfig { profile: AgentProfile; initial_messages?: Message[]; }
 export interface SessionRestore { session_id: number; profile: AgentProfile; messages: Message[]; }

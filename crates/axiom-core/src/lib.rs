@@ -12,10 +12,10 @@ pub mod telemetry;
 pub mod traits;
 
 pub use config::{
-    ActionConfig, ActionRiskConfig, AgentProfile, ApprovalPolicyConfig, BridgeConfig, HookConfig,
-    HookKind, HookResponse, MAX_SESSION_CONTEXT_BYTES, MAX_TOOL_PROGRESS_DELTA_BYTES,
-    MAX_TURN_INPUT_BYTES, ProfileOverrides, ProviderConfig, ProviderKind, RetryConfig,
-    RuntimeConfig, SessionConfig, SpawnArgs, TurnInput, TurnPolicy,
+    ActionConfig, ActionRiskConfig, AgentProfile, ApprovalPolicyConfig, BridgeConfig,
+    ContextBudget, HookConfig, HookKind, HookResponse, MAX_SESSION_CONTEXT_BYTES,
+    MAX_TOOL_PROGRESS_DELTA_BYTES, MAX_TURN_INPUT_BYTES, ProfileOverrides, ProviderConfig,
+    ProviderKind, RetryConfig, RuntimeConfig, SessionConfig, SpawnArgs, TurnInput, TurnPolicy,
 };
 pub use error::{AxiomError, ErrorCode, ProviderError, Result, ToolError};
 pub use event::{Event, EventBatch, EventKind, HookRequestData};
