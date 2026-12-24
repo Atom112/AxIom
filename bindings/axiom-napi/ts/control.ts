@@ -4,16 +4,19 @@
 
 import type { AxiomEvent } from './events';
 import type {
+  AbortSignal,
+  ActionContext,
   ActionRisk,
   HookResponse,
   JsonObject,
   Message,
-  ToolContext,
   ToolOutput,
   TurnInput,
   Usage,
 } from './types';
 import type { AgentRuntime, Session } from './index';
+
+export type { ActionContext } from './types';
 
 export interface ActionDefinition<Args = unknown> {
   name: string;
@@ -21,7 +24,7 @@ export interface ActionDefinition<Args = unknown> {
   description: string;
   risk?: ActionRisk;
   parameters: JsonObject;
-  execute(args: Args, ctx: ToolContext): Promise<unknown> | unknown;
+  execute(args: Args, ctx: ActionContext): Promise<unknown> | unknown;
 }
 
 export interface ApprovalRequest {
@@ -67,6 +70,22 @@ interface NativeControlRuntime {
   completeTool(invocationId: number, output: ToolOutput): Promise<void> | void;
 }
 
+interface HostAbortController {
+  readonly signal: AbortSignal;
+  abort(): void;
+}
+
+// Node's global AbortController is present at runtime; the package compiles without Node typings.
+const HostAbortController = (
+  globalThis as unknown as { AbortController: new () => HostAbortController }
+).AbortController;
+
+interface RunningInvocation {
+  controller: HostAbortController;
+  turnId: number;
+  sessionId: number;
+}
+
 export class ControlledSession {
   readonly id: number;
   private readonly listeners = new Set<(event: AxiomEvent) => void>();
@@ -78,6 +97,7 @@ export class ControlledSession {
   private pumpPromise: Promise<void> | null = null;
   private closed = false;
   private hookClaimed = false;
+  private readonly running = new Map<number, RunningInvocation>();
 
   constructor(
     private readonly session: Session,
@@ -109,8 +129,18 @@ export class ControlledSession {
         }
       } catch {
         // The pump stops on stream errors; pending waits are settled by close().
+      } finally {
+        this.abortWhere((entry) => entry.sessionId === this.id);
       }
     })();
+  }
+
+  private abortWhere(predicate: (entry: RunningInvocation) => boolean): void {
+    for (const [invocationId, entry] of this.running) {
+      if (!predicate(entry)) continue;
+      this.running.delete(invocationId);
+      entry.controller.abort();
+    }
   }
 
   private dispatch(event: AxiomEvent): void {
@@ -128,7 +158,7 @@ export class ControlledSession {
         const childSession = this.runtime.session(childId);
         const iterator = childSession.events(0);
         this.childPumps.set(childId, iterator);
-        void this.pumpChild(iterator);
+        void this.pumpChild(iterator, childId);
       }
     } else if (event.type === 'subagent.finished') {
       this.childPumps.delete(event.data.child_session_id);
@@ -141,7 +171,10 @@ export class ControlledSession {
     }
   }
 
-  private async pumpChild(iterator: AsyncIterableIterator<AxiomEvent>): Promise<void> {
+  private async pumpChild(
+    iterator: AsyncIterableIterator<AxiomEvent>,
+    childId: number,
+  ): Promise<void> {
     try {
       for await (const event of iterator) {
         if (this.closed) break;
@@ -156,6 +189,8 @@ export class ControlledSession {
       }
     } catch {
       // Child stream errors (e.g. child session deleted) end the pump silently.
+    } finally {
+      this.abortWhere((entry) => entry.sessionId === childId);
     }
   }
 
@@ -176,6 +211,7 @@ export class ControlledSession {
     }
     if (!outcome) return;
     const turnId = event.turn_id;
+    this.abortWhere((entry) => entry.turnId === turnId && entry.sessionId === event.session_id);
     this.outcomes.set(turnId, outcome);
     const waiter = this.waiters.get(turnId);
     if (waiter) {
@@ -275,25 +311,42 @@ export class ControlledSession {
       });
       return;
     }
-    let result: unknown;
-    try {
-      result = await action.execute(data.arguments, {
-        session_id: event.session_id,
-        turn_id: event.turn_id ?? 0,
-        invocation_id: data.invocation_id,
-        tool_call_id: data.tool_call_id,
-      });
-    } catch {
-      await this.completeToolSafe(data.invocation_id, {
-        is_error: true,
-        error: { code: 'internal', message: 'action handler failed' },
-      });
-      return;
-    }
-    await this.completeToolSafe(data.invocation_id, {
-      is_error: false,
-      result: result === undefined ? null : result,
+    const controller = new HostAbortController();
+    this.running.set(data.invocation_id, {
+      controller,
+      turnId: event.turn_id ?? 0,
+      sessionId: event.session_id,
     });
+    try {
+      let result: unknown;
+      try {
+        result = await action.execute(data.arguments, {
+          session_id: event.session_id,
+          turn_id: event.turn_id ?? 0,
+          invocation_id: data.invocation_id,
+          tool_call_id: data.tool_call_id,
+          progress: (delta) => this.runtime.toolProgress(data.invocation_id, delta),
+          signal: controller.signal,
+        });
+      } catch {
+        if (controller.signal.aborted) return;
+        await this.completeToolSafe(data.invocation_id, {
+          is_error: true,
+          error: { code: 'internal', message: 'action handler failed' },
+        });
+        return;
+      }
+      if (controller.signal.aborted) return;
+      await this.completeToolSafe(data.invocation_id, {
+        is_error: false,
+        result: result === undefined ? null : result,
+      });
+    } finally {
+      const current = this.running.get(data.invocation_id);
+      if (current && current.controller === controller) {
+        this.running.delete(data.invocation_id);
+      }
+    }
   }
 
   onEvent(listener: (event: AxiomEvent) => void): () => void {
@@ -311,6 +364,18 @@ export class ControlledSession {
 
   async cancel(turnId: number): Promise<void> {
     return this.session.cancel(turnId);
+  }
+
+  async cancelInvocation(invocationId: number): Promise<void> {
+    try {
+      await this.session.cancelInvocation(invocationId);
+    } finally {
+      const entry = this.running.get(invocationId);
+      if (entry) {
+        this.running.delete(invocationId);
+        entry.controller.abort();
+      }
+    }
   }
 
   async run(input: TurnInput): Promise<TurnOutcome> {
@@ -340,6 +405,7 @@ export class ControlledSession {
   async close(): Promise<void> {
     if (this.closed) return;
     this.closed = true;
+    this.abortWhere(() => true);
     this.listeners.clear();
     for (const [turnId, waiter] of this.waiters) {
       this.waiters.delete(turnId);

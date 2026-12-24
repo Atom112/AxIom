@@ -46,6 +46,18 @@ export interface ToolContext {
   tool_call_id: string;
 }
 export type ToolHandler = (args: any, ctx: ToolContext) => Promise<any> | any;
+/** Structural subset of the host's global AbortSignal (the package compiles without DOM/Node typings). */
+export interface AbortSignal {
+  readonly aborted: boolean;
+  addEventListener(type: 'abort', listener: () => void): void;
+  removeEventListener(type: 'abort', listener: () => void): void;
+}
+export interface ActionContext extends ToolContext {
+  /** Emit one bounded tool.progress delta for this invocation (same rules as AgentRuntime.toolProgress). */
+  progress(delta: string): Promise<void>;
+  /** Aborted when this invocation is cancelled, its turn ends, or the ControlledSession closes. */
+  signal: AbortSignal;
+}
 export interface ToolOutputSuccess { is_error: false; result: any; }
 export interface ToolOutputFailure { is_error: true; error: { code: string; message: string }; }
 export type ToolOutput = ToolOutputSuccess | ToolOutputFailure;
