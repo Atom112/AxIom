@@ -1,5 +1,14 @@
 {
   "$defs": {
+    "ActionRiskConfig": {
+      "description": "Risk classification wire value used by `ActionConfig` and approval payloads.",
+      "enum": [
+        "read",
+        "write",
+        "destructive"
+      ],
+      "type": "string"
+    },
     "AgentProfile": {
       "description": "Conversation profile captured at session creation.",
       "properties": {
@@ -627,6 +636,55 @@
         {
           "properties": {
             "data": {
+              "$ref": "#/$defs/HookRequestData"
+            },
+            "schema_version": {
+              "const": 1
+            },
+            "seq": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "session_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "ts_ms": {
+              "minimum": 0,
+              "type": "integer"
+            },
+            "turn_id": {
+              "oneOf": [
+                {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                {
+                  "type": "null"
+                }
+              ]
+            },
+            "type": {
+              "const": "hook.request"
+            }
+          },
+          "required": [
+            "schema_version",
+            "seq",
+            "session_id",
+            "turn_id",
+            "ts_ms",
+            "type",
+            "data"
+          ],
+          "type": "object"
+        },
+        {
+          "properties": {
+            "data": {
               "$ref": "#/$defs/ProviderRequestData"
             },
             "schema_version": {
@@ -1048,6 +1106,321 @@
         }
       },
       "type": "object"
+    },
+    "HookKind": {
+      "description": "Host hook kind (wire enum). All five values are reserved; phase 1 implements `prompt_source`\nand `on_tool_call`.",
+      "enum": [
+        "prompt_source",
+        "before_iteration",
+        "on_tool_call",
+        "after_iteration",
+        "tool_provider"
+      ],
+      "type": "string"
+    },
+    "HookRequestData": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hook_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "const": "prompt_source"
+                }
+              ]
+            },
+            "payload": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "request_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "hook_id",
+            "request_id",
+            "kind",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hook_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "const": "tool_provider"
+                }
+              ]
+            },
+            "payload": {
+              "additionalProperties": false,
+              "type": "object"
+            },
+            "request_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "hook_id",
+            "request_id",
+            "kind",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hook_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "const": "before_iteration"
+                }
+              ]
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "iteration": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "request": {
+                  "$ref": "#/$defs/ChatRequest"
+                }
+              },
+              "required": [
+                "iteration",
+                "request"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "hook_id",
+            "request_id",
+            "kind",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hook_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "const": "on_tool_call"
+                }
+              ]
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "call": {
+                  "$ref": "#/$defs/ToolCall"
+                },
+                "invocation_id": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "tool_call_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "invocation_id",
+                "tool_call_id",
+                "call"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "hook_id",
+            "request_id",
+            "kind",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hook_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "const": "on_tool_call"
+                }
+              ]
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "approval": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "risk": {
+                      "$ref": "#/$defs/ActionRiskConfig"
+                    },
+                    "title": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "title",
+                    "risk"
+                  ],
+                  "type": "object"
+                },
+                "call": {
+                  "$ref": "#/$defs/ToolCall"
+                },
+                "invocation_id": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "tool_call_id": {
+                  "type": "string"
+                }
+              },
+              "required": [
+                "invocation_id",
+                "tool_call_id",
+                "call",
+                "approval"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "hook_id",
+            "request_id",
+            "kind",
+            "payload"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "hook_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            },
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "const": "after_iteration"
+                }
+              ]
+            },
+            "payload": {
+              "additionalProperties": false,
+              "properties": {
+                "iteration": {
+                  "maximum": 9007199254740991,
+                  "minimum": 1,
+                  "type": "integer"
+                },
+                "messages": {
+                  "items": {
+                    "$ref": "#/$defs/Message"
+                  },
+                  "type": "array"
+                }
+              },
+              "required": [
+                "iteration",
+                "messages"
+              ],
+              "type": "object"
+            },
+            "request_id": {
+              "maximum": 9007199254740991,
+              "minimum": 1,
+              "type": "integer"
+            }
+          },
+          "required": [
+            "hook_id",
+            "request_id",
+            "kind",
+            "payload"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "IterationStartedData": {
       "description": "Data for `iteration.started`.",

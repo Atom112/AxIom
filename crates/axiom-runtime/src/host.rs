@@ -35,10 +35,14 @@ pub struct ApprovalRequest {
 }
 
 /// Decision returned by an [`ApprovalHandler`].
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq)]
 pub enum ApprovalDecision {
     Allow,
     Deny,
+    /// Allow the call and replace its arguments with the supplied JSON object.
+    AllowWithArguments(Value),
+    /// Short-circuit the call with the supplied `ToolOutput` (e.g. a custom denial message).
+    Output(ToolOutput),
 }
 
 /// Host-supplied approval callback; awaited inside the turn's tool phase (cancellable).
@@ -96,6 +100,15 @@ impl ApprovalHook {
         actions.insert(name.to_owned(), (title, risk));
         Ok(())
     }
+
+    /// Removes action metadata; returns `true` when an entry was removed.
+    pub fn unregister_action(&self, name: &str) -> bool {
+        self.actions
+            .write()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(name)
+            .is_some()
+    }
 }
 
 #[async_trait]
@@ -142,6 +155,21 @@ impl TurnHook for ApprovalHook {
                 ErrorCode::PermissionDenied,
                 "denied by user",
             ))),
+            ApprovalDecision::AllowWithArguments(arguments) => {
+                if !arguments.is_object() {
+                    return Err(AxiomError::invalid_argument(
+                        "approval arguments must be a JSON object",
+                    ));
+                }
+                call.arguments = arguments;
+                Ok(None)
+            }
+            ApprovalDecision::Output(output) => {
+                output.validate().map_err(|_| {
+                    AxiomError::internal("approval handler returned an invalid ToolOutput")
+                })?;
+                Ok(Some(output))
+            }
         }
     }
 

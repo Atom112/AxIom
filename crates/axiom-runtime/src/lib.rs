@@ -8,6 +8,7 @@ mod bridge;
 pub mod contract;
 mod event_bus;
 mod extensions;
+mod hooks;
 pub mod host;
 mod invocation;
 mod iteration;

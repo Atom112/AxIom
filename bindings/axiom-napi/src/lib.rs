@@ -7,10 +7,11 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axiom_core::config::{BridgeConfig, RuntimeConfig, SessionConfig};
+use axiom_core::config::{ActionConfig, BridgeConfig, HookConfig, RuntimeConfig, SessionConfig};
 use axiom_core::{
-    AgentProfile, AxiomError, ErrorCode, InvocationId, MAX_SAFE_ID, Message, ProviderError,
-    RequestId, SessionId, StreamChunk, Tool, ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput,
+    AgentProfile, AxiomError, ErrorCode, HookId, HookRequestId, HookResponse, InvocationId,
+    MAX_SAFE_ID, Message, ProviderError, RequestId, SessionId, StreamChunk, Tool, ToolContext,
+    ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use axiom_runtime::{EventStream, Runtime};
 use napi::bindgen_prelude::{Either, JsFunction, Result as NapiResult, spawn};
@@ -509,6 +510,39 @@ impl NativeRuntime {
     pub fn register_provider_bridge(&self, env: Env, config: JsonValue) -> NapiResult<()> {
         let config: BridgeConfig = map_err(&env, parse_into(config, "bridge config"))?;
         map_err(&env, self.runtime.register_provider_bridge(config))
+    }
+
+    #[napi]
+    pub fn register_hook(&self, env: Env, config: JsonValue) -> NapiResult<f64> {
+        let config: HookConfig = map_err(&env, parse_into(config, "hook config"))?;
+        let id = map_err(&env, self.runtime.register_host_hook(config))?;
+        Ok(id_number(id.get()))
+    }
+
+    #[napi]
+    pub fn unregister_hook(&self, env: Env, hook_id: f64) -> NapiResult<()> {
+        let raw = map_err(&env, safe_id(hook_id, "hook_id"))?;
+        let id = map_err(&env, HookId::new(raw))?;
+        map_err(&env, self.runtime.unregister_host_hook(id))
+    }
+
+    #[napi]
+    pub fn hook_respond(&self, env: Env, request_id: f64, response: JsonValue) -> NapiResult<()> {
+        let raw = map_err(&env, safe_id(request_id, "request_id"))?;
+        let id = map_err(&env, HookRequestId::new(raw))?;
+        let response: HookResponse = map_err(&env, parse_into(response, "HookResponse"))?;
+        map_err(&env, self.runtime.hook_respond(id, response))
+    }
+
+    #[napi]
+    pub fn action_register(&self, env: Env, config: JsonValue) -> NapiResult<()> {
+        let config: ActionConfig = map_err(&env, parse_into(config, "action config"))?;
+        map_err(&env, self.runtime.register_action(config))
+    }
+
+    #[napi]
+    pub fn action_unregister(&self, env: Env, name: String) -> NapiResult<()> {
+        map_err(&env, self.runtime.unregister_action(&name))
     }
 
     #[napi]

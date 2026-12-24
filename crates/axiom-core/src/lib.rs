@@ -12,16 +12,17 @@ pub mod telemetry;
 pub mod traits;
 
 pub use config::{
-    AgentProfile, BridgeConfig, MAX_SESSION_CONTEXT_BYTES, MAX_TOOL_PROGRESS_DELTA_BYTES,
+    ActionConfig, ActionRiskConfig, AgentProfile, ApprovalPolicyConfig, BridgeConfig, HookConfig,
+    HookKind, HookResponse, MAX_SESSION_CONTEXT_BYTES, MAX_TOOL_PROGRESS_DELTA_BYTES,
     MAX_TURN_INPUT_BYTES, ProfileOverrides, ProviderConfig, ProviderKind, RetryConfig,
     RuntimeConfig, SessionConfig, SpawnArgs, TurnInput, TurnPolicy,
 };
 pub use error::{AxiomError, ErrorCode, ProviderError, Result, ToolError};
-pub use event::{Event, EventBatch, EventKind};
+pub use event::{Event, EventBatch, EventKind, HookRequestData};
 pub use model::{
-    ChatRequest, ChunkStream, ContentPart, FinishReason, GenerationParams, InvocationId,
-    MAX_SAFE_ID, Message, RequestId, Role, SessionId, StreamChunk, ToolCall, ToolOutput, ToolSpec,
-    TurnId, Usage, check_wire_id,
+    ChatRequest, ChunkStream, ContentPart, FinishReason, GenerationParams, HookId, HookRequestId,
+    InvocationId, MAX_SAFE_ID, Message, RequestId, Role, SessionId, StreamChunk, ToolCall,
+    ToolOutput, ToolSpec, TurnId, Usage, check_wire_id,
 };
 pub use traits::{
     IterationContext, ProgressSink, PromptSource, Provider, SessionStore, Tool, ToolContext,

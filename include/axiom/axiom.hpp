@@ -442,6 +442,38 @@ public:
             axiom_tool_progress(handle_->ptr, invocation_id, delta.c_str()));
     }
 
+    Result<uint64_t> hook_register(const std::string& hook_config_json) const {
+        if (!handle_) return Result<uint64_t>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        uint64_t id = 0;
+        const int32_t code =
+            axiom_hook_register(handle_->ptr, hook_config_json.c_str(), &id);
+        if (code != AXIOM_OK) {
+            return Result<uint64_t>::fail(code, detail::last_error());
+        }
+        return Result<uint64_t>::ok(id);
+    }
+
+    Result<void> hook_unregister(uint64_t hook_id) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(axiom_hook_unregister(handle_->ptr, hook_id));
+    }
+
+    Result<void> hook_respond(uint64_t request_id, const std::string& response_json) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(
+            axiom_hook_respond(handle_->ptr, request_id, response_json.c_str()));
+    }
+
+    Result<void> action_register(const std::string& action_json) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(axiom_action_register(handle_->ptr, action_json.c_str()));
+    }
+
+    Result<void> action_unregister(const std::string& name) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(axiom_action_unregister(handle_->ptr, name.c_str()));
+    }
+
     Result<void> provider_register_bridge(const std::string& bridge_config_json) const {
         if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
         return detail::status_result(

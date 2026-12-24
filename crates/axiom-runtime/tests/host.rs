@@ -108,7 +108,7 @@ struct RecordingHandler {
 impl ApprovalHandler for RecordingHandler {
     async fn approve(&self, request: ApprovalRequest) -> Result<ApprovalDecision> {
         self.requests.lock().unwrap().push(request);
-        Ok(self.decision)
+        Ok(self.decision.clone())
     }
 }
 

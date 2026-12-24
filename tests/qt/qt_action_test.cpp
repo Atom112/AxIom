@@ -280,6 +280,137 @@ static void runInteractiveWrite(bool allow) {
     }
 }
 
+static void testHookRegistrationAndApprovalViaHookRequested() {
+    auto client = makeClient();
+    CHECK(client->registerHook(QStringLiteral("{\"kind\":\"before_iteration\"}")).code
+          == AXIOM_ERROR_INVALID_ARGUMENT);
+    auto prompt_hook = client->registerHook(QStringLiteral("{\"kind\":\"prompt_source\"}"));
+    CHECK(prompt_hook.is_ok());
+    CHECK(*prompt_hook > 0);
+    const quint64 sid = createSession(
+        client.get(),
+        "{\"profile\":{\"provider_id\":\"script\",\"model\":\"fixture\",\"tools\":[]}}");
+    bool terminal = false;
+    bool responded = false;
+    bool has_system = false;
+    int requests = 0;
+    QObject::connect(client.get(), &AxiomClient::event, client.get(),
+                     [&](const QJsonObject& event_obj) {
+                         const QString type = event_obj.value(QStringLiteral("type")).toString();
+                         const QJsonObject data = event_obj.value(QStringLiteral("data")).toObject();
+                         if (type == QStringLiteral("hook.request")) {
+                             CHECK(data.value(QStringLiteral("kind")).toString()
+                                   == QStringLiteral("prompt_source"));
+                             CHECK(data.value(QStringLiteral("hook_id")).toDouble()
+                                   == static_cast<double>(*prompt_hook));
+                             QJsonObject text_part;
+                             text_part.insert(QStringLiteral("type"), QStringLiteral("text"));
+                             text_part.insert(QStringLiteral("text"), QStringLiteral("QT-HOOK-SYS"));
+                             QJsonArray content;
+                             content.append(text_part);
+                             QJsonObject message;
+                             message.insert(QStringLiteral("role"), QStringLiteral("system"));
+                             message.insert(QStringLiteral("content"), content);
+                             message.insert(QStringLiteral("tool_calls"), QJsonArray{});
+                             QJsonArray fragments;
+                             fragments.append(message);
+                             QJsonObject result;
+                             result.insert(QStringLiteral("fragments"), fragments);
+                             QJsonObject response;
+                             response.insert(QStringLiteral("result"), result);
+                             const quint64 request_id = static_cast<quint64>(
+                                 data.value(QStringLiteral("request_id")).toDouble());
+                             CHECK(client->respondHook(request_id, response).is_ok());
+                             CHECK(client->respondHook(request_id, response).code
+                                   == AXIOM_ERROR_NOT_FOUND);
+                             responded = true;
+                         } else if (type == QStringLiteral("provider.request")) {
+                             has_system = hasSystemMessage(event_obj, QStringLiteral("QT-HOOK-SYS"));
+                             const quint64 rid = static_cast<quint64>(
+                                 data.value(QStringLiteral("request_id")).toDouble());
+                             ++requests;
+                             sendText(client.get(), rid, "hooked");
+                         } else if (type == QStringLiteral("turn.completed")) {
+                             terminal = true;
+                         }
+                     });
+    client->subscribe(sid, 0);
+    CHECK(client->submit(sid, "{\"text\":\"go\"}").is_ok());
+    CHECK(waitFor([&]() { return terminal; }, 5000));
+    CHECK(responded);
+    CHECK(has_system);
+    CHECK(requests == 1);
+    CHECK(client->unregisterHook(*prompt_hook).is_ok());
+    CHECK(client->unregisterHook(*prompt_hook).code == AXIOM_ERROR_NOT_FOUND);
+
+    // Approval-gated action answered through hookRequested/respondHook instead of the alias path.
+    auto client2 = makeClient();
+    client2->setInteractiveApproval(true);
+    std::atomic<int> handler_calls{0};
+    CHECK(client2->registerAction(
+                     kWriteSpec, AxiomClient::ActionRisk::Write, QStringLiteral("Write tool"),
+                     [&](const QJsonObject& args) -> QJsonValue {
+                         handler_calls.fetch_add(1);
+                         return args.value(QStringLiteral("text"));
+                     })
+              .is_ok());
+    const quint64 sid2 = createSession(
+        client2.get(),
+        "{\"profile\":{\"provider_id\":\"script\",\"model\":\"fixture\",\"tools\":[\"write_tool\"]}}");
+    std::vector<QJsonObject> completed;
+    bool terminal2 = false;
+    int requests2 = 0;
+    bool saw_hook = false;
+    QObject::connect(client2.get(), &AxiomClient::event, client2.get(),
+                     [&](const QJsonObject& event_obj) {
+                         const QString type = event_obj.value(QStringLiteral("type")).toString();
+                         const QJsonObject data = event_obj.value(QStringLiteral("data")).toObject();
+                         if (type == QStringLiteral("provider.request")) {
+                             const quint64 rid = static_cast<quint64>(
+                                 data.value(QStringLiteral("request_id")).toDouble());
+                             if (++requests2 == 1) {
+                                 sendToolCall(client2.get(), rid, "call_1", "write_tool",
+                                              "{\"text\":\"W\"}");
+                             } else {
+                                 sendText(client2.get(), rid, "recovered");
+                             }
+                         } else if (type == QStringLiteral("tool.completed")) {
+                             completed.push_back(data);
+                         } else if (type == QStringLiteral("turn.completed")) {
+                             terminal2 = true;
+                         }
+                     });
+    QObject::connect(client2.get(), &AxiomClient::hookRequested, client2.get(),
+                     [&](quint64 request_id, const QString& kind, const QJsonObject& payload) {
+                         if (kind != QStringLiteral("on_tool_call")) return;
+                         CHECK(payload.value(QStringLiteral("approval")).toObject()
+                                   .value(QStringLiteral("risk")).toString()
+                               == QStringLiteral("write"));
+                         QJsonObject error;
+                         error.insert(QStringLiteral("code"), QStringLiteral("permission_denied"));
+                         error.insert(QStringLiteral("message"), QStringLiteral("denied by user"));
+                         QJsonObject output;
+                         output.insert(QStringLiteral("is_error"), true);
+                         output.insert(QStringLiteral("error"), error);
+                         QJsonObject result;
+                         result.insert(QStringLiteral("output"), output);
+                         QJsonObject response;
+                         response.insert(QStringLiteral("result"), result);
+                         CHECK(client2->respondHook(request_id, response).is_ok());
+                         saw_hook = true;
+                     });
+    client2->subscribe(sid2, 0);
+    CHECK(client2->submit(sid2, "{\"text\":\"go\"}").is_ok());
+    CHECK(waitFor([&]() { return terminal2; }, 5000));
+    CHECK(saw_hook);
+    CHECK(handler_calls.load() == 0);
+    CHECK(completed.size() == 1);
+    CHECK(completed[0].value(QStringLiteral("is_error")).toBool() == true);
+    CHECK(completed[0].value(QStringLiteral("error")).toObject()
+              .value(QStringLiteral("message")).toString()
+          == QStringLiteral("denied by user"));
+}
+
 static void testSetContext() {
     auto client = makeClient();
     const quint64 sid = createSession(
@@ -329,6 +460,7 @@ int main(int argc, char** argv) {
     testWriteDeniedWhenApprovalDisabled();
     runInteractiveWrite(false);
     runInteractiveWrite(true);
+    testHookRegistrationAndApprovalViaHookRequested();
     testSetContext();
     std::printf("qt_action_test ok\n");
     return 0;

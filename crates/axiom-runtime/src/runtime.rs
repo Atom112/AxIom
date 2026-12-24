@@ -8,9 +8,10 @@ use std::thread::JoinHandle;
 use axiom_core::config::validate_provider_config;
 use axiom_core::event::DiagnosticLevel;
 use axiom_core::{
-    AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, PromptSource, Provider,
-    ProviderError, RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig, SessionId,
-    SessionStore, StreamChunk, Tool, ToolOutput, ToolProvider, ToolSpec, TurnHook, TurnId,
+    AgentProfile, AxiomError, BridgeConfig, HookId, HookRequestId, InvocationId, Message,
+    PromptSource, Provider, ProviderError, RequestId, Result, RetryConfig, RuntimeConfig,
+    SessionConfig, SessionId, SessionStore, StreamChunk, Tool, ToolOutput, ToolProvider, ToolSpec,
+    TurnHook, TurnId,
 };
 use axiom_providers::RetryPolicy;
 use serde_json::Value;
@@ -19,6 +20,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{self, BridgeMap};
+use crate::hooks::{HostHookEntry, PendingHookRequest, remove_turn_hook_requests};
 use crate::progress::{self, ProgressCommand};
 use crate::session::{Session, SessionState, TurnOutcome, allocate_id, emit_session_created};
 use crate::store::{MemorySessionStore, run_on_internal};
@@ -92,9 +94,14 @@ pub(crate) struct RuntimeInner {
     pub next_turn_id: AtomicU64,
     pub next_invocation_id: AtomicU64,
     pub next_request_id: AtomicU64,
+    pub next_hook_id: AtomicU64,
+    pub next_hook_request_id: AtomicU64,
     pub store: Arc<dyn SessionStore>,
     pub memory_store: Option<Arc<MemorySessionStore>>,
     pub pending_invocations: Mutex<HashMap<InvocationId, PendingInvocation>>,
+    pub pending_hooks: Mutex<HashMap<HookRequestId, PendingHookRequest>>,
+    pub host_hooks: Mutex<HashMap<HookId, HostHookEntry>>,
+    pub host_actions: Mutex<HashMap<String, (String, crate::host::ActionRisk)>>,
     pub active_invocations: Mutex<HashMap<InvocationId, ActiveInvocation>>,
     /// Bounded queue feeding the single `tool.progress` worker.
     pub progress_tx: mpsc::Sender<ProgressCommand>,
@@ -162,6 +169,10 @@ impl RuntimeInner {
         for tx in cancelled_outcomes {
             let _ = tx.send(TurnOutcome::Cancelled);
         }
+        self.pending_hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let sender = self
             .manager
             .shutdown_tx
@@ -221,6 +232,7 @@ impl RuntimeInner {
             }
         }
         bridge::remove_turn_bridge_requests(&self.bridge, session_id, turn_id);
+        remove_turn_hook_requests(&self.pending_hooks, session_id, turn_id);
     }
 
     pub(crate) fn session_state(&self, id: SessionId) -> Result<Arc<SessionState>> {
@@ -302,9 +314,14 @@ impl Runtime {
             next_turn_id: AtomicU64::new(0),
             next_invocation_id: AtomicU64::new(0),
             next_request_id: AtomicU64::new(0),
+            next_hook_id: AtomicU64::new(0),
+            next_hook_request_id: AtomicU64::new(0),
             store,
             memory_store,
             pending_invocations: Mutex::new(HashMap::new()),
+            pending_hooks: Mutex::new(HashMap::new()),
+            host_hooks: Mutex::new(HashMap::new()),
+            host_actions: Mutex::new(HashMap::new()),
             active_invocations: Mutex::new(HashMap::new()),
             progress_tx,
             subagent_links: Mutex::new(HashMap::new()),

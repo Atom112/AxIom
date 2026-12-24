@@ -21,8 +21,17 @@ fn all_contract_vectors_match() {
     names.sort();
     assert_eq!(
         names,
-        vec!["cancel", "subagent", "text", "tool", "tool-error"],
-        "expected five contract scenarios"
+        vec![
+            "approval",
+            "cancel",
+            "hook-cancel",
+            "hooks",
+            "subagent",
+            "text",
+            "tool",
+            "tool-error"
+        ],
+        "expected contract scenarios"
     );
     let event_schema = axiom_core::schema::single_event_schema();
     let validator = jsonschema::validator_for(&event_schema).expect("event schema compiles");

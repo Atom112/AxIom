@@ -11,7 +11,7 @@ and [`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md).
 | Surface | Primary entry | Details |
 |---|---|---|
 | Rust direct | `axiom_runtime::Runtime`, `Session`, `EventStream` | This guide; [sessions-and-events.md](sessions-and-events.md) |
-| C ABI | `axiom_runtime_create`, `axiom_session_*`, `axiom_stream_*`, `axiom_tool_*`, `axiom_provider_*` | This guide; [`ABI.md`](../crates/axiom-capi/ABI.md) |
+| C ABI | `axiom_runtime_create`, `axiom_session_*`, `axiom_stream_*`, `axiom_tool_*`, `axiom_hook_*`, `axiom_action_*`, `axiom_provider_*` | This guide; [`ABI.md`](../crates/axiom-capi/ABI.md) |
 | C++17 | `axiom::Runtime`, `axiom::Session`, `axiom::EventStream`, `axiom::Result<T>` | This guide; [`include/axiom/axiom.hpp`](../include/axiom/axiom.hpp) |
 | Qt6 | `AxiomClient` | This guide; [examples/qt/](../examples/qt/) |
 | Node / Electron | `AgentRuntime`, `Session`, async event iterators | This guide; [examples/electron/](../examples/electron/) |
@@ -180,6 +180,29 @@ and `axiom_session_cancel_invocation(runtime, session_id, invocation_id)` (C++ `
 progress events always precede that invocation's `tool.completed`. Cancelling one invocation emits one
 cancellation-form `tool.completed` and lets the turn continue.
 
+Host hooks over the C ABI / C++ (register, receive `hook.request`, respond outside the pump):
+
+```cpp
+uint64_t hook_id = 0;
+if (!axiom_hook_register(runtime_raw, R"({"kind":"prompt_source"})", &hook_id) == 0) { /* error */ }
+// or: auto hook = runtime.hook_register(R"({"kind":"on_tool_call"})"); // C++ wrapper
+// On each polled event:
+//   if (type == "hook.request") dispatch it (UI thread / worker) and return to polling;
+//   answer out of band with a HookResponse:
+//     {"result": {"fragments": [Message]}}        for prompt_source
+//     {"result": {"arguments": {...} | "output": ToolOutput}} for on_tool_call
+auto answered = runtime.hook_respond(
+    request_id, R"({"result":{"fragments":[{"role":"system","content":[{"type":"text","text":"ctx"}],"tool_calls":[]}]}})");
+// Later: runtime.hook_unregister(hook_id);
+```
+
+Or register action metadata with `axiom_action_register` (`runtime.action_register(action_json)`) and
+unregister with `axiom_action_unregister` (`runtime.action_unregister(name)`). Never block the event
+pump waiting for a hook response; a pending hook is cancelled by turn cancellation or
+`axiom_runtime_shutdown`. Responses are validated before consumption, so a malformed shape returns
+`invalid_argument` and the request stays pending. Pending requests are bounded by `event_capacity`; a
+full table fails the turn with `invalid_state` / `hook_queue_full`.
+
 C ABI ownership and threading rules are fixed by [`crates/axiom-capi/ABI.md`](../crates/axiom-capi/ABI.md):
 output strings are allocated by Rust and freed with `axiom_string_free` (list/export) or
 `axiom_events_free` (poll batches); `axiom_version` and `axiom_last_error` are borrowed; freeing `NULL`
@@ -212,6 +235,17 @@ manual `toolRequested(quint64 invocation, const QString& name, const QJsonObject
 `Qt::QueuedConnection`. Each stream has at most one unconsumed forwarded batch before the next batch is
 read. Handlers run on a dedicated `QThreadPool` and complete through the thread-safe C ABI; when a
 handler is registered, no manual `toolRequested` signal is emitted, preventing double backfill.
+
+Hook bridge: `registerHook(config_json)` / `unregisterHook(hook_id)` wrap `axiom_hook_register` /
+`axiom_hook_unregister`; `hookRequested(quint64 request_id, const QString& kind, const
+QJsonObject& payload)` is emitted for every `hook.request` on the GUI thread, and the host answers
+with `respondHook(request_id, response)` (a `HookResponse` JSON object) without blocking the event
+pump. `registerAction` is a thin wrapper over `axiom_action_register` plus the handler map, and the
+AxiomClient constructor registers the runtime-owned `on_tool_call` approval hook. Approval requests
+are answered by the runtime hook bridge: `approvalRequested` plus `resolveApproval(invocation, allow)`
+remain as aliases over the same path, and `setInteractiveApproval(false)` denies non-read actions
+with `permission_denied` / `approval required`. Pending approvals are denied on cancel, unsubscribe,
+shutdown, and destruction.
 
 Call `shutdown()` to request interruption of stream workers and wait for the handler pool; `closed()` is
 emitted after workers and pool tasks finish and the runtime is released. Wait for `closed()` (or join
@@ -283,7 +317,10 @@ await runtime.shutdown();
 and `exportMessages`. `AgentRuntime` exposes `createSession`, `session`, `listSessions`,
 `restoreSession`, `listSessionInfos`, `deleteSession`, `registerTool`, `registerHostTool`,
 `unregisterTool`, `registerProviderBridge`, `providerEmit`, `providerComplete`, `completeTool`,
-`toolProgress(invocationId, delta)`, and `shutdown`. `toolProgress` emits a bounded `tool.progress`
+`toolProgress(invocationId, delta)`, `registerHook`, `unregisterHook`, `hookRespond`, and
+`shutdown`. `registerHook(config)` returns the hook ID; `hookRespond(requestId, response)` answers a
+`hook.request` event (`response` is `{result: ...}` or `{error: ...}`) and rejects with
+`invalid_argument` for a wrong shape while leaving the request pending. `toolProgress` emits a bounded `tool.progress`
 delta (a full queue rejects with `tool_progress_queue_full`; yield and resend); `cancelInvocation`
 emits one cancellation-form `tool.completed` for that invocation and the turn continues, while a late
 `completeTool` rejects with `not_found`. The event iterator pulls batches on demand through `next_batch` (at most 64 events per pull)
@@ -303,13 +340,20 @@ default in-memory store only; duplicate IDs reject with `invalid_state`). `listS
 internally and drives host actions and approvals:
 
 - Register actions with `registerAction({ name, title?, description, risk?, parameters, execute })`.
-  An omitted `risk` defaults to `'write'`. Actions run on the JS thread; a thrown error becomes a
-  failed `ToolOutput` (`internal`).
+  An omitted `risk` defaults to `'write'`. `registerAction`/`unregisterAction` are thin wrappers over
+  the runtime's `action_register`/`action_unregister` exports plus the JS handler map. Actions run on
+  the JS thread; a thrown error becomes a failed `ToolOutput` (`internal`).
 - `options.approval` is an async `(request) => boolean` handler; `options.autoAllow` lists risks that
-  run without asking and defaults to `['read']`. A gated action with no handler, or whose handler
-  returns `false` (or throws), is never executed: the model receives a failed `ToolOutput`
-  (`permission_denied`) and can adjust, exactly like the Rust `ApprovalHook` denial described in
-  [tools-and-extensions.md](tools-and-extensions.md).
+  run without asking and defaults to `['read']`. Controlled sessions share ONE runtime-owned
+  `on_tool_call` approval hook per `AgentRuntime` (registered with `auto_allow: []` on the first
+  controlled session and unregistered when the last one closes), so an action invocation emits a
+  single `hook.request` regardless of how many controlled sessions the runtime hosts. The
+  controlled session that owns the turn's session stream answers the request and applies its OWN
+  `autoAllow` policy before consulting its approval handler: auto-allowed risks are answered allow
+  without prompting; a gated action whose handler returns `false` or throws is answered with a
+  `permission_denied` / `denied by user` output (so the turn continues and the model can adjust); a
+  gated action with no handler is answered with `permission_denied` / `approval required`. `close()`
+  releases that session's claim on the shared hook.
 - Submit work with `await session.run(input)`, which resolves to the turn outcome
   (`completed`/`failed`/`cancelled`) instead of a turn ID; `submit` and `cancel` remain available for
   fire-and-forget flows. Stream UI updates through `onEvent(listener)` (returns an unsubscribe
@@ -359,8 +403,12 @@ See [examples/electron/](../examples/electron/) and its [README](../examples/ele
 `crates/axiom-tauri` compiles without the optional `tauri` feature and introduces no WebView dependency.
 Enable `features = ["tauri"]` to build `AgentState` and the commands `axiom_create`, `axiom_restore`,
 `axiom_list_sessions`, `axiom_submit`, `axiom_subscribe`, `axiom_unsubscribe`, `axiom_cancel`,
-`axiom_complete_tool`, `axiom_tool_progress`, `axiom_cancel_invocation`, `axiom_export_messages`, and
-`axiom_delete`. `axiom_restore` accepts
+`axiom_complete_tool`, `axiom_hook_register`, `axiom_hook_unregister`, `axiom_hook_respond`,
+`axiom_tool_progress`, `axiom_cancel_invocation`, `axiom_export_messages`, and
+`axiom_delete`. `axiom_hook_register`/`axiom_hook_unregister`/`axiom_hook_respond` are window-scoped:
+hooks and pending hook requests are owned by the window that registered/received them, and another
+window receives `not_found`; `hook.request` events arrive through the existing subscription channel
+and must be answered from the frontend without blocking the channel handler. `axiom_restore` accepts
 `{session_id, profile, messages}`, preserves the ID on the default in-memory store, and assigns the
 restored session to the calling window; `axiom_list_sessions` returns only the calling window's
 `{session_id, profile}` entries.
@@ -390,6 +438,9 @@ fn run() {
             axiom_tauri::axiom_unsubscribe,
             axiom_tauri::axiom_cancel,
             axiom_tauri::axiom_complete_tool,
+            axiom_tauri::axiom_hook_register,
+            axiom_tauri::axiom_hook_unregister,
+            axiom_tauri::axiom_hook_respond,
             axiom_tauri::axiom_export_messages,
             axiom_tauri::axiom_delete,
         ])
@@ -420,6 +471,13 @@ channel.onmessage = async (events) => { // install callback before subscribing
       await invoke('axiom_complete_tool', {
         invocationId: event.data.invocation_id,
         output: { is_error: false, result: 'ok' },
+      });
+    }
+    if (event.type === 'hook.request') {
+      // Answer out of band; never block the channel handler on user input.
+      await invoke('axiom_hook_respond', {
+        requestId: event.data.request_id,
+        response: { result: { fragments: [] } },
       });
     }
     if (event.type === 'subagent.started') {
