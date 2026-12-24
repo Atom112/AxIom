@@ -201,6 +201,8 @@ pub fn run() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             axiom_tauri::axiom_create,
+            axiom_tauri::axiom_restore,
+            axiom_tauri::axiom_list_sessions,
             axiom_tauri::axiom_submit,
             axiom_tauri::axiom_subscribe,
             axiom_tauri::axiom_unsubscribe,

@@ -143,9 +143,25 @@ int32_t axiom_session_create(struct axiom_runtime_t *runtime,
 AXIOM_API int32_t axiom_session_delete(struct axiom_runtime_t *runtime, uint64_t session_id);
 
 /**
+ * Restores a session with a preserved ID and inline committed history (default memory store).
+ *
+ * `restore_json` is `{"session_id": u64, "profile": AgentProfile, "messages": [Message]}`.
+ * Uses `Runtime::import_session`; custom stores are rejected with `invalid_state`.
+ */
+AXIOM_API
+int32_t axiom_session_restore(struct axiom_runtime_t *runtime,
+                              const char *restore_json,
+                              uint64_t *out_session_id);
+
+/**
  * Lists session IDs as a JSON array string (free with `axiom_string_free`).
  */
 AXIOM_API int32_t axiom_session_list(struct axiom_runtime_t *runtime, char **out_sessions_json);
+
+/**
+ * Lists `{session_id, profile}` objects as a JSON array string (free with `axiom_string_free`).
+ */
+AXIOM_API int32_t axiom_session_list_info(struct axiom_runtime_t *runtime, char **out_json);
 
 /**
  * Subscribes the single event consumer for a session. Returns NULL on error.

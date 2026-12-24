@@ -19,6 +19,15 @@ Runtime and sessions:
 - `int32_t axiom_session_create(axiom_runtime_t*, const char *session_config_json, uint64_t *out_session_id)`
 - `int32_t axiom_session_delete(axiom_runtime_t*, uint64_t session_id)` - idle memory-store sessions only.
 - `int32_t axiom_session_list(axiom_runtime_t*, char **out_sessions_json)` - JSON array of numbers.
+- `int32_t axiom_session_restore(axiom_runtime_t*, const char *restore_json, uint64_t *out_session_id)` -
+  restores a session with a preserved ID and inline committed history on the default in-memory store.
+  `restore_json` is `{"session_id": u64, "profile": AgentProfile, "messages": [Message]}`. Validates the
+  profile, provider, history, and ID; rejects an existing ID with `invalid_state`; emits `session.created`
+  as the first event; advances the session-ID high-water mark. Custom stores are rejected with
+  `invalid_state` (those hosts use the Rust `restore_session` API). Invalid JSON or history is
+  `invalid_argument`; an unknown provider is `not_found`.
+- `int32_t axiom_session_list_info(axiom_runtime_t*, char **out_json)` - JSON array of
+  `{"session_id": u64, "profile": AgentProfile}` objects sorted by session ID.
 - `axiom_stream_t *axiom_session_subscribe(axiom_runtime_t*, uint64_t session_id, uint64_t after_seq)` - `NULL` on error.
 - `int32_t axiom_session_submit(axiom_runtime_t*, uint64_t session_id, const char *input_json, uint64_t *out_turn_id)`
 - `int32_t axiom_session_cancel(axiom_runtime_t*, uint64_t session_id, uint64_t turn_id)`

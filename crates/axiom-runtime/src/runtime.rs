@@ -8,9 +8,9 @@ use std::thread::JoinHandle;
 use axiom_core::config::validate_provider_config;
 use axiom_core::event::DiagnosticLevel;
 use axiom_core::{
-    AgentProfile, AxiomError, BridgeConfig, InvocationId, PromptSource, Provider, ProviderError,
-    RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig, SessionId, SessionStore,
-    StreamChunk, Tool, ToolOutput, ToolProvider, ToolSpec, TurnHook, TurnId,
+    AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, PromptSource, Provider,
+    ProviderError, RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig, SessionId,
+    SessionStore, StreamChunk, Tool, ToolOutput, ToolProvider, ToolSpec, TurnHook, TurnId,
 };
 use axiom_providers::RetryPolicy;
 use serde_json::Value;
@@ -571,6 +571,126 @@ impl Runtime {
             DiagnosticLevel::Info,
             "axiom.session",
             "session restored",
+            [
+                ("session_id", Value::from(id.get())),
+                (
+                    "provider_id",
+                    Value::from(state.profile.provider_id.clone()),
+                ),
+                ("model", Value::from(state.profile.model.clone())),
+            ],
+        );
+        Ok(id)
+    }
+
+    /// Imports a session with a preserved ID and inline committed history into the default
+    /// in-memory store. Rejects custom stores: those use `restore_session` + `store.load`.
+    ///
+    /// Validates the profile, provider, and history; rejects duplicate IDs; advances the
+    /// session-ID high-water mark so imported IDs are never reused; and emits `session.created`
+    /// as the first event on the session's stream. `initial_written = true` means the imported
+    /// history is not re-appended on the next turn.
+    pub fn import_session(
+        &self,
+        id: SessionId,
+        profile: AgentProfile,
+        history: Vec<Message>,
+    ) -> Result<SessionId> {
+        if self.inner.is_shutdown() {
+            return Err(AxiomError::invalid_state("runtime is shut down"));
+        }
+        axiom_core::check_wire_id(id.get(), "session_id")?;
+        profile.validate()?;
+        if self.inner.provider_entry(&profile.provider_id).is_none() {
+            return Err(AxiomError::not_found(format!(
+                "provider {:?} not found",
+                profile.provider_id
+            )));
+        }
+        let Some(memory_store) = self.inner.memory_store.clone() else {
+            return Err(AxiomError::invalid_state(
+                "runtime uses a custom SessionStore; use restore_session to load from the store",
+            ));
+        };
+        if self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .contains_key(&id)
+        {
+            return Err(AxiomError::invalid_state("session already exists"));
+        }
+        {
+            let mut restoring = self
+                .inner
+                .restoring
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if !restoring.insert(id) {
+                return Err(AxiomError::invalid_state(
+                    "session is already being restored",
+                ));
+            }
+        }
+        if let Err(e) = axiom_core::model::validate_history(&history) {
+            self.inner
+                .restoring
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            return Err(e);
+        }
+        let state = SessionState::new(
+            id,
+            None,
+            None,
+            0,
+            profile,
+            history.clone(),
+            Vec::new(),
+            true,
+            Arc::downgrade(&self.inner),
+        );
+        memory_store.put_sync(id, history);
+        if let Err(e) = emit_session_created(&state, self.inner.config.event_capacity) {
+            self.inner
+                .restoring
+                .lock()
+                .unwrap_or_else(|e| e.into_inner())
+                .remove(&id);
+            memory_store.remove_sync(id);
+            return Err(e);
+        }
+        {
+            let mut sessions = self
+                .inner
+                .sessions
+                .lock()
+                .unwrap_or_else(|e| e.into_inner());
+            if sessions.contains_key(&id) {
+                self.inner
+                    .restoring
+                    .lock()
+                    .unwrap_or_else(|e| e.into_inner())
+                    .remove(&id);
+                memory_store.remove_sync(id);
+                return Err(AxiomError::invalid_state("session already exists"));
+            }
+            sessions.insert(id, state.clone());
+        }
+        self.inner
+            .restoring
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .remove(&id);
+        self.inner
+            .next_session_id
+            .fetch_max(id.get(), Ordering::SeqCst);
+        self.inner.log(
+            DiagnosticLevel::Info,
+            "axiom.session",
+            "session imported",
             [
                 ("session_id", Value::from(id.get())),
                 (

@@ -274,6 +274,22 @@ public:
         return session_create(session_config_json);
     }
 
+    /// Restores a session with a preserved ID and inline committed history (default memory store).
+    /// `restore_json` is `{"session_id":u64,"profile":AgentProfile,"messages":[Message]}`.
+    Result<uint64_t> session_restore(const std::string& restore_json) const {
+        if (!handle_) return Result<uint64_t>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        uint64_t id = 0;
+        const int32_t code = axiom_session_restore(handle_->ptr, restore_json.c_str(), &id);
+        if (code != AXIOM_OK) {
+            return Result<uint64_t>::fail(code, detail::last_error());
+        }
+        return Result<uint64_t>::ok(id);
+    }
+
+    Result<uint64_t> restore_session(const std::string& restore_json) const {
+        return session_restore(restore_json);
+    }
+
     Result<void> session_delete(uint64_t session_id) const {
         if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
         return detail::status_result(axiom_session_delete(handle_->ptr, session_id));
@@ -338,6 +354,16 @@ public:
     }
 
     Result<std::vector<uint64_t>> list_sessions() const { return session_list(); }
+
+    /// Lists `{session_id, profile}` objects as a JSON array string.
+    Result<std::string> session_list_info() const {
+        if (!handle_) return Result<std::string>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        char* out = nullptr;
+        const int32_t code = axiom_session_list_info(handle_->ptr, &out);
+        return detail::json_string_result(code, out, &axiom_string_free);
+    }
+
+    Result<std::string> list_session_infos() const { return session_list_info(); }
 
     Result<Session> session(uint64_t session_id) const {
         if (!handle_) return Result<Session>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");

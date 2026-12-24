@@ -10,6 +10,8 @@ import type {
   ProviderError,
   RuntimeConfig,
   SessionConfig,
+  SessionInfo,
+  SessionRestore,
   StreamChunk,
   ToolContext,
   ToolHandler,
@@ -283,6 +285,15 @@ export class AgentRuntime {
 
   async listSessions(): Promise<number[]> {
     return callNative(() => this.native.listSessions());
+  }
+
+  async restoreSession(restore: SessionRestore): Promise<Session> {
+    const id = callNative(() => this.native.restoreSession(restore));
+    return new Session(this.native, id);
+  }
+
+  async listSessionInfos(): Promise<SessionInfo[]> {
+    return callNative(() => this.native.listSessionInfos());
   }
 
   async deleteSession(id: number): Promise<void> {

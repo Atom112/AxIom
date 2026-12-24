@@ -15,9 +15,10 @@ use axiom::{
     axiom_provider_complete, axiom_provider_emit, axiom_provider_register_bridge,
     axiom_runtime_create, axiom_runtime_free, axiom_runtime_shutdown, axiom_runtime_t,
     axiom_session_cancel, axiom_session_create, axiom_session_delete,
-    axiom_session_export_messages, axiom_session_list, axiom_session_set_context,
-    axiom_session_submit, axiom_session_subscribe, axiom_set_log_callback, axiom_stream_close,
-    axiom_stream_poll, axiom_stream_t, axiom_string_free, axiom_tool_complete, axiom_tool_register,
+    axiom_session_export_messages, axiom_session_list, axiom_session_list_info,
+    axiom_session_restore, axiom_session_set_context, axiom_session_submit,
+    axiom_session_subscribe, axiom_set_log_callback, axiom_stream_close, axiom_stream_poll,
+    axiom_stream_t, axiom_string_free, axiom_tool_complete, axiom_tool_register,
     axiom_tool_unregister, axiom_version,
 };
 use serde_json::{Value, json};
@@ -468,6 +469,118 @@ fn session_set_context_over_c_abi() {
     assert_eq!(axiom_session_set_context(runtime, sid, context.as_ptr()), 0);
     assert_eq!(axiom_session_set_context(runtime, sid, ptr::null()), 0);
     axiom_runtime_free(runtime);
+}
+
+#[test]
+fn session_restore_and_list_info_over_c_abi() {
+    // Run one text-only bridge turn on a first runtime and export its history.
+    let runtime = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime, bridge.as_ptr()), 0);
+    let sid = create_session(runtime, &[]);
+    let stream = axiom_session_subscribe(runtime, sid, 0);
+    assert!(!stream.is_null());
+    assert_eq!(poll_event(stream, 500)["type"], "session.created");
+    assert_eq!(submit(runtime, sid, "persist me"), 0);
+    loop {
+        let event = poll_event(stream, 500);
+        match event["type"].as_str().unwrap() {
+            "provider.request" => {
+                let rid = event["data"]["request_id"].as_u64().unwrap();
+                assert_eq!(
+                    emit(runtime, rid, json!({"type":"text_delta","delta":"stored"})),
+                    0
+                );
+                assert_eq!(
+                    emit(
+                        runtime,
+                        rid,
+                        json!({"type":"usage","usage":{"input_tokens":2,"output_tokens":1}})
+                    ),
+                    0
+                );
+                assert_eq!(
+                    emit(runtime, rid, json!({"type":"finish","reason":"stop"})),
+                    0
+                );
+                assert_eq!(complete_ok(runtime, rid), 0);
+            }
+            "turn.completed" => break,
+            "turn.failed" | "turn.cancelled" => panic!("unexpected terminal event {event}"),
+            _ => {}
+        }
+    }
+    let mut exported_ptr: *mut c_char = ptr::null_mut();
+    assert_eq!(
+        axiom_session_export_messages(runtime, sid, &mut exported_ptr),
+        0
+    );
+    let exported_json = unsafe { text_of(exported_ptr) };
+    axiom_string_free(exported_ptr);
+    axiom_stream_close(stream);
+    axiom_runtime_free(runtime);
+
+    // Fresh runtime restores the session with its preserved ID and inline history.
+    let runtime2 = axiom_runtime_create(cs("{}").as_ptr());
+    assert!(!runtime2.is_null());
+    let bridge = cs(&json!({"id":"script"}).to_string());
+    assert_eq!(axiom_provider_register_bridge(runtime2, bridge.as_ptr()), 0);
+    let profile = json!({"provider_id":"script","model":"fixture","tools":[]});
+    let messages: Value = serde_json::from_str(&exported_json).unwrap();
+    let restore = cs(&json!({
+        "session_id": sid,
+        "profile": profile,
+        "messages": messages
+    })
+    .to_string());
+    // Null out parameter is rejected and resets nothing.
+    assert_eq!(
+        axiom_session_restore(runtime2, restore.as_ptr(), ptr::null_mut()),
+        -1
+    );
+    let mut restored_id = 0u64;
+    assert_eq!(
+        axiom_session_restore(runtime2, restore.as_ptr(), &mut restored_id),
+        0,
+        "session_restore failed: {:?}",
+        last_error_text()
+    );
+    assert_eq!(restored_id, sid);
+
+    let mut restored_ptr: *mut c_char = ptr::null_mut();
+    assert_eq!(
+        axiom_session_export_messages(runtime2, sid, &mut restored_ptr),
+        0
+    );
+    let restored_json = unsafe { text_of(restored_ptr) };
+    axiom_string_free(restored_ptr);
+    assert_eq!(restored_json, exported_json);
+
+    // Session list info includes the restored session and its profile.
+    let mut info_ptr: *mut c_char = ptr::null_mut();
+    assert_eq!(axiom_session_list_info(runtime2, &mut info_ptr), 0);
+    let info_text = unsafe { text_of(info_ptr) };
+    axiom_string_free(info_ptr);
+    let info: Value = serde_json::from_str(&info_text).unwrap();
+    let entries = info
+        .as_array()
+        .unwrap_or_else(|| panic!("not an array: {info_text}"));
+    assert_eq!(entries.len(), 1, "expected one session: {info_text}");
+    assert_eq!(entries[0]["session_id"], json!(sid));
+    assert_eq!(entries[0]["profile"]["provider_id"], "script");
+    assert_eq!(entries[0]["profile"]["model"], "fixture");
+    assert_eq!(entries[0]["profile"]["tools"], json!([]));
+
+    // Duplicate restore is rejected with invalid_state.
+    let mut dup_id = 0u64;
+    assert_eq!(
+        axiom_session_restore(runtime2, restore.as_ptr(), &mut dup_id),
+        -2
+    );
+    assert_eq!(dup_id, 0);
+    assert_eq!(last_error_code(), "invalid_state");
+    axiom_runtime_free(runtime2);
 }
 
 #[test]
