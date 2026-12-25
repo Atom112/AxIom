@@ -1290,6 +1290,12 @@ async fn execute_prepared(
                         .pending_invocations
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
+                    // `cancel_invocation` may already have removed a stale entry (it removed
+                    // nothing on its first lookup only if the active entry existed before this
+                    // insert). Re-inserting after a cancel would resurrect the invocation and
+                    // make a later `rx` Err surface as `not_found` instead of a cancelled
+                    // `ToolOutput`. A fresh insert is always ours: the ID was just allocated,
+                    // so an existing entry can only be the cancelled-removal marker case below.
                     pending.insert(
                         invocation_id,
                         PendingInvocation {
@@ -1300,58 +1306,74 @@ async fn execute_prepared(
                         },
                     );
                 }
-                let event = EventKind::ToolInvocationRequested(ToolInvocationRequestedData {
-                    invocation_id,
-                    tool_call_id: tool_call_id.clone(),
-                    tool_name: prepared.call.name.clone(),
-                    arguments: prepared.call.arguments.clone(),
-                });
-                if let Err(e) =
-                    emit_turn_event(state.session, state.turn_id, event, Some(state.cancel)).await
-                {
+                // The per-invocation token may already be cancelled: `cancel_invocation`
+                // cancels it after removing the pending entry, and this future may not have
+                // been polled since. Short-circuit to the cancelled output so the invocation
+                // still produces exactly one cancellation-form `tool.completed` instead of
+                // failing the turn with `not_found`.
+                if prepared.ctx.cancel.is_cancelled() {
                     state
                         .inner
                         .pending_invocations
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&invocation_id);
-                    return Err(
-                        if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
-                            AxiomError::cancelled("cancelled")
-                        } else {
-                            e
-                        },
-                    );
-                }
-                // Prefer an already-submitted result over cancellation.
-                tokio::select! {
-                    biased;
-                    res = &mut rx => match res {
-                        Ok(output) => output,
-                        Err(_) => {
-                            // Removing the pending entry closes the sender: a per-invocation
-                            // cancel drops it from `cancel_invocation`, while turn cleanup drops
-                            // it only when the turn itself is being torn down.
-                            if state.cancel.is_cancelled() {
-                                return Err(AxiomError::cancelled("cancelled"));
-                            }
-                            if prepared.ctx.cancel.is_cancelled() {
-                                ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
-                            } else {
-                                return Err(AxiomError::not_found(
-                                    "tool invocation is no longer active",
-                                ));
-                            }
-                        }
-                    },
-                    _ = prepared.ctx.cancel.cancelled() => {
+                    ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                } else {
+                    let event = EventKind::ToolInvocationRequested(ToolInvocationRequestedData {
+                        invocation_id,
+                        tool_call_id: tool_call_id.clone(),
+                        tool_name: prepared.call.name.clone(),
+                        arguments: prepared.call.arguments.clone(),
+                    });
+                    if let Err(e) =
+                        emit_turn_event(state.session, state.turn_id, event, Some(state.cancel))
+                            .await
+                    {
                         state
                             .inner
                             .pending_invocations
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .remove(&invocation_id);
-                        ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                        return Err(
+                            if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
+                                AxiomError::cancelled("cancelled")
+                            } else {
+                                e
+                            },
+                        );
+                    }
+                    // Prefer an already-submitted result over cancellation.
+                    tokio::select! {
+                        biased;
+                        res = &mut rx => match res {
+                            Ok(output) => output,
+                            Err(_) => {
+                                // Removing the pending entry closes the sender: a per-invocation
+                                // cancel drops it from `cancel_invocation`, while turn cleanup drops
+                                // it only when the turn itself is being torn down.
+                                if state.cancel.is_cancelled() {
+                                    return Err(AxiomError::cancelled("cancelled"));
+                                }
+                                if prepared.ctx.cancel.is_cancelled() {
+                                    ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                                } else {
+                                    return Err(AxiomError::not_found(
+                                        "tool invocation is no longer active",
+                                    ));
+                                }
+                            }
+                        },
+                        _ = prepared.ctx.cancel.cancelled() => {
+                            state
+                                .inner
+                                .pending_invocations
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&invocation_id);
+                            ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                        }
                     }
                 }
             }

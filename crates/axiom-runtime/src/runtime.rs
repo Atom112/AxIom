@@ -967,9 +967,10 @@ impl Runtime {
     ///
     /// The invocation yields exactly one cancellation-form `tool.completed` (`is_error: true`,
     /// `error.code: "cancelled"`) and the turn continues so the model sees the cancelled result.
-    /// Unknown, completed, or other-session invocations return `not_found`. If a host tool's
-    /// result was already submitted but not yet processed, returns `invalid_state` with message
-    /// `invocation result already submitted`.
+    /// Unknown, completed, or other-session invocations return `not_found`. A result that was
+    /// already submitted and processed wins over the cancellation (the call then reports
+    /// success but the original result stands; the driver's cancelled branch only runs when the
+    /// token fired before the result was accepted).
     ///
     /// Lock ordering: the active-invocation lock is released before the pending-invocation lock
     /// is touched, so no two maps are ever locked together.
@@ -1029,19 +1030,25 @@ pub(crate) fn cancel_invocation_inner(
             .ok_or_else(|| AxiomError::not_found("invocation not found"))?;
         (inv.cancel.clone(), inv.is_host)
     };
+    // Cancel the token BEFORE dropping the pending sender: the driver's `rx` resolves `Err` as
+    // soon as the sender is dropped, and its handler checks `ctx.cancel.is_cancelled()` to map
+    // that to a cancelled `ToolOutput`. If the sender were dropped first, the driver could
+    // observe `rx Err` with the token still unset and fail the turn with `not_found`.
+    cancel.cancel();
     if is_host {
         let removed = inner
             .pending_invocations
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&invocation_id);
+        // The driver's cancellation branch removes the pending entry after the token fires, so
+        // the entry may already be gone by the time we reach here. The token above is cancelled
+        // and the active entry was present when we started, so the cancellation has already
+        // taken effect: report success instead of racing the driver for the entry.
         if removed.is_none() {
-            return Err(AxiomError::invalid_state(
-                "invocation result already submitted",
-            ));
+            return Ok(());
         }
     }
-    cancel.cancel();
     Ok(())
 }
 
