@@ -78,10 +78,7 @@ impl Consumer {
                         .push(event.seq);
                 }
                 EventKind::ToolCompleted(data) => {
-                    self.tools
-                        .entry(data.invocation_id)
-                        .or_default()
-                        .1 = Some(event.seq);
+                    self.tools.entry(data.invocation_id).or_default().1 = Some(event.seq);
                 }
                 _ => {}
             }
@@ -148,7 +145,9 @@ async fn sustained_load_soak_event_bus_and_turn_lifecycle() {
     let mut session_ids = Vec::new();
     let mut consumers: Vec<Consumer> = Vec::new();
     for profile in &profiles {
-        let sid = runtime.create_session(session_config(profile.clone())).unwrap();
+        let sid = runtime
+            .create_session(session_config(profile.clone()))
+            .unwrap();
         session_ids.push(sid);
         let session = runtime.session(sid).unwrap();
         let stream = session.subscribe(0).unwrap();
@@ -203,10 +202,7 @@ async fn sustained_load_soak_event_bus_and_turn_lifecycle() {
     // Lossless ordered events: sessions 0 and 1 saw every seq from 1 with no gaps/repeats.
     for session in [0usize, 1usize] {
         let seqs = &consumers[session].seqs;
-        assert!(
-            !seqs.is_empty(),
-            "session {session} observed no events"
-        );
+        assert!(!seqs.is_empty(), "session {session} observed no events");
         for (index, seq) in seqs.iter().enumerate() {
             assert_eq!(
                 *seq,

@@ -19,11 +19,16 @@ fn env_key(name: &str) -> Option<String> {
 }
 
 fn model_for(env_model: &str, fallback: &str) -> String {
-    std::env::var(env_model).ok().filter(|v| !v.trim().is_empty()).unwrap_or_else(|| fallback.to_owned())
+    std::env::var(env_model)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
+        .unwrap_or_else(|| fallback.to_owned())
 }
 
 fn base_url(env_name: &str) -> Option<String> {
-    std::env::var(env_name).ok().filter(|v| !v.trim().is_empty())
+    std::env::var(env_name)
+        .ok()
+        .filter(|v| !v.trim().is_empty())
 }
 
 fn openai_config(key: String) -> ProviderConfig {
@@ -90,7 +95,10 @@ async fn assert_stream_invariants(
     while let Some(chunk) = stream.next().await {
         chunks.push(chunk?);
     }
-    let text_deltas = chunks.iter().filter(|c| matches!(c, StreamChunk::TextDelta { .. })).count();
+    let text_deltas = chunks
+        .iter()
+        .filter(|c| matches!(c, StreamChunk::TextDelta { .. }))
+        .count();
     let usage_idx: Vec<usize> = chunks
         .iter()
         .enumerate()
@@ -221,7 +229,10 @@ async fn anthropic_live_smoke_tool_round_trip() {
     assert!(!call_name.is_empty(), "tool call name missing");
     let arguments = serde_json::from_str::<serde_json::Value>(&call_args)
         .expect("assembled tool arguments are valid JSON");
-    assert!(arguments.is_object(), "tool arguments must be a JSON object");
+    assert!(
+        arguments.is_object(),
+        "tool arguments must be a JSON object"
+    );
     assert_eq!(
         arguments.get("text").and_then(|v| v.as_str()),
         Some("smoke"),
