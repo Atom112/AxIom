@@ -11,8 +11,9 @@ const outRoot = path.join(root, 'build/sdk/parity');
 const languages = ['rust', 'node', 'cpp'];
 
 function run(cmd, args, opts = {}) {
-  const needsShell = process.platform === 'win32' && cmd === 'npm';
-  execFileSync(cmd, args, { cwd: root, stdio: 'inherit', shell: needsShell, ...opts });
+  // Bare 'npm' resolves to the .cmd shim on Windows without a shell; avoids
+  // Node DEP0190 (unescaped args concatenated into a shell string).
+  execFileSync(cmd, args, { cwd: root, stdio: 'inherit', ...opts });
 }
 
 function canonical(value) {

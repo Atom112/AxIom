@@ -33,7 +33,7 @@ async function main() {
   const names = JSON.parse(fs.readFileSync(path.join(root, 'release/names.json'), 'utf8'));
   if (!names.scopeAuthorization.verified) fail('npm scope ownership is unverified; external npm publication remains blocked');
   try {
-    execFileSync('npm', ['org', 'ls', 'axiom'], { cwd: root, stdio: 'pipe', shell: process.platform === 'win32' });
+    execFileSync('npm', ['org', 'ls', 'axiom'], { cwd: root, stdio: 'pipe' });
   } catch {
     fail('npm org ls axiom failed; scope authorization not proven');
   }

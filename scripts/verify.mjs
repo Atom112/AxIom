@@ -32,15 +32,13 @@ function run(cmd, args, { cwd = root, shell = false, env } = {}) {
 }
 
 function hasCommand(cmd) {
-  const probe = spawnSync(cmd, ['--version'], { stdio: 'ignore', shell: process.platform === 'win32' });
+  const probe = spawnSync(cmd, ['--version'], { stdio: 'ignore' });
   return probe.status === 0;
 }
 
-// npm is a shell script on Windows; route npm invocations through the shell there.
 function npm(prefixArgs) {
   const args = ['--prefix', ...prefixArgs];
-  if (process.platform === 'win32') run('npm', args, { shell: true });
-  else run('npm', args);
+  run('npm', args);
 }
 
 if (lane('--names')) {
