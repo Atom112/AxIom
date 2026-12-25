@@ -12,8 +12,17 @@ version: "2.1"
 
 commands:
   setup-build-tools:
-    description: Install cmake, ninja, and cbindgen needed by the acceptance lane
+    description: Install rustup, cmake, ninja, and cbindgen needed by the acceptance lane
     steps:
+      - run:
+          name: Install Rust toolchain (rustup, stable)
+          command: |
+            if ! command -v cargo >/dev/null 2>&1; then
+              curl --proto '=https' --tlsv1.2 -sSf https://sh.rustup.rs | sh -s -- -y --default-toolchain stable --profile minimal
+              echo 'source "$HOME/.cargo/env"' >> "$BASH_ENV"
+            fi
+            source "$HOME/.cargo/env"
+            rustc --version
       - run:
           name: Install build tools (brew, no auto-update)
           command: |
@@ -21,7 +30,9 @@ commands:
             brew install cmake ninja
       - run:
           name: Install cbindgen
-          command: cargo install cbindgen --locked
+          command: |
+            source "$HOME/.cargo/env"
+            cargo install cbindgen --locked
 
 jobs:
   macos-acceptance:
@@ -40,11 +51,13 @@ jobs:
       - run:
           name: Format and lint
           command: |
+            source "$HOME/.cargo/env"
             cargo fmt --all -- --check
             cargo clippy --workspace --all-targets -- -D warnings
       - run:
           name: Rust contracts and integration tests
           command: |
+            source "$HOME/.cargo/env"
             cargo metadata --no-deps --format-version 1 > /dev/null
             cargo test -p axiom-agent-core --lib
             cargo test -p axiom-agent-core --lib --test contracts
@@ -56,12 +69,14 @@ jobs:
       - run:
           name: Verify generated C header
           command: |
+            source "$HOME/.cargo/env"
             mkdir -p build
             cbindgen --config crates/axiom-capi/cbindgen.toml --crate axiom-agent-capi --output build/axiom.generated.h
             git diff --no-index -- include/axiom/axiom.h build/axiom.generated.h
       - run:
           name: CMake SDK, C/C++/Qt tests, install, external consumer
           command: |
+            source "$HOME/.cargo/env"
             cmake -S . -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=ON
             cmake --build build/sdk
             ctest --test-dir build/sdk -R '^(c_|cpp_|qt_)' --no-tests=error --output-on-failure
@@ -72,6 +87,7 @@ jobs:
       - run:
           name: Node bindings build and tests
           command: |
+            source "$HOME/.cargo/env"
             npm --prefix bindings/axiom-napi ci
             npm --prefix bindings/axiom-napi run build
             npm --prefix bindings/axiom-napi test
@@ -81,6 +97,7 @@ jobs:
           paths:
             - ~/.cargo/registry
             - ~/.cargo/git
+            - ~/.rustup
             - target
 
 workflows:
