@@ -71,6 +71,15 @@ AxIom 有意不内置 UI、沙箱、RAG 管线、数据库、MCP 实现或本地
 | Anthropic | Messages(`/messages`) | 流式文本、Thinking 块与可选签名保留、工具调用/结果、用量统计 |
 | 自定义 | Rust `Provider` Trait 或宿主 Provider 桥接 | 进程内 Provider 或跨语言边界的宿主驱动流式输出 |
 
+## 供应链与稳定性
+
+CI 对每次变更执行 `cargo audit`（RustSec 通告）、`cargo deny`（许可证与重复依赖状况）、
+clippy 以及完整的跨语言契约一致性测试套件（Rust、Node、C++ 基于共享向量）。
+线上兼容性采用版本化管理：`schema_version`（事件/配置）与 `abi_version`（C ABI）
+在未显式升版前仅做增量演进；错误码只增不减。兼容性规则与历史见
+[C ABI 契约](crates/axiom-capi/ABI.md) 与 [CHANGELOG.md](CHANGELOG.md)。
+漏洞报告入口：[SECURITY.md](SECURITY.md)。
+
 ## 嵌入方式
 
 | 方式 | 入口 | 适用场景 |
@@ -95,6 +104,21 @@ add_executable(my_agent main.cpp)
 target_link_libraries(my_agent PRIVATE AxIom::cpp)
 ```
 
+Rust 宿主直接添加运行时 crate（MSRV：Rust 1.85，edition 2024）：
+
+```sh
+cargo add axiom-agent-runtime
+```
+
+Node / Electron 宿主安装绑定包（平台二进制以 `optionalDependencies` 形式分发；
+Electron 仅在主进程中加载 addon）：
+
+```sh
+npm install axiom-agent-node
+```
+
+平台子包布局与 Electron 沙箱规则见 [Node 绑定 README](bindings/axiom-napi/README.md)。
+
 随后在后端创建运行时、注册 Provider 与工具、创建会话、提交 Turn,并消费会话事件流即可。
 [嵌入指南](docs/embedding.md)提供了 C ABI/C++、Qt、Node/Electron 与 Tauri v2 的完整集成流程,
 包括工具回填、Provider 桥接、子会话事件流和关闭顺序。
@@ -112,6 +136,7 @@ target_link_libraries(my_agent PRIVATE AxIom::cpp)
 - [事件 Schema](schema/events.v2.json)——事件信封与负载定义
 - [C ABI 契约](crates/axiom-capi/ABI.md)——稳定的跨语言边界与版本规则
 - [示例](examples/)——Electron、Tauri 与 Qt 宿主应用
+- [更新日志](CHANGELOG.md)——发布历史与兼容性说明
 
 ## 许可证
 
