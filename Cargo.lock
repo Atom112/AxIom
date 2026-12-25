@@ -113,7 +113,7 @@ checksum = "107d767ae7f210ff0fc54d5c3a5b82d419af40bac5d038cc0a8a85c1c9720d0c"
 
 [[package]]
 name = "axiom-agent-capi"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "axiom-agent-core",
  "axiom-agent-runtime",
@@ -123,7 +123,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-agent-core"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "futures",
@@ -137,7 +137,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-agent-providers"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -154,7 +154,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-agent-runtime"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "async-stream",
  "async-trait",
@@ -173,7 +173,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-agent-tauri"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "axiom-agent-core",
@@ -188,7 +188,7 @@ dependencies = [
 
 [[package]]
 name = "axiom-napi"
-version = "0.0.1"
+version = "1.0.0"
 dependencies = [
  "async-trait",
  "axiom-agent-core",

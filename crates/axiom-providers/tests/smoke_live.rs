@@ -77,9 +77,11 @@ fn smoke_request(model: &str, with_tools: bool) -> ChatRequest {
 }
 
 /// Collect a full chunk stream, asserting only protocol invariants:
-/// at least one TextDelta, exactly one Usage, exactly one Finish, and
-/// Usage strictly before Finish.
+/// exactly one Usage, exactly one Finish, Usage strictly before Finish,
+/// and (for text turns) at least one TextDelta, or (for tool turns) at
+/// least one ToolCallDelta.
 async fn assert_stream_invariants(
+    expect_text_delta: bool,
     provider: std::sync::Arc<dyn axiom_core::Provider>,
     req: ChatRequest,
 ) -> Result<Vec<StreamChunk>, axiom_core::ProviderError> {
@@ -101,7 +103,21 @@ async fn assert_stream_invariants(
         .filter(|(_, c)| matches!(c, StreamChunk::Finish { .. }))
         .map(|(i, _)| i)
         .collect();
-    assert!(text_deltas >= 1, "expected at least one TextDelta");
+    let tool_call_deltas = chunks
+        .iter()
+        .filter(|c| matches!(c, StreamChunk::ToolCallDelta { .. }))
+        .count();
+    if expect_text_delta {
+        assert!(text_deltas >= 1, "expected at least one TextDelta");
+    } else {
+        // A tool-request turn legitimately emits tool_use blocks with no
+        // text: the model answers via the tool call, not prose. DeepSeek's
+        // Anthropic-compatible endpoint also emits a thinking block first.
+        assert!(
+            tool_call_deltas >= 1,
+            "expected at least one ToolCallDelta on a tool turn"
+        );
+    }
     assert_eq!(usage_idx.len(), 1, "expected exactly one Usage chunk");
     assert_eq!(finish_idx.len(), 1, "expected exactly one Finish chunk");
     assert!(
@@ -119,7 +135,7 @@ async fn openai_compatible_live_smoke() {
     };
     let provider = build_provider(openai_config(key)).unwrap();
     let model = model_for("AXIOM_SMOKE_OPENAI_MODEL", "gpt-4o-mini");
-    let chunks = assert_stream_invariants(provider, smoke_request(&model, false))
+    let chunks = assert_stream_invariants(true, provider, smoke_request(&model, false))
         .await
         .unwrap();
     let reason = chunks
@@ -140,7 +156,7 @@ async fn anthropic_live_smoke() {
     };
     let provider = build_provider(anthropic_config(key)).unwrap();
     let model = model_for("AXIOM_SMOKE_ANTHROPIC_MODEL", "claude-3-5-haiku-latest");
-    let chunks = assert_stream_invariants(provider, smoke_request(&model, false))
+    let chunks = assert_stream_invariants(true, provider, smoke_request(&model, false))
         .await
         .unwrap();
     let reason = chunks
@@ -165,7 +181,7 @@ async fn anthropic_live_smoke_tool_round_trip() {
     // Turn 1: ask the model to call the tool.
     let mut req = smoke_request(&model, true);
     req.messages[1] = Message::user("Call the echo tool with text \"smoke\".");
-    let chunks = assert_stream_invariants(provider.clone(), req.clone())
+    let chunks = assert_stream_invariants(false, provider.clone(), req.clone())
         .await
         .unwrap();
     assert_eq!(
@@ -237,7 +253,7 @@ async fn anthropic_live_smoke_tool_round_trip() {
     };
     req.messages.push(assistant_tool_call);
     req.messages.push(tool_result);
-    let chunks = assert_stream_invariants(provider, req).await.unwrap();
+    let chunks = assert_stream_invariants(true, provider, req).await.unwrap();
     assert_eq!(
         chunks
             .iter()
