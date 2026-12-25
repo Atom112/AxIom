@@ -1,6 +1,7 @@
 [package]
 name = "axiom-agent-runtime"
 version.workspace = true
+rust-version.workspace = true
 edition.workspace = true
 license.workspace = true
 description = "AxIom embedded agent runtime: sessions, turns, tools, subagents, bridges, and extensions"

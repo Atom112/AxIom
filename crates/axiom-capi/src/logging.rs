@@ -1,7 +1,6 @@
 //! Adapter from the runtime log sink to the single permitted host callback.
 
 use std::ffi::CString;
-use std::os::raw::c_char;
 use std::panic::AssertUnwindSafe;
 use std::sync::{Arc, Condvar, Mutex};
 
@@ -81,12 +80,7 @@ impl CallbackState {
         let fields = safe_cstring(fields);
         if let Some(cb) = self.callback {
             let _ = std::panic::catch_unwind(AssertUnwindSafe(|| {
-                cb(
-                    level,
-                    target.as_ptr(),
-                    message.as_ptr(),
-                    fields.as_ptr(),
-                );
+                cb(level, target.as_ptr(), message.as_ptr(), fields.as_ptr());
             }));
         }
     }
@@ -108,7 +102,10 @@ impl CallbackState {
 /// is set and skips the callback. No callback starts after this returns and all prior calls
 /// have returned, so the host may unload it immediately afterwards.
 pub(crate) fn set_log_callback(handle: &axiom_runtime_t, callback: axiom_log_callback_t) {
-    let mut slot = handle.log_callback.lock().unwrap_or_else(|e| e.into_inner());
+    let mut slot = handle
+        .log_callback
+        .lock()
+        .unwrap_or_else(|e| e.into_inner());
     match callback {
         None => {
             let old = slot.take();
@@ -131,6 +128,3 @@ pub(crate) fn set_log_callback(handle: &axiom_runtime_t, callback: axiom_log_cal
         }
     }
 }
-
-#[allow(dead_code)]
-fn _callback_type(_: *const c_char) {}

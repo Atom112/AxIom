@@ -4,11 +4,13 @@ use std::sync::{Arc, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axiom_core::event::{EventKind, SubagentFinishedStatus, TurnCompletedReason};
 use axiom_core::config::RuntimeConfig;
+use axiom_core::event::{EventKind, SubagentFinishedStatus, TurnCompletedReason};
 use axiom_core::{
-    AgentProfile, ChatRequest, ChunkStream, ErrorCode, Message, Provider, ProviderError, Result as CoreResult,
-    Role, SessionConfig, SessionStore, StreamChunk, ToolOutput, ToolSpec, TurnInput, Usage,
+    ActionConfig, ActionRiskConfig, AgentProfile, ApprovalPolicyConfig, ChatRequest, ChunkStream,
+    ErrorCode, HookConfig, HookKind, HookResponse, Message, Provider, ProviderError,
+    Result as CoreResult, Role, SessionConfig, SessionStore, StreamChunk, ToolOutput, ToolSpec,
+    TurnInput, Usage,
 };
 use axiom_runtime::{EventStream, Runtime};
 use axiom_tauri::AgentState;
@@ -18,9 +20,18 @@ type Items = Vec<std::result::Result<StreamChunk, ProviderError>>;
 
 fn text_items(text: &str, input: u64, output: u64) -> Items {
     vec![
-        Ok(StreamChunk::TextDelta { delta: text.to_owned() }),
-        Ok(StreamChunk::Usage { usage: Usage { input_tokens: input, output_tokens: output } }),
-        Ok(StreamChunk::Finish { reason: axiom_core::FinishReason::Stop }),
+        Ok(StreamChunk::TextDelta {
+            delta: text.to_owned(),
+        }),
+        Ok(StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: input,
+                output_tokens: output,
+            },
+        }),
+        Ok(StreamChunk::Finish {
+            reason: axiom_core::FinishReason::Stop,
+        }),
     ]
 }
 
@@ -32,8 +43,15 @@ fn tool_items(call_name: &str, id: &str, args: serde_json::Value) -> Items {
             name: Some(call_name.to_owned()),
             arguments_delta: serde_json::to_string(&args).unwrap(),
         }),
-        Ok(StreamChunk::Usage { usage: Usage { input_tokens: 1, output_tokens: 1 } }),
-        Ok(StreamChunk::Finish { reason: axiom_core::FinishReason::ToolCalls }),
+        Ok(StreamChunk::Usage {
+            usage: Usage {
+                input_tokens: 1,
+                output_tokens: 1,
+            },
+        }),
+        Ok(StreamChunk::Finish {
+            reason: axiom_core::FinishReason::ToolCalls,
+        }),
     ]
 }
 
@@ -41,42 +59,66 @@ struct ScriptedProvider {
     id: String,
     scripts: Mutex<VecDeque<Items>>,
     calls: AtomicUsize,
+    requests: Mutex<Vec<ChatRequest>>,
 }
 
 impl ScriptedProvider {
     fn new(id: &str) -> Arc<Self> {
-        Arc::new(Self { id: id.to_owned(), scripts: Mutex::new(VecDeque::new()), calls: AtomicUsize::new(0) })
+        Arc::new(Self {
+            id: id.to_owned(),
+            scripts: Mutex::new(VecDeque::new()),
+            calls: AtomicUsize::new(0),
+            requests: Mutex::new(Vec::new()),
+        })
     }
 
     fn push(&self, items: Items) {
         self.scripts.lock().unwrap().push_back(items);
     }
 
+    // Retained pending the dead-code audit (plan 012); do not remove here.
+    #[allow(dead_code)]
     fn call_count(&self) -> usize {
         self.calls.load(Ordering::SeqCst)
+    }
+
+    fn requests(&self) -> Vec<ChatRequest> {
+        self.requests.lock().unwrap().clone()
     }
 }
 
 #[async_trait]
 impl Provider for ScriptedProvider {
-    fn id(&self) -> &str { &self.id }
+    fn id(&self) -> &str {
+        &self.id
+    }
 
     async fn stream_chat(
         &self,
-        _request: ChatRequest,
+        request: ChatRequest,
         _cancel: tokio_util::sync::CancellationToken,
     ) -> CoreResult<ChunkStream, ProviderError> {
         self.calls.fetch_add(1, Ordering::SeqCst);
-        let items = self.scripts.lock().unwrap().pop_front().unwrap_or_else(|| text_items("empty", 0, 0));
+        self.requests.lock().unwrap().push(request);
+        let items = self
+            .scripts
+            .lock()
+            .unwrap()
+            .pop_front()
+            .unwrap_or_else(|| text_items("empty", 0, 0));
         Ok(futures::stream::iter(items).boxed())
     }
 }
 
-struct RuleProvider { id: String }
+struct RuleProvider {
+    id: String,
+}
 
 #[async_trait]
 impl Provider for RuleProvider {
-    fn id(&self) -> &str { &self.id }
+    fn id(&self) -> &str {
+        &self.id
+    }
 
     async fn stream_chat(
         &self,
@@ -104,7 +146,10 @@ impl Provider for RuleProvider {
 fn config(provider: &str, model: &str, tools: Option<Vec<&str>>) -> SessionConfig {
     let mut profile = AgentProfile::new(provider, model);
     profile.tools = tools.map(|v| v.into_iter().map(str::to_owned).collect());
-    SessionConfig { profile, initial_messages: vec![] }
+    SessionConfig {
+        profile,
+        initial_messages: vec![],
+    }
 }
 
 fn zero_retry() -> RuntimeConfig {
@@ -116,19 +161,28 @@ fn zero_retry() -> RuntimeConfig {
 }
 
 async fn wait_for<F>(timeout: Duration, mut check: F) -> bool
-where F: FnMut() -> bool {
+where
+    F: FnMut() -> bool,
+{
     let start = std::time::Instant::now();
     while start.elapsed() < timeout {
-        if check() { return true; }
+        if check() {
+            return true;
+        }
         tokio::time::sleep(Duration::from_millis(5)).await;
     }
     check()
 }
 
-fn collect_sink() -> (Arc<Mutex<Vec<axiom_core::Event>>>, Arc<dyn Fn(Vec<axiom_core::Event>) -> std::result::Result<(), ()> + Send + Sync>) {
+// Test-only sink closure; a type alias would not clarify anything here.
+#[allow(clippy::type_complexity)]
+fn collect_sink() -> (
+    Arc<Mutex<Vec<Arc<axiom_core::Event>>>>,
+    Arc<dyn Fn(Vec<Arc<axiom_core::Event>>) -> std::result::Result<(), ()> + Send + Sync>,
+) {
     let seen = Arc::new(Mutex::new(Vec::new()));
     let target = seen.clone();
-    let sink = Arc::new(move |batch: Vec<axiom_core::Event>| {
+    let sink = Arc::new(move |batch: Vec<Arc<axiom_core::Event>>| {
         target.lock().unwrap().extend(batch);
         Ok(())
     });
@@ -141,29 +195,184 @@ async fn window_ownership_and_lifecycle() {
     let provider = ScriptedProvider::new("p");
     runtime.register_provider(provider.clone()).unwrap();
     let state = AgentState::new(runtime);
-    let sid = state.create_for("win-a", config("p", "m", Some(vec![]))).unwrap();
-    assert_eq!(state.submit_for("win-b", sid, TurnInput { text: "x".into() }).err().unwrap().code, ErrorCode::NotFound);
-    assert_eq!(state.export_for("win-b", sid).err().unwrap().code, ErrorCode::NotFound);
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec![])))
+        .unwrap();
+    assert_eq!(
+        state
+            .submit_for(
+                "win-b",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        state.export_for("win-b", sid).err().unwrap().code,
+        ErrorCode::NotFound
+    );
     let (seen, sink) = collect_sink();
-    assert_eq!(state.subscribe_with_sink("win-b", sid, 0, sink.clone()).await.err().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(
+        state
+            .subscribe_with_sink("win-b", sid, 0, sink.clone())
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
     provider.push(text_items("hello", 1, 2));
-    state.subscribe_with_sink("win-a", sid, 0, sink).await.unwrap();
-    state.submit_for("win-a", sid, TurnInput { text: "hi".into() }).unwrap();
-    assert!(wait_for(Duration::from_secs(3), || {
-        seen.lock().unwrap().iter().any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
-    }).await);
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "hi".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
     {
         let events = seen.lock().unwrap();
         for (i, ev) in events.iter().enumerate() {
             assert_eq!(ev.seq, i as u64 + 1);
         }
-        let terminals = events.iter().filter(|e| matches!(e.kind, EventKind::TurnCompleted(_) | EventKind::TurnFailed(_) | EventKind::TurnCancelled(_))).count();
+        let terminals = events
+            .iter()
+            .filter(|e| {
+                matches!(
+                    e.kind,
+                    EventKind::TurnCompleted(_)
+                        | EventKind::TurnFailed(_)
+                        | EventKind::TurnCancelled(_)
+                )
+            })
+            .count();
         assert_eq!(terminals, 1);
     }
     let messages = state.export_for("win-a", sid).unwrap();
     assert_eq!(messages.last().unwrap().text(), "hello");
     state.delete_for("win-a", sid).await.unwrap();
-    assert_eq!(state.submit_for("win-a", sid, TurnInput { text: "x".into() }).err().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(
+        state
+            .submit_for(
+                "win-a",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn session_context_is_window_owned_and_injected() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec![])))
+        .unwrap();
+    state
+        .set_context_for("win-a", sid, Some("APP-STATE".into()))
+        .unwrap();
+    assert_eq!(
+        state
+            .set_context_for("win-b", sid, Some("X".into()))
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    provider.push(text_items("one", 1, 1));
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+                .count()
+                == 1
+        })
+        .await
+    );
+    {
+        let requests = provider.requests();
+        let system: Vec<String> = requests[0]
+            .messages
+            .iter()
+            .filter(|m| m.role == Role::System)
+            .map(|m| m.text())
+            .collect();
+        assert_eq!(system, vec!["APP-STATE".to_owned()]);
+    }
+    state.set_context_for("win-a", sid, None).unwrap();
+    provider.push(text_items("two", 1, 1));
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "again".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+                .count()
+                == 2
+        })
+        .await
+    );
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 2);
+    assert!(requests[1].messages.iter().all(|m| m.role != Role::System));
     state.shutdown().await.unwrap();
 }
 
@@ -178,43 +387,127 @@ async fn subscription_replacement_tool_ownership_and_window_cleanup() {
         parameters: serde_json::json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}),
     }).unwrap();
     let state = AgentState::new(runtime);
-    let sid = state.create_for("win-a", config("p", "m", Some(vec!["echo"]))).unwrap();
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec!["echo"])))
+        .unwrap();
     let (seen1, sink1) = collect_sink();
-    state.subscribe_with_sink("win-a", sid, 0, sink1).await.unwrap();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink1)
+        .await
+        .unwrap();
     let (seen2, sink2) = collect_sink();
-    state.subscribe_with_sink("win-a", sid, 0, sink2).await.unwrap();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink2)
+        .await
+        .unwrap();
     let count1 = seen1.lock().unwrap().len();
-    provider.push(tool_items("echo", "call_1", serde_json::json!({"text":"x"})));
+    provider.push(tool_items(
+        "echo",
+        "call_1",
+        serde_json::json!({"text":"x"}),
+    ));
     provider.push(text_items("done", 1, 1));
-    state.submit_for("win-a", sid, TurnInput { text: "go".into() }).unwrap();
-    assert!(wait_for(Duration::from_secs(3), || {
-        seen2.lock().unwrap().iter().any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
-    }).await);
-    assert_eq!(seen1.lock().unwrap().len(), count1, "replaced subscription must stop receiving");
-    let invocation = seen2.lock().unwrap().iter().find_map(|e| match &e.kind {
-        EventKind::ToolInvocationRequested(d) => Some(d.invocation_id),
-        _ => None,
-    }).unwrap();
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen2
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+        })
+        .await
+    );
+    assert_eq!(
+        seen1.lock().unwrap().len(),
+        count1,
+        "replaced subscription must stop receiving"
+    );
+    let invocation = seen2
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolInvocationRequested(d) => Some(d.invocation_id),
+            _ => None,
+        })
+        .unwrap();
     let output = ToolOutput::success(serde_json::json!("ok"));
-    assert_eq!(state.complete_tool_for("win-b", invocation, output.clone()).err().unwrap().code, ErrorCode::NotFound);
-    state.complete_tool_for("win-a", invocation, output.clone()).unwrap();
-    assert_eq!(state.complete_tool_for("win-a", invocation, output).err().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(
+        state
+            .complete_tool_for("win-b", invocation, output.clone())
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state
+        .complete_tool_for("win-a", invocation, output.clone())
+        .unwrap();
+    assert_eq!(
+        state
+            .complete_tool_for("win-a", invocation, output)
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
     assert!(wait_for(Duration::from_secs(3), || {
         seen2.lock().unwrap().iter().any(|e| matches!(&e.kind, EventKind::TurnCompleted(d) if d.reason == TurnCompletedReason::Complete))
     }).await);
 
     // Window cleanup revokes pending calls and cancels active turns.
-    provider.push(tool_items("echo", "call_2", serde_json::json!({"text":"wait"})));
-    state.submit_for("win-a", sid, TurnInput { text: "wait".into() }).unwrap();
+    provider.push(tool_items(
+        "echo",
+        "call_2",
+        serde_json::json!({"text":"wait"}),
+    ));
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "wait".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
     assert!(wait_for(Duration::from_secs(3), || {
         seen2.lock().unwrap().iter().any(|e| matches!(&e.kind, EventKind::ToolInvocationRequested(d) if d.tool_call_id == "call_2"))
     }).await);
-    let pending_inv = seen2.lock().unwrap().iter().find_map(|e| match &e.kind {
-        EventKind::ToolInvocationRequested(d) if d.tool_call_id == "call_2" => Some(d.invocation_id),
-        _ => None,
-    }).unwrap();
+    let pending_inv = seen2
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolInvocationRequested(d) if d.tool_call_id == "call_2" => {
+                Some(d.invocation_id)
+            }
+            _ => None,
+        })
+        .unwrap();
     state.cleanup_window("win-a").await;
-    assert_eq!(state.complete_tool_for("win-a", pending_inv, ToolOutput::success(serde_json::json!("late"))).err().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(
+        state
+            .complete_tool_for(
+                "win-a",
+                pending_inv,
+                ToolOutput::success(serde_json::json!("late"))
+            )
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
     tokio::time::sleep(Duration::from_millis(50)).await;
     state.shutdown().await.unwrap();
 }
@@ -222,37 +515,103 @@ async fn subscription_replacement_tool_ownership_and_window_cleanup() {
 #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
 async fn child_sessions_bind_to_parent_window_and_parent_stream_is_isolated() {
     let runtime = Runtime::new(zero_retry()).unwrap();
-    runtime.register_provider(Arc::new(RuleProvider { id: "p".into() })).unwrap();
+    runtime
+        .register_provider(Arc::new(RuleProvider { id: "p".into() }))
+        .unwrap();
     let state = AgentState::new(runtime);
-    let sid = state.create_for("win-a", config("p", "parent", Some(vec!["axiom_spawn_subagent"]))).unwrap();
+    let sid = state
+        .create_for(
+            "win-a",
+            config("p", "parent", Some(vec!["axiom_spawn_subagent"])),
+        )
+        .unwrap();
     let (seen, sink) = collect_sink();
-    state.subscribe_with_sink("win-a", sid, 0, sink).await.unwrap();
-    state.submit_for("win-a", sid, TurnInput { text: "spawn".into() }).unwrap();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "spawn".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
     assert!(wait_for(Duration::from_secs(5), || {
         seen.lock().unwrap().iter().any(|e| matches!(&e.kind, EventKind::TurnCompleted(d) if d.reason == TurnCompletedReason::Complete))
     }).await);
     let (child_id, parent_events) = {
         let events = seen.lock().unwrap();
-        let child = events.iter().find_map(|e| match &e.kind {
-            EventKind::SubagentStarted(d) => Some(d.child_session_id),
-            _ => None,
-        }).unwrap();
+        let child = events
+            .iter()
+            .find_map(|e| match &e.kind {
+                EventKind::SubagentStarted(d) => Some(d.child_session_id),
+                _ => None,
+            })
+            .unwrap();
         assert!(events.iter().any(|e| matches!(&e.kind, EventKind::SubagentFinished(d) if d.status == SubagentFinishedStatus::Completed)));
         assert!(events.iter().all(|e| e.session_id != child));
-        assert!(events.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error)));
+        assert!(
+            events
+                .iter()
+                .any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error))
+        );
         (child, events.clone())
     };
     let _ = parent_events;
-    assert_eq!(state.export_for("win-a", sid).unwrap().last().unwrap().text(), "root-done");
-    assert_eq!(state.export_for("win-a", child_id).unwrap().last().unwrap().text(), "child-done");
+    assert_eq!(
+        state
+            .export_for("win-a", sid)
+            .unwrap()
+            .last()
+            .unwrap()
+            .text(),
+        "root-done"
+    );
+    assert_eq!(
+        state
+            .export_for("win-a", child_id)
+            .unwrap()
+            .last()
+            .unwrap()
+            .text(),
+        "child-done"
+    );
     let (_unused, sink) = collect_sink();
-    assert_eq!(state.subscribe_with_sink("win-b", child_id, 0, sink.clone()).await.err().unwrap().code, ErrorCode::NotFound);
+    assert_eq!(
+        state
+            .subscribe_with_sink("win-b", child_id, 0, sink.clone())
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
     let (child_seen, child_sink) = collect_sink();
-    state.subscribe_with_sink("win-a", child_id, 0, child_sink).await.unwrap();
-    assert!(wait_for(Duration::from_secs(3), || {
-        child_seen.lock().unwrap().iter().any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
-    }).await);
-    assert!(child_seen.lock().unwrap().iter().all(|e| e.session_id == child_id));
+    state
+        .subscribe_with_sink("win-a", child_id, 0, child_sink)
+        .await
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            child_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    assert!(
+        child_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| e.session_id == child_id)
+    );
     state.shutdown().await.unwrap();
 }
 
@@ -263,7 +622,9 @@ struct HangingProvider {
 
 #[async_trait]
 impl Provider for HangingProvider {
-    fn id(&self) -> &str { &self.id }
+    fn id(&self) -> &str {
+        &self.id
+    }
 
     async fn stream_chat(
         &self,
@@ -280,29 +641,44 @@ impl Provider for HangingProvider {
 async fn busy_delete_keeps_subscription_alive() {
     let runtime = Runtime::new(zero_retry()).unwrap();
     runtime
-        .register_provider_bridge(axiom_core::BridgeConfig { id: "script".into() })
+        .register_provider_bridge(axiom_core::BridgeConfig {
+            id: "script".into(),
+        })
         .unwrap();
     let state = AgentState::new(runtime);
     let sid = state
         .create_for("win-a", config("script", "fixture", Some(vec![])))
         .unwrap();
     let (seen, sink) = collect_sink();
-    state.subscribe_with_sink("win-a", sid, 0, sink).await.unwrap();
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
         .unwrap();
-    assert!(wait_for(Duration::from_secs(3), || {
-        seen.lock()
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e.kind, EventKind::ProviderRequest(_)))
-    }).await);
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::ProviderRequest(_)))
+        })
+        .await
+    );
     let request_id = seen
         .lock()
         .unwrap()
         .iter()
         .find_map(|e| match &e.kind {
-            EventKind::ProviderRequest(d) => Some(d.request_id.clone()),
+            EventKind::ProviderRequest(d) => Some(d.request_id),
             _ => None,
         })
         .unwrap();
@@ -311,28 +687,38 @@ async fn busy_delete_keeps_subscription_alive() {
 
     let runtime = state.runtime();
     runtime
-        .provider_emit(request_id.clone(), StreamChunk::TextDelta { delta: "hi".into() })
+        .provider_emit(request_id, StreamChunk::TextDelta { delta: "hi".into() })
         .unwrap();
     runtime
         .provider_emit(
-            request_id.clone(),
-            StreamChunk::Usage { usage: Usage { input_tokens: 1, output_tokens: 1 } },
+            request_id,
+            StreamChunk::Usage {
+                usage: Usage {
+                    input_tokens: 1,
+                    output_tokens: 1,
+                },
+            },
         )
         .unwrap();
     runtime
         .provider_emit(
-            request_id.clone(),
-            StreamChunk::Finish { reason: axiom_core::FinishReason::Stop },
+            request_id,
+            StreamChunk::Finish {
+                reason: axiom_core::FinishReason::Stop,
+            },
         )
         .unwrap();
     runtime.provider_complete(request_id, None).unwrap();
 
-    assert!(wait_for(Duration::from_secs(3), || {
-        seen.lock()
-            .unwrap()
-            .iter()
-            .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
-    }).await);
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
     state.delete_for("win-a", sid).await.unwrap();
     state.shutdown().await.unwrap();
 }
@@ -352,11 +738,21 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
         .create_for("win-a", config("hang", "m", Some(vec![])))
         .unwrap();
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
-    assert!(wait_for(Duration::from_secs(3), || {
-        started.load(Ordering::SeqCst) == 1
-    }).await);
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            started.load(Ordering::SeqCst) == 1
+        })
+        .await
+    );
 
     state.cleanup_window("win-a").await;
 
@@ -365,7 +761,10 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
         loop {
             match stream.next_batch().await {
                 Ok(batch) => {
-                    if batch.iter().any(|e| matches!(e.kind, EventKind::TurnCancelled(_))) {
+                    if batch
+                        .iter()
+                        .any(|e| matches!(e.kind, EventKind::TurnCancelled(_)))
+                    {
                         break true;
                     }
                 }
@@ -378,7 +777,14 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
     assert!(cancelled);
     assert_eq!(
         state
-            .submit_for("win-a", sid, TurnInput { text: "x".into() })
+            .submit_for(
+                "win-a",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
             .err()
             .unwrap()
             .code,
@@ -387,5 +793,436 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
     state.shutdown().await.unwrap();
 }
 
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn restore_and_window_scoped_list() {
+    // First state: run one turn and export the committed history.
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    let state = AgentState::new(runtime);
+    let restore_config = config("p", "m", Some(vec![]));
+    let profile = restore_config.profile.clone();
+    let sid = state.create_for("win-a", restore_config).unwrap();
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    provider.push(text_items("persisted", 1, 1));
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "hi".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    let messages = state.export_for("win-a", sid).unwrap();
+    assert_eq!(messages.len(), 2);
+    state.shutdown().await.unwrap();
+
+    // Second state: restore the session owned by a different window.
+    let runtime2 = Runtime::new(zero_retry()).unwrap();
+    let provider2 = ScriptedProvider::new("p");
+    runtime2.register_provider(provider2).unwrap();
+    let state2 = AgentState::new(runtime2);
+    assert_eq!(
+        state2
+            .restore_for("win-b", sid, profile.clone(), messages.clone())
+            .unwrap(),
+        sid
+    );
+    // Restored session is owned by the restoring window.
+    assert_eq!(state2.export_for("win-b", sid).unwrap(), messages);
+    assert_eq!(
+        state2.export_for("win-a", sid).err().unwrap().code,
+        ErrorCode::NotFound
+    );
+    // Duplicate restore is rejected.
+    assert_eq!(
+        state2
+            .restore_for("win-b", sid, profile.clone(), messages)
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::InvalidState
+    );
+    // Another window's session is not listed for win-b.
+    let other = state2
+        .create_for("win-a", config("p", "m", Some(vec![])))
+        .unwrap();
+    let listed_b = state2.list_for("win-b");
+    assert_eq!(listed_b.len(), 1);
+    assert_eq!(listed_b[0]["session_id"], serde_json::json!(sid));
+    assert_eq!(listed_b[0]["profile"]["provider_id"], "p");
+    assert_eq!(listed_b[0]["profile"]["model"], "m");
+    let listed_a = state2.list_for("win-a");
+    assert_eq!(listed_a.len(), 1, "win-a sees only its own session");
+    assert_eq!(listed_a[0]["session_id"], serde_json::json!(other));
+    state2.shutdown().await.unwrap();
+}
+
 #[allow(dead_code)]
 fn _keep_imports(_: &dyn SessionStore, _: &dyn std::fmt::Debug, _: &dyn Fn(EventStream, Message)) {}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn tool_progress_and_cancel_invocation_are_window_owned() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime
+        .register_host_tool(ToolSpec {
+            name: "echo".into(),
+            description: "Echo".into(),
+            parameters: serde_json::json!({"type":"object","properties":{"text":{"type":"string"}},"required":["text"],"additionalProperties":false}),
+        })
+        .unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec!["echo"])))
+        .unwrap();
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    provider.push(tool_items(
+        "echo",
+        "call_1",
+        serde_json::json!({"text":"A"}),
+    ));
+    provider.push(text_items("done", 1, 1));
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+        })
+        .await
+    );
+    let invocation = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolInvocationRequested(d) => Some(d.invocation_id),
+            _ => None,
+        })
+        .unwrap();
+    // Wrong window cannot report progress or cancel the invocation.
+    assert_eq!(
+        state
+            .tool_progress_for("win-b", invocation, "step 1")
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    assert_eq!(
+        state
+            .cancel_invocation_for("win-b", sid, invocation)
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state
+        .tool_progress_for("win-a", invocation, "step 1")
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(&e.kind, EventKind::ToolProgress(d) if d.delta == "step 1"))
+        })
+        .await
+    );
+    state
+        .cancel_invocation_for("win-a", sid, invocation)
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    let events = seen.lock().unwrap().clone();
+    let progress_seq = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolProgress(d) if d.delta == "step 1" => Some(e.seq),
+            _ => None,
+        })
+        .expect("tool.progress emitted");
+    let completed = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if d.invocation_id == invocation => {
+                Some((e.seq, d.output.clone()))
+            }
+            _ => None,
+        })
+        .expect("tool.completed emitted");
+    assert!(progress_seq < completed.0);
+    assert!(completed.1.is_error);
+    assert_eq!(
+        completed.1.error.as_ref().unwrap().code,
+        ErrorCode::Cancelled
+    );
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+    // Late completion after cancellation is rejected.
+    assert_eq!(
+        state
+            .complete_tool_for("win-a", invocation, ToolOutput::success("late"))
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hook_commands_are_window_owned_and_gate_approvals() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime
+        .register_action(ActionConfig {
+            tool: ToolSpec {
+                name: "echo".into(),
+                description: "Echo".into(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                    "additionalProperties": false
+                }),
+            },
+            title: "Echo tool".into(),
+            risk: ActionRiskConfig::Write,
+        })
+        .unwrap();
+    let state = AgentState::new(runtime);
+    let hook = state
+        .hook_register_for(
+            "win-a",
+            HookConfig {
+                kind: HookKind::OnToolCall,
+                approval_policy: Some(ApprovalPolicyConfig::default()),
+            },
+        )
+        .unwrap();
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec!["echo"])))
+        .unwrap();
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+
+    let hook_request_for = |turn: axiom_core::TurnId| -> Option<axiom_core::HookRequestId> {
+        seen.lock().unwrap().iter().find_map(|e| match &e.kind {
+            EventKind::HookRequest(d) if e.turn_id == Some(turn) => Some(d.request_id),
+            _ => None,
+        })
+    };
+
+    // Turn 1: wrong window and invalid shape are rejected; allow executes the host tool.
+    provider.push(tool_items(
+        "echo",
+        "call_1",
+        serde_json::json!({"text": "x"}),
+    ));
+    provider.push(text_items("done-1", 1, 1));
+    let turn1 = state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(wait_for(Duration::from_secs(3), || hook_request_for(turn1).is_some()).await);
+    let req1 = hook_request_for(turn1).unwrap();
+    assert_eq!(
+        state
+            .hook_respond_for(
+                "win-b",
+                req1,
+                HookResponse::from_result(serde_json::json!({}))
+            )
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    // Wrong shape stays pending and can be retried.
+    assert_eq!(
+        state
+            .hook_respond_for(
+                "win-a",
+                req1,
+                HookResponse::from_result(serde_json::json!({"fragments": []})),
+            )
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    state
+        .hook_respond_for(
+            "win-a",
+            req1,
+            HookResponse::from_result(serde_json::json!({})),
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock().unwrap().iter().any(|e| {
+                e.turn_id == Some(turn1) && matches!(e.kind, EventKind::ToolInvocationRequested(_))
+            })
+        })
+        .await
+    );
+    let invocation = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolInvocationRequested(d) if e.turn_id == Some(turn1) => {
+                Some(d.invocation_id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        state
+            .complete_tool_for("win-b", invocation, ToolOutput::success("ok"))
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state
+        .complete_tool_for("win-a", invocation, ToolOutput::success("ok"))
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.turn_id == Some(turn1) && matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+
+    // Turn 2: deny yields permission_denied without a host invocation.
+    provider.push(tool_items(
+        "echo",
+        "call_2",
+        serde_json::json!({"text": "y"}),
+    ));
+    provider.push(text_items("done-2", 1, 1));
+    let turn2 = state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "again".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(wait_for(Duration::from_secs(3), || hook_request_for(turn2).is_some()).await);
+    let req2 = hook_request_for(turn2).unwrap();
+    state
+        .hook_respond_for(
+            "win-a",
+            req2,
+            HookResponse::from_result(serde_json::json!({
+                "output": {
+                    "is_error": true,
+                    "error": {"code": "permission_denied", "message": "denied by user"}
+                }
+            })),
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.turn_id == Some(turn2) && matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    let events = seen.lock().unwrap().clone();
+    assert!(events.iter().all(|e| {
+        !(e.turn_id == Some(turn2) && matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+    }));
+    let denied = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if e.turn_id == Some(turn2) => Some(d.output.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(denied.is_error);
+    let error = denied.error.unwrap();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert_eq!(error.message, "denied by user");
+    // The denial is paired into the next provider request.
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[3]
+            .messages
+            .iter()
+            .any(|m| m.role == Role::Tool && m.text().contains("permission_denied"))
+    );
+
+    // Hook ownership: another window cannot unregister; the owner can.
+    assert_eq!(
+        state.hook_unregister_for("win-b", hook).err().unwrap().code,
+        ErrorCode::NotFound
+    );
+    state.hook_unregister_for("win-a", hook).unwrap();
+    assert_eq!(
+        state.hook_unregister_for("win-a", hook).err().unwrap().code,
+        ErrorCode::NotFound
+    );
+    state.shutdown().await.unwrap();
+}

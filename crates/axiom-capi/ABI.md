@@ -19,9 +19,26 @@ Runtime and sessions:
 - `int32_t axiom_session_create(axiom_runtime_t*, const char *session_config_json, uint64_t *out_session_id)`
 - `int32_t axiom_session_delete(axiom_runtime_t*, uint64_t session_id)` - idle memory-store sessions only.
 - `int32_t axiom_session_list(axiom_runtime_t*, char **out_sessions_json)` - JSON array of numbers.
+- `int32_t axiom_session_restore(axiom_runtime_t*, const char *restore_json, uint64_t *out_session_id)` -
+  restores a session with a preserved ID and inline committed history on the default in-memory store.
+  `restore_json` is `{"session_id": u64, "profile": AgentProfile, "messages": [Message]}`. Validates the
+  profile, provider, history, and ID; rejects an existing ID with `invalid_state`; emits `session.created`
+  as the first event; advances the session-ID high-water mark. Custom stores are rejected with
+  `invalid_state` (those hosts use the Rust `restore_session` API). Invalid JSON or history is
+  `invalid_argument`; an unknown provider is `not_found`.
+- `int32_t axiom_session_list_info(axiom_runtime_t*, char **out_json)` - JSON array of
+  `{"session_id": u64, "profile": AgentProfile}` objects sorted by session ID.
 - `axiom_stream_t *axiom_session_subscribe(axiom_runtime_t*, uint64_t session_id, uint64_t after_seq)` - `NULL` on error.
 - `int32_t axiom_session_submit(axiom_runtime_t*, uint64_t session_id, const char *input_json, uint64_t *out_turn_id)`
 - `int32_t axiom_session_cancel(axiom_runtime_t*, uint64_t session_id, uint64_t turn_id)`
+- `int32_t axiom_session_cancel_invocation(axiom_runtime_t*, uint64_t session_id, uint64_t invocation_id)` -
+  cancels one active invocation without cancelling its turn; it produces one cancellation-form
+  `tool.completed` (`is_error: true`, `error.code: "cancelled"`) and the turn continues. Unknown,
+  completed, or other-session invocations return `not_found`; a host invocation whose result was
+  already submitted returns `invalid_state`.
+- `int32_t axiom_session_set_context(axiom_runtime_t*, uint64_t session_id, const char *context)` -
+  sets or clears the temporary session-level system context; `context` is UTF-8 NUL-terminated and
+  `NULL` clears it; effective from the next turn that starts and never persisted to history.
 - `int32_t axiom_session_export_messages(axiom_runtime_t*, uint64_t session_id, char **out_messages_json)`
 
 Event streams:
@@ -34,6 +51,37 @@ Tools, bridges, and logs:
 - `int32_t axiom_tool_register(axiom_runtime_t*, const char *tool_spec_json)` - registers a host tool spec.
 - `int32_t axiom_tool_unregister(axiom_runtime_t*, const char *name)`
 - `int32_t axiom_tool_complete(axiom_runtime_t*, uint64_t invocation_id, const char *result_json)` - JSON `ToolOutput`.
+- `int32_t axiom_tool_progress(axiom_runtime_t*, uint64_t invocation_id, const char *delta)` - emits a
+  `tool.progress` delta for an active invocation; non-empty and at most 16 KiB, else `invalid_argument`.
+  A full queue returns `invalid_state` with message `tool_progress_queue_full` (yield asynchronously and
+  resend the same delta); after completion it returns `not_found`. Progress events for an invocation
+  always precede its `tool.completed`.
+Hooks and actions (phase 1: `prompt_source` and `on_tool_call`):
+- `int32_t axiom_hook_register(axiom_runtime_t*, const char *hook_config_json, uint64_t *out_hook_id)` -
+  registers a host hook from a `HookConfig` JSON string; `out_hook_id` is reset to `0` before validation.
+  Phase 1 accepts `kind: "prompt_source"` and `kind: "on_tool_call"`; `before_iteration`,
+  `after_iteration`, and `tool_provider` are reserved wire values and fail with `invalid_argument`.
+  `approval_policy` (`{"auto_allow": ["read"|"write"|"destructive"]}`, default `["read"]`) is only
+  valid for `kind: "on_tool_call"`. Registration order per kind is call order; hooks are snapshotted
+  at turn start.
+- `int32_t axiom_hook_unregister(axiom_runtime_t*, uint64_t hook_id)` - removes a host hook from
+  future turn snapshots (`not_found` if unknown or already removed; `hook_id = 0` is `invalid_argument`).
+  Already-issued `hook.request`s remain answerable.
+- `int32_t axiom_hook_respond(axiom_runtime_t*, uint64_t request_id, const char *response_json)` -
+  answers a pending `hook.request` with a `HookResponse`: exactly one of `{"result": {...}}` or
+  `{"error": {...}}`. The response is validated **before** the request is consumed: malformed JSON,
+  unknown fields, both/neither fields, or a result shape that does not match the request's kind
+  return `invalid_argument` and the request stays pending so the host may resend a corrected reply.
+  Unknown, expired, cancelled, or duplicate IDs return `not_found` (`hook request not found`); an
+  accepted `{"error": AxiomError}` terminates the turn with that error (code `cancelled` cancels it).
+  `hook_respond` is non-blocking and never calls host code.
+- `int32_t axiom_action_register(axiom_runtime_t*, const char *action_json)` - registers a host action
+  from an `ActionConfig` (`{"tool": ToolSpec, "title": string, "risk": "read"|"write"|"destructive"}`):
+  registers the host tool (`axiom_tool_register` semantics) and its approval metadata atomically;
+  duplicate tool or action names, invalid specs, and malformed JSON fail with `invalid_argument` and
+  the tool registration is rolled back.
+- `int32_t axiom_action_unregister(axiom_runtime_t*, const char *name)` - removes the action metadata
+  and unregisters its host tool (`invalid_argument` empty name; `not_found` unknown/already removed).
 - `int32_t axiom_provider_register_bridge(axiom_runtime_t*, const char *bridge_config_json)`
 - `int32_t axiom_provider_emit(axiom_runtime_t*, uint64_t request_id, const char *chunk_json)` - `StreamChunk`
   bounded queue; on `invalid_state`/`provider_queue_full`, yield asynchronously and resend the same chunk.
@@ -46,13 +94,16 @@ Tools, bridges, and logs:
 ## Error codes
 
 `0` ok, `1` poll timeout, `-1` invalid_argument, `-2` invalid_state, `-3` not_found, `-4` session_busy,
-`-5` provider_error, `-6` cancelled, `-7` internal, `-8` abi_mismatch. Codes are append-only.
+`-5` provider_error, `-6` cancelled, `-7` internal, `-8` abi_mismatch, `-9` permission_denied.
+Codes are append-only.
 
 ## Validation, ownership, threading
 
 - Every entry resets legal out parameters (`0`/`NULL`) before validating required pointers, UTF-8, JSON,
   and schemas; unknown fields, malformed JSON, empty identifiers, non-positive capacities, invalid URLs,
-  or non-finite generation parameters fail with `invalid_argument` before any task starts.
+  non-finite generation parameters, turn input text over 4 MiB, invalid/oversized image parts (see the
+  `MAX_*` limits in `docs/embedding.md`), or session context over 1 MiB fail with
+  `invalid_argument` before any task starts. Image data is never echoed in errors or log callbacks.
 - Every exported call runs under `catch_unwind`; panics set thread-local `internal` and return the
   corresponding negative code / `NULL`. The log callback is the only host function pointer.
 - Strings are UTF-8 and NUL-terminated. Output strings are allocated by Rust and must be released with
@@ -60,6 +111,26 @@ Tools, bridges, and logs:
 - Runtime handles may be shared across threads for non-destroy calls; streams are single-consumer.
   Hosts serialize close/free with all calls on the same pointer and wait for an in-flight poll to exit
   before closing. `axiom_runtime_shutdown` may be called from another thread to wake a blocked poll.
+
+## Host hooks (`hook.request`)
+
+- Host hook invocations arrive on the session event stream as `hook.request` events
+  (`data: {hook_id, request_id, kind, payload}`): `prompt_source` payload is `{}`; `on_tool_call`
+  payload is `{"invocation_id", "tool_call_id", "call": ToolCall}` plus
+  `"approval": {"title", "risk"}` for approval-gated registrations.
+- Perform hook work (UI prompts, filesystem, network) off the event pump and answer with
+  `axiom_hook_respond`; never block the pump waiting for a response. Each `request_id` is one-shot:
+  the first accepted response wins and later replies return `not_found`. Every hook wait is raced
+  against turn cancellation; cancel or shutdown unblocks it and removes the pending entry.
+- Pending hook requests are bounded by `event_capacity` (runtime-global). When the table is full the
+  turn fails with `invalid_state` / `hook_queue_full` (observed as `turn.failed` on the session
+  stream); the host must answer or cancel pending requests.
+- `prompt_source` result: `{"fragments": [Message]}` (plain `system`/`user` text only, never
+  persisted). `on_tool_call` result: `{"arguments"?: object, "output"?: ToolOutput}`; `arguments`
+  replaces the call arguments and is revalidated against the tool schema, `output` short-circuits
+  execution (invalid output fails the turn with `internal`). For approval-gated registrations,
+  `{"result": {}}` allows, `{"result": {"output": ToolOutput}}` supplies the denial/short-circuit
+  output, and `{"error": AxiomError}` terminates the turn.
 
 ## Log callback
 
@@ -73,5 +144,11 @@ arguments/results, and generated content are never logged.
 
 - Additive JSON fields are compatible; removing/renaming fields, changing defaults, or changing error
   semantics requires raising `abi_version` (ABI) or `schema_version` (events/wire).
+- Wire schema v2 (inline base64 image parts in user messages and `TurnInput.images`) bumps the event
+  envelope `schema_version` to `2` while `abi_version` remains `1`: no C ABI function signature,
+  struct, or header changes; `axiom_session_create`/`axiom_session_submit` accept the new JSON shapes
+  and `axiom_session_export_messages` returns them verbatim. Hosts must accept event envelopes with
+  `schema_version` 2 and the v2 schema files (`schema/config.v2.json`, `schema/events.v2.json`);
+  the frozen v1 schema files remain packaged for reference.
 - Error codes are only appended, never removed or reused. Package versions are single-sourced from
   root `[workspace.package].version`; the exported header is verified byte-for-byte against cbindgen.

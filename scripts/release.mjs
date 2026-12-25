@@ -7,6 +7,7 @@ import os from 'node:os';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { createZip, readZip, readTarGz, peExports, walkFiles } from './lib/archive.mjs';
+import { npmCommand } from './lib/npm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const distDir = path.join(root, 'dist');
@@ -48,8 +49,14 @@ function platformInfo() {
 }
 
 function run(cmd, args, opts = {}) {
-  const needsShell = process.platform === 'win32' && cmd === 'npm';
-  execFileSync(cmd, args, { cwd: root, stdio: 'inherit', shell: needsShell, ...opts });
+  // npm routes through the node binary + npm-cli.js (see lib/npm.mjs): bare
+  // 'npm' is not spawnable shell-less on GitHub Windows runners.
+  if (cmd === 'npm') {
+    const { cmd: exe, args: prefix } = npmCommand();
+    execFileSync(exe, [...prefix, ...args], { cwd: root, stdio: 'inherit', ...opts });
+    return;
+  }
+  execFileSync(cmd, args, { cwd: root, stdio: 'inherit', ...opts });
 }
 
 function sha256(file) {
@@ -176,7 +183,7 @@ function stage() {
   fs.copyFileSync(path.join(root, 'docs/observability.md'), path.join(sdkTree, 'docs/observability.md'));
   fs.copyFileSync(path.join(root, 'crates/axiom-capi/ABI.md'), path.join(sdkTree, 'ABI.md'));
   fs.mkdirSync(path.join(sdkTree, 'schema'), { recursive: true });
-  for (const f of ['config.v1.json', 'events.v1.json']) fs.copyFileSync(path.join(root, 'schema', f), path.join(sdkTree, 'schema', f));
+  for (const f of ['config.v1.json', 'events.v1.json', 'config.v2.json', 'events.v2.json']) fs.copyFileSync(path.join(root, 'schema', f), path.join(sdkTree, 'schema', f));
   fs.mkdirSync(path.join(sdkTree, 'bindings/axiom-qt'), { recursive: true });
   for (const f of ['AxiomClient.h', 'AxiomClient.cpp']) {
     fs.copyFileSync(path.join(root, 'bindings/axiom-qt', f), path.join(sdkTree, 'bindings/axiom-qt', f));
@@ -212,7 +219,7 @@ function stage() {
 
   // Schemas, docs, examples for auditability.
   fs.mkdirSync(path.join(distDir, 'schema'), { recursive: true });
-  for (const f of ['config.v1.json', 'events.v1.json']) fs.copyFileSync(path.join(root, 'schema', f), path.join(distDir, 'schema', f));
+  for (const f of ['config.v1.json', 'events.v1.json', 'config.v2.json', 'events.v2.json']) fs.copyFileSync(path.join(root, 'schema', f), path.join(distDir, 'schema', f));
   fs.copyFileSync(path.join(root, 'crates/axiom-capi/ABI.md'), path.join(distDir, 'ABI.md'));
   fs.copyFileSync(path.join(root, 'docs/embedding.md'), path.join(distDir, 'embedding.md'));
   const exampleSkip = new Set(['node_modules', 'target', 'dist', 'gen', 'build', 'package-lock.json']);
@@ -278,7 +285,7 @@ function verifyStagedTree() {
   for (const rel of relSet) if (!sums.has(rel)) errors.push(`file not listed in SHA256SUMS: ${rel}`);
 
   // Schema/doc copies must match repository source.
-  const schemaNames = ['config.v1.json', 'events.v1.json'];
+  const schemaNames = ['config.v1.json', 'events.v1.json', 'config.v2.json', 'events.v2.json'];
   for (const f of schemaNames) {
     if (!fs.existsSync(path.join(distDir, 'schema', f))) errors.push(`missing dist/schema/${f}`);
     else if (sha256(path.join(distDir, 'schema', f)) !== sha256(path.join(root, 'schema', f))) errors.push(`dist/schema/${f} differs from repository schema`);
@@ -390,6 +397,8 @@ function verifyStagedTree() {
       'ABI.md',
       'schema/config.v1.json',
       'schema/events.v1.json',
+      'schema/config.v2.json',
+      'schema/events.v2.json',
       'lib/cmake/AxIom/AxIomConfig.cmake',
       'lib/cmake/AxIom/AxIomConfigVersion.cmake',
       'bindings/axiom-qt/AxiomClient.h',

@@ -7,20 +7,21 @@ use std::sync::{Arc, Condvar, Mutex};
 use std::time::Duration;
 
 use async_trait::async_trait;
-use axiom_core::config::{BridgeConfig, RuntimeConfig, SessionConfig};
+use axiom_core::config::{ActionConfig, BridgeConfig, HookConfig, RuntimeConfig, SessionConfig};
 use axiom_core::{
-    AxiomError, ErrorCode, InvocationId, ProviderError, RequestId, SessionId, StreamChunk, Tool,
-    ToolContext, ToolOutput, ToolSpec, TurnId, TurnInput, MAX_SAFE_ID,
+    AgentProfile, AxiomError, ErrorCode, HookId, HookRequestId, HookResponse, InvocationId,
+    MAX_SAFE_ID, Message, ProviderError, RequestId, SessionId, StreamChunk, Tool, ToolContext,
+    ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use axiom_runtime::{EventStream, Runtime};
-use napi::bindgen_prelude::{spawn, JsFunction, Result as NapiResult};
+use napi::bindgen_prelude::{Either, JsFunction, Result as NapiResult, spawn};
 use napi::threadsafe_function::{
     ThreadSafeCallContext, ThreadsafeFunction, ThreadsafeFunctionCallMode,
 };
 use napi::{CallContext, Env, JsUnknown};
 use napi_derive::napi;
-use serde_json::{json, Value as JsonValue};
-use tokio::sync::{oneshot, Mutex as AsyncMutex};
+use serde_json::{Value as JsonValue, json};
+use tokio::sync::{Mutex as AsyncMutex, oneshot};
 use tokio_util::sync::CancellationToken;
 
 type CoreResult<T> = std::result::Result<T, AxiomError>;
@@ -41,11 +42,7 @@ fn map_err<T>(env: &Env, result: CoreResult<T>) -> NapiResult<T> {
 }
 
 fn safe_id(value: f64, what: &str) -> CoreResult<u64> {
-    if !value.is_finite()
-        || value.fract() != 0.0
-        || value < 1.0
-        || value > MAX_SAFE_ID as f64
-    {
+    if !value.is_finite() || value.fract() != 0.0 || value < 1.0 || value > MAX_SAFE_ID as f64 {
         return Err(AxiomError::invalid_argument(format!(
             "{what} must be a safe positive integer number"
         )));
@@ -92,10 +89,7 @@ impl NativeStream {
         self.cancel.cancel();
         while self.in_flight.load(Ordering::SeqCst) {
             let guard = self.idle.0.lock().unwrap_or_else(|e| e.into_inner());
-            let _ = self
-                .idle
-                .1
-                .wait_timeout(guard, Duration::from_millis(10));
+            let _ = self.idle.1.wait_timeout(guard, Duration::from_millis(10));
         }
         let mut guard = self.stream.blocking_lock();
         guard.take();
@@ -108,8 +102,8 @@ struct JsTool {
 }
 
 struct ToolDispatch {
-    args_json: String,
-    ctx_json: String,
+    args: JsonValue,
+    ctx: JsonValue,
     reply: oneshot::Sender<std::result::Result<JsonValue, String>>,
 }
 
@@ -138,19 +132,16 @@ impl Tool for JsTool {
         ctx: ToolContext,
     ) -> std::result::Result<ToolOutput, AxiomError> {
         let (tx, rx) = oneshot::channel();
-        let args_json = serde_json::to_string(&args)
-            .map_err(|_| AxiomError::internal("failed to serialize tool arguments"))?;
-        let ctx_json = json!({
+        let ctx = json!({
             "session_id": ctx.session_id.get(),
             "turn_id": ctx.turn_id.get(),
             "invocation_id": ctx.invocation_id.get(),
             "tool_call_id": ctx.tool_call_id,
-        })
-        .to_string();
+        });
         let status = self.tsfn.call(
             Ok(ToolDispatch {
-                args_json,
-                ctx_json,
+                args,
+                ctx,
                 reply: tx,
             }),
             ThreadsafeFunctionCallMode::NonBlocking,
@@ -199,7 +190,6 @@ pub fn create_native_runtime(env: Env, config: JsonValue) -> NapiResult<NativeRu
 
 #[napi]
 impl NativeRuntime {
-
     #[napi]
     pub fn create_session(&self, env: Env, config: JsonValue) -> NapiResult<f64> {
         let config: SessionConfig = map_err(&env, parse_into(config, "session config"))?;
@@ -215,6 +205,36 @@ impl NativeRuntime {
             .into_iter()
             .map(|id| id_number(id.get()))
             .collect())
+    }
+
+    #[napi]
+    pub fn restore_session(&self, env: Env, restore: JsonValue) -> NapiResult<f64> {
+        #[derive(serde::Deserialize)]
+        struct RestoreSessionJson {
+            session_id: u64,
+            profile: AgentProfile,
+            messages: Vec<Message>,
+        }
+        let restore: RestoreSessionJson = map_err(&env, parse_into(restore, "session restore"))?;
+        let id = map_err(&env, SessionId::new(restore.session_id))?;
+        let id = map_err(
+            &env,
+            self.runtime
+                .import_session(id, restore.profile, restore.messages),
+        )?;
+        Ok(id_number(id.get()))
+    }
+
+    #[napi]
+    pub fn list_session_infos(&self, env: Env) -> NapiResult<JsonValue> {
+        let mut infos = Vec::new();
+        for (id, profile) in self.runtime.list_session_infos() {
+            infos.push(json!({
+                "session_id": id.get(),
+                "profile": profile,
+            }));
+        }
+        map_err(&env, parse_out(&infos))
     }
 
     #[napi]
@@ -245,11 +265,39 @@ impl NativeRuntime {
     }
 
     #[napi]
+    pub fn cancel_invocation(
+        &self,
+        env: Env,
+        session_id: f64,
+        invocation_id: f64,
+    ) -> NapiResult<()> {
+        let session_id = map_err(&env, safe_id(session_id, "session_id"))?;
+        let session_id = map_err(&env, SessionId::new(session_id))?;
+        let invocation_id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
+        let invocation_id = map_err(&env, InvocationId::new(invocation_id))?;
+        let session = map_err(&env, self.runtime.session(session_id))?;
+        map_err(&env, session.cancel_invocation(invocation_id))
+    }
+
+    #[napi]
     pub fn export_messages(&self, env: Env, session_id: f64) -> NapiResult<JsonValue> {
         let session_id = map_err(&env, safe_id(session_id, "session_id"))?;
         let session_id = map_err(&env, SessionId::new(session_id))?;
         let session = map_err(&env, self.runtime.session(session_id))?;
         map_err(&env, parse_out(&session.export_messages()))
+    }
+
+    #[napi]
+    pub fn set_session_context(
+        &self,
+        env: Env,
+        session_id: f64,
+        context: Option<String>,
+    ) -> NapiResult<()> {
+        let raw = map_err(&env, safe_id(session_id, "session_id"))?;
+        let sid = map_err(&env, SessionId::new(raw))?;
+        let session = map_err(&env, self.runtime.session(sid))?;
+        map_err(&env, session.set_context(context))
     }
 
     #[napi]
@@ -259,10 +307,16 @@ impl NativeRuntime {
         let after_seq = match after_seq {
             None => 0,
             Some(value) => {
-                if !value.is_finite() || value.fract() != 0.0 || value < 0.0 || value > MAX_SAFE_ID as f64 {
+                if !value.is_finite()
+                    || value.fract() != 0.0
+                    || value < 0.0
+                    || value > MAX_SAFE_ID as f64
+                {
                     return Err(js_error(
                         &env,
-                        AxiomError::invalid_argument("after_seq must be a safe non-negative integer"),
+                        AxiomError::invalid_argument(
+                            "after_seq must be a safe non-negative integer",
+                        ),
                     ));
                 }
                 value as u64
@@ -307,9 +361,18 @@ impl NativeRuntime {
         let tsfn = match env.create_threadsafe_function(
             &callback,
             1,
-            |ctx: ThreadSafeCallContext<(Option<String>, Option<String>)>| {
-                let (error_json, batch_json) = ctx.value;
-                Ok::<Vec<Option<String>>, napi::Error>(vec![error_json, batch_json])
+            |ctx: ThreadSafeCallContext<(Option<String>, Option<JsonValue>)>| {
+                let (error_json, batch) = ctx.value;
+                Ok::<Vec<Either<JsUnknown, JsonValue>>, napi::Error>(vec![
+                    Either::A(match error_json {
+                        Some(json) => ctx.env.create_string(&json)?.into_unknown(),
+                        None => ctx.env.get_null()?.into_unknown(),
+                    }),
+                    Either::B(match batch {
+                        Some(value) => value,
+                        None => JsonValue::Null,
+                    }),
+                ])
             },
         ) {
             Ok(tsfn) => tsfn,
@@ -320,7 +383,7 @@ impl NativeRuntime {
         };
         spawn(async move {
             let mut guard = stream.stream.lock().await;
-            let result: CoreResult<String> = if stream.closed.load(Ordering::SeqCst) {
+            let result: CoreResult<Vec<JsonValue>> = if stream.closed.load(Ordering::SeqCst) {
                 guard.take();
                 Err(AxiomError::invalid_state("event stream is closed"))
             } else if let Some(event_stream) = guard.as_mut() {
@@ -328,8 +391,9 @@ impl NativeRuntime {
                     biased;
                     _ = stream.cancel.cancelled() => Err(AxiomError::invalid_state("event stream is closed")),
                     batch = event_stream.next_batch() => match batch {
-                        Ok(events) => serde_json::to_string(&events)
-                            .map_err(|_| AxiomError::internal("failed to serialize events")),
+                        Ok(events) => {
+                            events.iter().map(|e| parse_out(&**e)).collect::<CoreResult<Vec<_>>>()
+                        }
                         Err(e) => Err(e),
                     }
                 }
@@ -343,7 +407,7 @@ impl NativeRuntime {
             stream.in_flight.store(false, Ordering::SeqCst);
             stream.idle.1.notify_all();
             let (error_json, batch_json) = match result {
-                Ok(json) => (None, Some(json)),
+                Ok(events) => (None, Some(JsonValue::Array(events))),
                 Err(e) => (
                     Some(serde_json::to_string(&e).unwrap_or_else(|_| {
                         "{\"code\":\"internal\",\"message\":\"error\"}".to_owned()
@@ -351,10 +415,19 @@ impl NativeRuntime {
                     None,
                 ),
             };
-            let _ = tsfn.call(
+            match tsfn.call(
                 Ok((error_json, batch_json)),
                 ThreadsafeFunctionCallMode::NonBlocking,
-            );
+            ) {
+                napi::Status::Ok => {}
+                _ => {
+                    // Delivery failed (JS teardown or full queue). The batch is already
+                    // consumed; surface a visible terminal condition instead of dropping
+                    // it silently.
+                    stream.closed.store(true, Ordering::SeqCst);
+                    stream.cancel.cancel();
+                }
+            }
         });
         Ok(())
     }
@@ -375,19 +448,14 @@ impl NativeRuntime {
     }
 
     #[napi]
-    pub fn register_tool(
-        &self,
-        env: Env,
-        spec: JsonValue,
-        handler: JsFunction,
-    ) -> NapiResult<()> {
+    pub fn register_tool(&self, env: Env, spec: JsonValue, handler: JsFunction) -> NapiResult<()> {
         let spec: ToolSpec = map_err(&env, parse_into(spec, "tool spec"))?;
         let tool_name = spec.name.clone();
         let tsfn = env
             .create_threadsafe_function(
                 &handler,
                 64,
-                |ctx: ThreadSafeCallContext<ToolDispatch>| -> NapiResult<Vec<JsUnknown>> {
+                |ctx: ThreadSafeCallContext<ToolDispatch>| -> NapiResult<Vec<Either<JsUnknown, JsonValue>>> {
                     let reply = Mutex::new(Some(ctx.value.reply));
                     let done = ctx.env.create_function_from_closure(
                         "axiomToolDone",
@@ -409,9 +477,11 @@ impl NativeRuntime {
                             Ok(call.env.get_undefined()?.into_unknown())
                         },
                     )?;
-                    let args = ctx.env.create_string(&ctx.value.args_json)?.into_unknown();
-                    let ctx_json = ctx.env.create_string(&ctx.value.ctx_json)?.into_unknown();
-                    Ok(vec![done.into_unknown(), args, ctx_json])
+                    Ok(vec![
+                        Either::A(done.into_unknown()),
+                        Either::B(ctx.value.args),
+                        Either::B(ctx.value.ctx),
+                    ])
                 },
             )
             .map_err(|e| js_error(&env, AxiomError::internal(e.reason)))?;
@@ -442,6 +512,39 @@ impl NativeRuntime {
     }
 
     #[napi]
+    pub fn register_hook(&self, env: Env, config: JsonValue) -> NapiResult<f64> {
+        let config: HookConfig = map_err(&env, parse_into(config, "hook config"))?;
+        let id = map_err(&env, self.runtime.register_host_hook(config))?;
+        Ok(id_number(id.get()))
+    }
+
+    #[napi]
+    pub fn unregister_hook(&self, env: Env, hook_id: f64) -> NapiResult<()> {
+        let raw = map_err(&env, safe_id(hook_id, "hook_id"))?;
+        let id = map_err(&env, HookId::new(raw))?;
+        map_err(&env, self.runtime.unregister_host_hook(id))
+    }
+
+    #[napi]
+    pub fn hook_respond(&self, env: Env, request_id: f64, response: JsonValue) -> NapiResult<()> {
+        let raw = map_err(&env, safe_id(request_id, "request_id"))?;
+        let id = map_err(&env, HookRequestId::new(raw))?;
+        let response: HookResponse = map_err(&env, parse_into(response, "HookResponse"))?;
+        map_err(&env, self.runtime.hook_respond(id, response))
+    }
+
+    #[napi]
+    pub fn action_register(&self, env: Env, config: JsonValue) -> NapiResult<()> {
+        let config: ActionConfig = map_err(&env, parse_into(config, "action config"))?;
+        map_err(&env, self.runtime.register_action(config))
+    }
+
+    #[napi]
+    pub fn action_unregister(&self, env: Env, name: String) -> NapiResult<()> {
+        map_err(&env, self.runtime.unregister_action(&name))
+    }
+
+    #[napi]
     pub fn provider_emit(&self, env: Env, request_id: f64, chunk: JsonValue) -> NapiResult<()> {
         let id = map_err(&env, safe_id(request_id, "request_id"))?;
         let id = map_err(&env, RequestId::new(id))?;
@@ -460,22 +563,27 @@ impl NativeRuntime {
         let id = map_err(&env, RequestId::new(id))?;
         let error = match error {
             None | Some(JsonValue::Null) => None,
-            Some(value) => Some(map_err(&env, parse_into::<ProviderError>(value, "ProviderError"))?),
+            Some(value) => Some(map_err(
+                &env,
+                parse_into::<ProviderError>(value, "ProviderError"),
+            )?),
         };
         map_err(&env, self.runtime.provider_complete(id, error))
     }
 
     #[napi]
-    pub fn complete_tool(
-        &self,
-        env: Env,
-        invocation_id: f64,
-        output: JsonValue,
-    ) -> NapiResult<()> {
+    pub fn complete_tool(&self, env: Env, invocation_id: f64, output: JsonValue) -> NapiResult<()> {
         let id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
         let id = map_err(&env, InvocationId::new(id))?;
         let output: ToolOutput = map_err(&env, parse_into(output, "ToolOutput"))?;
         map_err(&env, self.runtime.complete_tool(id, output))
+    }
+
+    #[napi]
+    pub fn tool_progress(&self, env: Env, invocation_id: f64, delta: String) -> NapiResult<()> {
+        let id = map_err(&env, safe_id(invocation_id, "invocation_id"))?;
+        let id = map_err(&env, InvocationId::new(id))?;
+        map_err(&env, self.runtime.tool_progress(id, &delta))
     }
 
     #[napi]

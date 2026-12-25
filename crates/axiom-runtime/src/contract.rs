@@ -4,11 +4,13 @@
 //! subscriptions, cancellation, and completions) from a JSON scenario vector.
 
 use std::collections::{BTreeMap, BTreeSet, HashMap, HashSet};
+use std::sync::Arc;
 use std::time::{Duration, Instant};
 
 use axiom_core::{
-    BridgeConfig, Event, InvocationId, ProviderError, RequestId, RuntimeConfig, SessionConfig,
-    SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
+    ActionConfig, BridgeConfig, Event, HookConfig, HookRequestId, HookResponse, InvocationId,
+    ProviderError, RequestId, RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput,
+    ToolSpec, TurnId, TurnInput,
 };
 use serde_json::{Map, Value, json};
 
@@ -67,6 +69,24 @@ fn run_scenario_raw_parts(scenario: &Value) -> Result<RawScenario, String> {
             id: "script".to_owned(),
         })
         .map_err(|e| format!("register bridge: {e}"))?;
+    if let Some(hooks) = scenario.get("hooks").and_then(Value::as_array) {
+        for hook in hooks {
+            let config: HookConfig = serde_json::from_value(hook.clone())
+                .map_err(|e| format!("invalid hook config: {e}"))?;
+            runtime
+                .register_host_hook(config)
+                .map_err(|e| format!("register host hook: {e}"))?;
+        }
+    }
+    if let Some(actions) = scenario.get("actions").and_then(Value::as_array) {
+        for action in actions {
+            let config: ActionConfig = serde_json::from_value(action.clone())
+                .map_err(|e| format!("invalid action config: {e}"))?;
+            runtime
+                .register_action(config)
+                .map_err(|e| format!("register action: {e}"))?;
+        }
+    }
     if let Some(tools) = scenario.get("tools").and_then(Value::as_array) {
         for tool in tools {
             let spec: ToolSpec = serde_json::from_value(tool.clone())
@@ -176,7 +196,7 @@ impl Runner {
                     self.terminal_seen
                 ));
             }
-            let mut pending: Vec<(String, Event)> = Vec::new();
+            let mut pending: Vec<(String, Arc<Event>)> = Vec::new();
             let aliases: Vec<String> = self.alias_order.clone();
             for alias in &aliases {
                 if let Some(stream) = self.streams.get_mut(alias) {
@@ -202,19 +222,19 @@ impl Runner {
                     .iter()
                     .find(|a| !self.terminal_seen.contains(*a))
                     .cloned();
-                if let Some(alias) = waiting_alias {
-                    if let Some(stream) = self.streams.get_mut(&alias) {
-                        match stream.poll(Duration::from_millis(20)) {
-                            Ok(Some(batch)) => {
-                                for event in batch {
-                                    pending.push((alias.clone(), event));
-                                }
+                if let Some(alias) = waiting_alias
+                    && let Some(stream) = self.streams.get_mut(&alias)
+                {
+                    match stream.poll(Duration::from_millis(20)) {
+                        Ok(Some(batch)) => {
+                            for event in batch {
+                                pending.push((alias.clone(), event));
                             }
-                            Ok(None) => {}
-                            Err(e) => {
-                                if !self.terminal_seen.contains(&alias) {
-                                    return Err(format!("stream {alias} error: {e}"));
-                                }
+                        }
+                        Ok(None) => {}
+                        Err(e) => {
+                            if !self.terminal_seen.contains(&alias) {
+                                return Err(format!("stream {alias} error: {e}"));
                             }
                         }
                     }
@@ -232,8 +252,8 @@ impl Runner {
             .all(|alias| self.terminal_seen.contains(alias))
     }
 
-    fn handle_event(&mut self, alias: &str, event: Event) -> Result<(), String> {
-        let value = serde_json::to_value(&event).map_err(|e| e.to_string())?;
+    fn handle_event(&mut self, alias: &str, event: Arc<Event>) -> Result<(), String> {
+        let value = serde_json::to_value(&*event).map_err(|e| e.to_string())?;
         let event_type = value
             .get("type")
             .and_then(Value::as_str)
@@ -300,8 +320,8 @@ impl Runner {
                     .get("request_id")
                     .and_then(Value::as_u64)
                     .ok_or_else(|| "emit action requires provider.request trigger".to_owned())?;
-                let request_id = RequestId::new(request_id)
-                    .map_err(|e| format!("invalid request id: {e}"))?;
+                let request_id =
+                    RequestId::new(request_id).map_err(|e| format!("invalid request id: {e}"))?;
                 let chunk: StreamChunk = serde_json::from_value(value)
                     .map_err(|e| format!("invalid chunk value: {e}"))?;
                 loop {
@@ -315,12 +335,14 @@ impl Runner {
                 }
             }
             "complete" => {
-                let request_id = data
-                    .get("request_id")
-                    .and_then(Value::as_u64)
-                    .ok_or_else(|| "complete action requires provider.request trigger".to_owned())?;
-                let request_id = RequestId::new(request_id)
-                    .map_err(|e| format!("invalid request id: {e}"))?;
+                let request_id =
+                    data.get("request_id")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| {
+                            "complete action requires provider.request trigger".to_owned()
+                        })?;
+                let request_id =
+                    RequestId::new(request_id).map_err(|e| format!("invalid request id: {e}"))?;
                 let error: Option<ProviderError> = if value.is_null() {
                     None
                 } else {
@@ -348,12 +370,27 @@ impl Runner {
                     .complete_tool(invocation_id, output)
                     .map_err(|e| format!("complete_tool failed: {e}"))?;
             }
+            "hook_respond" => {
+                let request_id =
+                    data.get("request_id")
+                        .and_then(Value::as_u64)
+                        .ok_or_else(|| {
+                            "hook_respond action requires hook.request trigger".to_owned()
+                        })?;
+                let request_id = HookRequestId::new(request_id)
+                    .map_err(|e| format!("invalid hook request id: {e}"))?;
+                let response: HookResponse = serde_json::from_value(value)
+                    .map_err(|e| format!("invalid HookResponse value: {e}"))?;
+                self.runtime
+                    .hook_respond(request_id, response)
+                    .map_err(|e| format!("hook_respond failed: {e}"))?;
+            }
             "cancel" => {
                 let session_id = envelope_session.ok_or_else(|| {
                     "cancel action requires session_id in trigger event".to_owned()
                 })?;
-                let session_id = SessionId::new(session_id)
-                    .map_err(|e| format!("invalid session id: {e}"))?;
+                let session_id =
+                    SessionId::new(session_id).map_err(|e| format!("invalid session id: {e}"))?;
                 let turn_raw = event
                     .get("turn_id")
                     .and_then(Value::as_u64)
@@ -408,10 +445,18 @@ pub fn normalize_events(
     let mut turn_ids = BTreeSet::new();
     let mut invocation_ids = BTreeSet::new();
     let mut request_ids = BTreeSet::new();
+    let mut hook_ids = BTreeSet::new();
     for alias in alias_order {
         if let Some(events) = raw.get(alias) {
             for event in events {
-                collect_ids(event, &mut session_ids, &mut turn_ids, &mut invocation_ids, &mut request_ids);
+                collect_ids(
+                    event,
+                    &mut session_ids,
+                    &mut turn_ids,
+                    &mut invocation_ids,
+                    &mut request_ids,
+                    &mut hook_ids,
+                );
             }
         }
     }
@@ -435,19 +480,22 @@ pub fn normalize_events(
         .enumerate()
         .map(|(i, id)| (id, i as u64 + 1))
         .collect();
+    let hook_map: HashMap<u64, u64> = hook_ids
+        .into_iter()
+        .enumerate()
+        .map(|(i, id)| (id, i as u64 + 1))
+        .collect();
     let ctx = NormalizeCtx {
         session_map,
         turn_map,
         invocation_map,
         request_map,
+        hook_map,
     };
     let mut out = BTreeMap::new();
     for alias in alias_order {
         let events = raw.get(alias).cloned().unwrap_or_default();
-        let normalized: Vec<Value> = events
-            .iter()
-            .map(|e| normalize_value(e, &ctx))
-            .collect();
+        let normalized: Vec<Value> = events.iter().map(|e| normalize_value(e, &ctx)).collect();
         out.insert(alias.clone(), Value::Array(normalized));
     }
     out
@@ -458,6 +506,7 @@ struct NormalizeCtx {
     turn_map: HashMap<u64, u64>,
     invocation_map: HashMap<u64, u64>,
     request_map: HashMap<u64, u64>,
+    hook_map: HashMap<u64, u64>,
 }
 
 fn collect_ids(
@@ -466,6 +515,7 @@ fn collect_ids(
     turn_ids: &mut BTreeSet<u64>,
     invocation_ids: &mut BTreeSet<u64>,
     request_ids: &mut BTreeSet<u64>,
+    hook_ids: &mut BTreeSet<u64>,
 ) {
     match value {
         Value::Object(map) => {
@@ -484,15 +534,32 @@ fn collect_ids(
                         "request_id" => {
                             request_ids.insert(n);
                         }
+                        "hook_id" => {
+                            hook_ids.insert(n);
+                        }
                         _ => {}
                     }
                 }
-                collect_ids(v, session_ids, turn_ids, invocation_ids, request_ids);
+                collect_ids(
+                    v,
+                    session_ids,
+                    turn_ids,
+                    invocation_ids,
+                    request_ids,
+                    hook_ids,
+                );
             }
         }
         Value::Array(items) => {
             for item in items {
-                collect_ids(item, session_ids, turn_ids, invocation_ids, request_ids);
+                collect_ids(
+                    item,
+                    session_ids,
+                    turn_ids,
+                    invocation_ids,
+                    request_ids,
+                    hook_ids,
+                );
             }
         }
         _ => {}
@@ -527,13 +594,20 @@ fn normalize_value(value: &Value, ctx: &NormalizeCtx) -> Value {
                         .and_then(|id| ctx.request_map.get(&id).copied())
                         .map(Value::from)
                         .unwrap_or_else(|| v.clone()),
+                    ("hook_id", Value::Number(n)) => n
+                        .as_u64()
+                        .and_then(|id| ctx.hook_map.get(&id).copied())
+                        .map(Value::from)
+                        .unwrap_or_else(|| v.clone()),
                     _ => normalize_value(v, ctx),
                 };
                 out.insert(key.clone(), mapped);
             }
             Value::Object(out)
         }
-        Value::Array(items) => Value::Array(items.iter().map(|v| normalize_value(v, ctx)).collect()),
+        Value::Array(items) => {
+            Value::Array(items.iter().map(|v| normalize_value(v, ctx)).collect())
+        }
         other => other.clone(),
     }
 }

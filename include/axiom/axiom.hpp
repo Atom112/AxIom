@@ -43,6 +43,7 @@ inline int32_t code_from_error_json(const std::string& json, int32_t fallback) {
     if (code == "cancelled") return AXIOM_ERROR_CANCELLED;
     if (code == "internal") return AXIOM_ERROR_INTERNAL;
     if (code == "abi_mismatch") return AXIOM_ERROR_ABI_MISMATCH;
+    if (code == "permission_denied") return AXIOM_ERROR_PERMISSION_DENIED;
     return fallback;
 }
 
@@ -218,6 +219,9 @@ public:
 
     Result<uint64_t> submit(const std::string& input_json) const;
     Result<void> cancel(uint64_t turn_id) const;
+    Result<void> cancel_invocation(uint64_t invocation_id) const;
+    Result<void> set_context(const std::string& context) const;
+    Result<void> clear_context() const;
     Result<EventStream> subscribe(uint64_t after_seq = 0) const;
     Result<std::string> export_messages() const;
 
@@ -269,6 +273,22 @@ public:
 
     Result<uint64_t> create_session(const std::string& session_config_json) const {
         return session_create(session_config_json);
+    }
+
+    /// Restores a session with a preserved ID and inline committed history (default memory store).
+    /// `restore_json` is `{"session_id":u64,"profile":AgentProfile,"messages":[Message]}`.
+    Result<uint64_t> session_restore(const std::string& restore_json) const {
+        if (!handle_) return Result<uint64_t>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        uint64_t id = 0;
+        const int32_t code = axiom_session_restore(handle_->ptr, restore_json.c_str(), &id);
+        if (code != AXIOM_OK) {
+            return Result<uint64_t>::fail(code, detail::last_error());
+        }
+        return Result<uint64_t>::ok(id);
+    }
+
+    Result<uint64_t> restore_session(const std::string& restore_json) const {
+        return session_restore(restore_json);
     }
 
     Result<void> session_delete(uint64_t session_id) const {
@@ -336,6 +356,16 @@ public:
 
     Result<std::vector<uint64_t>> list_sessions() const { return session_list(); }
 
+    /// Lists `{session_id, profile}` objects as a JSON array string.
+    Result<std::string> session_list_info() const {
+        if (!handle_) return Result<std::string>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        char* out = nullptr;
+        const int32_t code = axiom_session_list_info(handle_->ptr, &out);
+        return detail::json_string_result(code, out, &axiom_string_free);
+    }
+
+    Result<std::string> list_session_infos() const { return session_list_info(); }
+
     Result<Session> session(uint64_t session_id) const {
         if (!handle_) return Result<Session>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
         return Result<Session>::ok(Session(handle_, session_id));
@@ -355,6 +385,12 @@ public:
     Result<void> session_cancel(uint64_t session_id, uint64_t turn_id) const {
         if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
         return detail::status_result(axiom_session_cancel(handle_->ptr, session_id, turn_id));
+    }
+
+    Result<void> session_cancel_invocation(uint64_t session_id, uint64_t invocation_id) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(
+            axiom_session_cancel_invocation(handle_->ptr, session_id, invocation_id));
     }
 
     Result<EventStream> session_subscribe(uint64_t session_id, uint64_t after_seq = 0) const {
@@ -398,6 +434,44 @@ public:
 
     Result<void> complete_tool(uint64_t invocation_id, const std::string& output_json) const {
         return tool_complete(invocation_id, output_json);
+    }
+
+    Result<void> tool_progress(uint64_t invocation_id, const std::string& delta) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(
+            axiom_tool_progress(handle_->ptr, invocation_id, delta.c_str()));
+    }
+
+    Result<uint64_t> hook_register(const std::string& hook_config_json) const {
+        if (!handle_) return Result<uint64_t>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        uint64_t id = 0;
+        const int32_t code =
+            axiom_hook_register(handle_->ptr, hook_config_json.c_str(), &id);
+        if (code != AXIOM_OK) {
+            return Result<uint64_t>::fail(code, detail::last_error());
+        }
+        return Result<uint64_t>::ok(id);
+    }
+
+    Result<void> hook_unregister(uint64_t hook_id) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(axiom_hook_unregister(handle_->ptr, hook_id));
+    }
+
+    Result<void> hook_respond(uint64_t request_id, const std::string& response_json) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(
+            axiom_hook_respond(handle_->ptr, request_id, response_json.c_str()));
+    }
+
+    Result<void> action_register(const std::string& action_json) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(axiom_action_register(handle_->ptr, action_json.c_str()));
+    }
+
+    Result<void> action_unregister(const std::string& name) const {
+        if (!handle_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "runtime is empty");
+        return detail::status_result(axiom_action_unregister(handle_->ptr, name.c_str()));
     }
 
     Result<void> provider_register_bridge(const std::string& bridge_config_json) const {
@@ -448,6 +522,22 @@ inline Result<uint64_t> Session::submit(const std::string& input_json) const {
 inline Result<void> Session::cancel(uint64_t turn_id) const {
     if (!runtime_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "session is empty");
     return detail::status_result(axiom_session_cancel(runtime_->ptr, id_, turn_id));
+}
+
+inline Result<void> Session::cancel_invocation(uint64_t invocation_id) const {
+    if (!runtime_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "session is empty");
+    return detail::status_result(
+        axiom_session_cancel_invocation(runtime_->ptr, id_, invocation_id));
+}
+
+inline Result<void> Session::set_context(const std::string& context) const {
+    if (!runtime_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "session is empty");
+    return detail::status_result(axiom_session_set_context(runtime_->ptr, id_, context.c_str()));
+}
+
+inline Result<void> Session::clear_context() const {
+    if (!runtime_) return Result<void>::fail(AXIOM_ERROR_INVALID_STATE, "session is empty");
+    return detail::status_result(axiom_session_set_context(runtime_->ptr, id_, nullptr));
 }
 
 inline Result<EventStream> Session::subscribe(uint64_t after_seq) const {

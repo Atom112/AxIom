@@ -1,0 +1,918 @@
+{
+  "$defs": {
+    "ActionConfig": {
+      "additionalProperties": false,
+      "description": "Host action registration: a host tool plus human-facing approval metadata.",
+      "properties": {
+        "risk": {
+          "$ref": "#/$defs/ActionRiskConfig"
+        },
+        "title": {
+          "default": "",
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolSpec"
+        }
+      },
+      "required": [
+        "tool",
+        "risk"
+      ],
+      "type": "object"
+    },
+    "ActionRiskConfig": {
+      "description": "Risk classification wire value used by `ActionConfig` and approval payloads.",
+      "enum": [
+        "read",
+        "write",
+        "destructive"
+      ],
+      "type": "string"
+    },
+    "AgentProfile": {
+      "description": "Conversation profile captured at session creation.",
+      "properties": {
+        "context_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "max_iterations": {
+          "default": 16,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "model": {
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/$defs/GenerationParams",
+          "default": {}
+        },
+        "provider_id": {
+          "type": "string"
+        },
+        "system_prompt": {
+          "default": "",
+          "type": "string"
+        },
+        "tool_concurrency": {
+          "default": 1,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "turn_policy": {
+          "$ref": "#/$defs/TurnPolicy",
+          "default": "reject"
+        }
+      },
+      "required": [
+        "provider_id",
+        "model"
+      ],
+      "type": "object"
+    },
+    "ApprovalPolicyConfig": {
+      "additionalProperties": false,
+      "description": "Approval policy attached to an `on_tool_call` host hook.",
+      "properties": {
+        "auto_allow": {
+          "default": [
+            "read"
+          ],
+          "items": {
+            "$ref": "#/$defs/ActionRiskConfig"
+          },
+          "type": "array"
+        }
+      },
+      "type": "object"
+    },
+    "AxiomError": {
+      "description": "The uniform error payload crossing every AxIom boundary.",
+      "properties": {
+        "code": {
+          "$ref": "#/$defs/ErrorCode"
+        },
+        "message": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "BridgeConfig": {
+      "description": "Bridge provider registration.",
+      "properties": {
+        "id": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id"
+      ],
+      "type": "object"
+    },
+    "ChatRequest": {
+      "description": "Provider request.",
+      "properties": {
+        "messages": {
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "type": "array"
+        },
+        "model": {
+          "type": "string"
+        },
+        "params": {
+          "$ref": "#/$defs/GenerationParams"
+        },
+        "tools": {
+          "items": {
+            "$ref": "#/$defs/ToolSpec"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "model",
+        "messages",
+        "tools",
+        "params"
+      ],
+      "type": "object"
+    },
+    "ContentPart": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "text": {
+              "type": "string"
+            },
+            "type": {
+              "const": "text"
+            }
+          },
+          "required": [
+            "type",
+            "text"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "detail": {
+              "enum": [
+                "low",
+                "high",
+                "auto"
+              ]
+            },
+            "source": {
+              "additionalProperties": false,
+              "properties": {
+                "data": {
+                  "type": "string"
+                },
+                "kind": {
+                  "const": "base64"
+                },
+                "media_type": {
+                  "enum": [
+                    "image/png",
+                    "image/jpeg",
+                    "image/webp",
+                    "image/gif"
+                  ]
+                }
+              },
+              "required": [
+                "kind",
+                "media_type",
+                "data"
+              ],
+              "type": "object"
+            },
+            "type": {
+              "const": "image"
+            }
+          },
+          "required": [
+            "type",
+            "source"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ContextBudget": {
+      "description": "Optional input-token budget for request trimming.",
+      "properties": {
+        "max_input_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_input_tokens"
+      ],
+      "type": "object"
+    },
+    "ErrorCode": {
+      "description": "Stable v1 error codes. Numeric values are part of the C ABI and are append-only.",
+      "enum": [
+        "invalid_argument",
+        "invalid_state",
+        "not_found",
+        "session_busy",
+        "provider_error",
+        "cancelled",
+        "internal",
+        "abi_mismatch",
+        "permission_denied"
+      ],
+      "type": "string"
+    },
+    "FinishReason": {
+      "description": "Stream finish reason.",
+      "enum": [
+        "stop",
+        "tool_calls",
+        "length",
+        "other"
+      ],
+      "type": "string"
+    },
+    "GenerationParams": {
+      "description": "Generation parameters. `extra` defaults to an empty object.",
+      "properties": {
+        "extra": {
+          "additionalProperties": true,
+          "type": "object"
+        },
+        "max_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": [
+            "integer",
+            "null"
+          ]
+        },
+        "temperature": {
+          "format": "double",
+          "type": [
+            "number",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "HookConfig": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "approval_policy": {
+              "$ref": "#/$defs/ApprovalPolicyConfig"
+            },
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "const": "on_tool_call"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "enum": [
+                    "prompt_source",
+                    "before_iteration",
+                    "after_iteration",
+                    "tool_provider"
+                  ]
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HookKind": {
+      "description": "Host hook kind (wire enum). All five values are reserved; phase 1 implements `prompt_source`\nand `on_tool_call`.",
+      "enum": [
+        "prompt_source",
+        "before_iteration",
+        "on_tool_call",
+        "after_iteration",
+        "tool_provider"
+      ],
+      "type": "string"
+    },
+    "HookResponse": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "result": {}
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/AxiomError"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ImagePart": {
+      "additionalProperties": false,
+      "properties": {
+        "detail": {
+          "enum": [
+            "low",
+            "high",
+            "auto"
+          ]
+        },
+        "source": {
+          "additionalProperties": false,
+          "properties": {
+            "data": {
+              "type": "string"
+            },
+            "kind": {
+              "const": "base64"
+            },
+            "media_type": {
+              "enum": [
+                "image/png",
+                "image/jpeg",
+                "image/webp",
+                "image/gif"
+              ]
+            }
+          },
+          "required": [
+            "kind",
+            "media_type",
+            "data"
+          ],
+          "type": "object"
+        },
+        "type": {
+          "const": "image"
+        }
+      },
+      "required": [
+        "type",
+        "source"
+      ],
+      "type": "object"
+    },
+    "Message": {
+      "description": "Wire message; optional fields are omitted when absent.",
+      "properties": {
+        "anthropic_blocks": {
+          "items": true,
+          "type": [
+            "array",
+            "null"
+          ]
+        },
+        "content": {
+          "items": {
+            "$ref": "#/$defs/ContentPart"
+          },
+          "type": "array"
+        },
+        "name": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "role": {
+          "$ref": "#/$defs/Role"
+        },
+        "tool_call_id": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tool_calls": {
+          "items": {
+            "$ref": "#/$defs/ToolCall"
+          },
+          "type": "array"
+        }
+      },
+      "required": [
+        "role",
+        "content",
+        "tool_calls"
+      ],
+      "type": "object"
+    },
+    "ProfileOverrides": {
+      "additionalProperties": false,
+      "description": "Allowed profile overrides when spawning a subagent.",
+      "properties": {
+        "model": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "system_prompt": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "tools": {
+          "items": {
+            "type": "string"
+          },
+          "type": [
+            "array",
+            "null"
+          ]
+        }
+      },
+      "type": "object"
+    },
+    "ProviderConfig": {
+      "description": "Provider registration. Secrets never appear in `Debug`, profiles, events, or errors.",
+      "properties": {
+        "api_key": {
+          "type": "string"
+        },
+        "base_url": {
+          "type": [
+            "string",
+            "null"
+          ]
+        },
+        "headers": {
+          "additionalProperties": {
+            "type": "string"
+          },
+          "type": "object"
+        },
+        "id": {
+          "type": "string"
+        },
+        "kind": {
+          "$ref": "#/$defs/ProviderKind"
+        },
+        "preserve_thinking": {
+          "type": [
+            "boolean",
+            "null"
+          ]
+        }
+      },
+      "required": [
+        "id",
+        "kind",
+        "api_key"
+      ],
+      "type": "object"
+    },
+    "ProviderError": {
+      "additionalProperties": false,
+      "properties": {
+        "code": {
+          "const": "provider_error"
+        },
+        "message": {
+          "type": "string"
+        },
+        "network": {
+          "type": "boolean"
+        },
+        "retry_after_ms": {
+          "minimum": 0,
+          "type": "integer"
+        },
+        "status": {
+          "maximum": 65535,
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "code",
+        "message"
+      ],
+      "type": "object"
+    },
+    "ProviderKind": {
+      "description": "Built-in provider kinds (frozen decision #8).",
+      "enum": [
+        "openai-compatible",
+        "anthropic"
+      ],
+      "type": "string"
+    },
+    "RetryConfig": {
+      "description": "Retry policy configuration; `max_retries = 0` disables retries.",
+      "properties": {
+        "base_delay_ms": {
+          "default": 250,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_delay_ms": {
+          "default": 8000,
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "max_retries": {
+          "default": 3,
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "type": "object"
+    },
+    "Role": {
+      "description": "Message role.",
+      "enum": [
+        "system",
+        "user",
+        "assistant",
+        "tool"
+      ],
+      "type": "string"
+    },
+    "SessionConfig": {
+      "description": "Session creation input. `initial_messages` imports a complete history.",
+      "properties": {
+        "initial_messages": {
+          "items": {
+            "$ref": "#/$defs/Message"
+          },
+          "type": "array"
+        },
+        "profile": {
+          "$ref": "#/$defs/AgentProfile"
+        }
+      },
+      "required": [
+        "profile"
+      ],
+      "type": "object"
+    },
+    "SpawnArgs": {
+      "additionalProperties": false,
+      "description": "Built-in `axiom_spawn_subagent` arguments.",
+      "properties": {
+        "profile_overrides": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ProfileOverrides"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
+        "task": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "task"
+      ],
+      "type": "object"
+    },
+    "StreamChunk": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "delta": {
+              "type": "string"
+            },
+            "type": {
+              "const": "text_delta"
+            }
+          },
+          "required": [
+            "type",
+            "delta"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "delta": {
+              "type": "string"
+            },
+            "type": {
+              "const": "reasoning_delta"
+            }
+          },
+          "required": [
+            "type",
+            "delta"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "arguments_delta": {
+              "type": "string"
+            },
+            "id": {
+              "type": "string"
+            },
+            "index": {
+              "maximum": 4294967295,
+              "minimum": 0,
+              "type": "integer"
+            },
+            "name": {
+              "type": "string"
+            },
+            "type": {
+              "const": "tool_call_delta"
+            }
+          },
+          "required": [
+            "type",
+            "index",
+            "arguments_delta"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "type": {
+              "const": "usage"
+            },
+            "usage": {
+              "$ref": "#/$defs/Usage"
+            }
+          },
+          "required": [
+            "type",
+            "usage"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "reason": {
+              "enum": [
+                "stop",
+                "tool_calls",
+                "length",
+                "other"
+              ]
+            },
+            "type": {
+              "const": "finish"
+            }
+          },
+          "required": [
+            "type",
+            "reason"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolCall": {
+      "description": "A model-requested tool call. `arguments` is always a JSON object.",
+      "properties": {
+        "arguments": true,
+        "id": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "id",
+        "name",
+        "arguments"
+      ],
+      "type": "object"
+    },
+    "ToolOutput": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "is_error": {
+              "const": false
+            },
+            "result": {}
+          },
+          "required": [
+            "is_error",
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/AxiomError"
+            },
+            "is_error": {
+              "const": true
+            }
+          },
+          "required": [
+            "is_error",
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "ToolSpec": {
+      "description": "Tool declaration: name, description, and object JSON Schema for arguments.",
+      "properties": {
+        "description": {
+          "type": "string"
+        },
+        "name": {
+          "type": "string"
+        },
+        "parameters": true
+      },
+      "required": [
+        "name",
+        "description",
+        "parameters"
+      ],
+      "type": "object"
+    },
+    "TurnInput": {
+      "description": "One user turn input. Images are appended after the text part by the runtime.",
+      "properties": {
+        "images": {
+          "items": {
+            "$ref": "#/$defs/ImagePart"
+          },
+          "type": "array"
+        },
+        "text": {
+          "type": "string"
+        }
+      },
+      "required": [
+        "text"
+      ],
+      "type": "object"
+    },
+    "TurnPolicy": {
+      "description": "Policy for a turn submitted while another turn is active.",
+      "enum": [
+        "reject",
+        "fifo"
+      ],
+      "type": "string"
+    },
+    "Usage": {
+      "description": "Token usage; non-negative cumulative totals.",
+      "properties": {
+        "input_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        },
+        "output_tokens": {
+          "format": "uint64",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "input_tokens",
+        "output_tokens"
+      ],
+      "type": "object"
+    }
+  },
+  "$schema": "https://json-schema.org/draft/2020-12/schema",
+  "description": "Runtime configuration.",
+  "properties": {
+    "diagnostics": {
+      "default": false,
+      "type": "boolean"
+    },
+    "event_capacity": {
+      "default": 4096,
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "max_concurrent_subagents": {
+      "default": 4,
+      "format": "uint",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "max_subagent_depth": {
+      "default": 3,
+      "format": "uint32",
+      "minimum": 0,
+      "type": "integer"
+    },
+    "providers": {
+      "default": [],
+      "items": {
+        "$ref": "#/$defs/ProviderConfig"
+      },
+      "type": "array"
+    },
+    "retry": {
+      "$ref": "#/$defs/RetryConfig",
+      "default": {
+        "base_delay_ms": 250,
+        "max_delay_ms": 8000,
+        "max_retries": 3
+      }
+    },
+    "worker_threads": {
+      "format": "uint",
+      "minimum": 0,
+      "type": [
+        "integer",
+        "null"
+      ]
+    }
+  },
+  "title": "RuntimeConfig",
+  "type": "object"
+}

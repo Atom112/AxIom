@@ -17,11 +17,12 @@ pub enum ErrorCode {
     Cancelled,
     Internal,
     AbiMismatch,
+    PermissionDenied,
 }
 
 impl ErrorCode {
     /// Every v1 error code in numeric order.
-    pub const ALL: [ErrorCode; 8] = [
+    pub const ALL: [ErrorCode; 9] = [
         ErrorCode::InvalidArgument,
         ErrorCode::InvalidState,
         ErrorCode::NotFound,
@@ -30,6 +31,7 @@ impl ErrorCode {
         ErrorCode::Cancelled,
         ErrorCode::Internal,
         ErrorCode::AbiMismatch,
+        ErrorCode::PermissionDenied,
     ];
 
     /// Wire-code spelling (`snake_case`).
@@ -43,6 +45,7 @@ impl ErrorCode {
             ErrorCode::Cancelled => "cancelled",
             ErrorCode::Internal => "internal",
             ErrorCode::AbiMismatch => "abi_mismatch",
+            ErrorCode::PermissionDenied => "permission_denied",
         }
     }
 
@@ -57,6 +60,7 @@ impl ErrorCode {
             ErrorCode::Cancelled => -6,
             ErrorCode::Internal => -7,
             ErrorCode::AbiMismatch => -8,
+            ErrorCode::PermissionDenied => -9,
         }
     }
 
@@ -71,6 +75,7 @@ impl ErrorCode {
             -6 => Some(ErrorCode::Cancelled),
             -7 => Some(ErrorCode::Internal),
             -8 => Some(ErrorCode::AbiMismatch),
+            -9 => Some(ErrorCode::PermissionDenied),
             _ => None,
         }
     }
@@ -132,6 +137,10 @@ impl AxiomError {
 
     pub fn abi_mismatch(message: impl Into<String>) -> Self {
         Self::new(ErrorCode::AbiMismatch, message)
+    }
+
+    pub fn permission_denied(message: impl Into<String>) -> Self {
+        Self::new(ErrorCode::PermissionDenied, message)
     }
 
     /// Stable ABI integer for this error's code.
@@ -337,6 +346,7 @@ mod tests {
             (ErrorCode::Cancelled, -6, "cancelled"),
             (ErrorCode::Internal, -7, "internal"),
             (ErrorCode::AbiMismatch, -8, "abi_mismatch"),
+            (ErrorCode::PermissionDenied, -9, "permission_denied"),
         ];
         for (code, numeric, text) in pairs {
             assert_eq!(code.to_i32(), numeric);
@@ -345,7 +355,7 @@ mod tests {
             assert_eq!(ErrorCode::from_code(text), Some(code));
         }
         assert_eq!(ErrorCode::from_i32(0), None);
-        assert_eq!(ErrorCode::from_i32(-9), None);
+        assert_eq!(ErrorCode::from_i32(-10), None);
         assert_eq!(ErrorCode::from_i32(42), None);
         assert_eq!(ErrorCode::from_code("ok"), None);
         assert_eq!(ErrorCode::from_code("unknown"), None);

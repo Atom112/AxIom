@@ -72,6 +72,22 @@ Those concerns stay in the host application or integrate through tools, prompts,
 | Anthropic | Messages (`/messages`) | Streaming text, thinking blocks with optional signed preservation, tool use/results, usage |
 | Custom | Rust `Provider` trait or host provider bridge | In-process providers or host-driven streaming across language boundaries |
 
+Providers beyond the two built-ins are out of scope for this release: custom protocols use the host
+provider bridge or the Rust `Provider` trait. See
+[Writing a host provider bridge for another protocol](docs/providers.md#writing-a-host-provider-bridge-for-another-protocol)
+for the host-side recipe.
+
+## Supply chain and stability
+
+CI gates every change on `cargo audit` (RustSec advisories), `cargo deny`
+(licenses and duplicate-dependency posture), clippy, and the full
+cross-language contract parity suite (Rust, Node, C++ over shared vectors).
+Wire compatibility is versioned: `schema_version` (events/config) and
+`abi_version` (C ABI) evolve additively unless explicitly bumped; error codes
+are add-only. See the [C ABI contract](crates/axiom-capi/ABI.md) and
+[CHANGELOG.md](CHANGELOG.md) for the compatibility rules and history.
+Vulnerability reporting: [SECURITY.md](SECURITY.md).
+
 ## Embedding surfaces
 
 | Surface | Entry point | Best for |
@@ -86,7 +102,7 @@ Those concerns stay in the host application or integrate through tools, prompts,
 ## Getting started
 
 Prebuilt SDK archives with C/C++ headers, platform libraries, and CMake configuration are available on
-the [Releases](https://github.com/Atom112/AxIom/releases) page.
+the [Releases](https://github.com/axiom-native/AxIom/releases) page.
 
 C++ hosts can consume the SDK through CMake:
 
@@ -95,6 +111,23 @@ find_package(AxIom CONFIG REQUIRED) # add COMPONENTS Qt to link AxIom::qt
 add_executable(my_agent main.cpp)
 target_link_libraries(my_agent PRIVATE AxIom::cpp)
 ```
+
+Rust hosts add the runtime crate directly (MSRV: Rust 1.85, edition 2024):
+
+```sh
+cargo add axiom-agent-runtime
+```
+
+Node / Electron hosts install the binding package (platform binaries arrive
+as `optionalDependencies`; Electron loads the addon only in the main
+process):
+
+```sh
+npm install axiom-agent-node
+```
+
+See [Node bindings README](bindings/axiom-napi/README.md) for the platform
+package layout and the Electron sandbox rules.
 
 From there, construct a runtime in the backend, register providers and tools, create a session, submit a
 turn, and consume the session's event stream. The [embedding guide](docs/embedding.md) covers complete
@@ -110,10 +143,11 @@ bridges, child streams, and shutdown ordering.
 - [Sessions and events](docs/sessions-and-events.md) — session configuration, turn execution, event contract, and backpressure
 - [Tools and extensions](docs/tools-and-extensions.md) — tool registry, host backfill, extensions, and subagents
 - [Observability](docs/observability.md) — tracing spans, log records, and OTel mapping
-- [Configuration schema](schema/config.v1.json) — runtime, provider, session, and profile configuration
-- [Event schema](schema/events.v1.json) — wire event envelope and payload definitions
+- [Configuration schema](schema/config.v2.json) — runtime, provider, session, and profile configuration (frozen v1 files remain packaged for reference)
+- [Event schema](schema/events.v2.json) — wire event envelope and payload definitions
 - [C ABI contract](crates/axiom-capi/ABI.md) — stable cross-language boundary and versioning rules
 - [Examples](examples/) — Electron, Tauri, and Qt host applications
+- [Changelog](CHANGELOG.md) — release history and compatibility notes
 
 ## License
 

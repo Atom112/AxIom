@@ -10,3 +10,5 @@ Hand-built, account-free SSE samples following the public streaming protocol exa
   `anthropic_unclosed.sse`, `anthropic_no_stop_reason.sse`) exercise protocol failures.
 
 All IDs, tokens, signatures, and content are synthetic.
+- `openai_image_input.sse`, `anthropic_image_input.sse`: constructed responses for
+  requests containing user image parts (synthetic base64 image bytes, unique content).

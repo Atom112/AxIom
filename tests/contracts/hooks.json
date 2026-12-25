@@ -1,0 +1,576 @@
+{
+  "runtime": {},
+  "session": {
+    "profile": {
+      "provider_id": "script",
+      "model": "fixture",
+      "tools": [
+        "echo"
+      ]
+    }
+  },
+  "input": {
+    "text": "go"
+  },
+  "hooks": [
+    {
+      "kind": "prompt_source"
+    },
+    {
+      "kind": "on_tool_call"
+    }
+  ],
+  "tools": [
+    {
+      "name": "echo",
+      "description": "Echo the provided text",
+      "parameters": {
+        "type": "object",
+        "properties": {
+          "text": {
+            "type": "string"
+          }
+        },
+        "required": [
+          "text"
+        ],
+        "additionalProperties": false
+      }
+    }
+  ],
+  "steps": [
+    {
+      "on": {
+        "session": "root",
+        "type": "hook.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "hook_respond",
+          "value": {
+            "result": {
+              "fragments": [
+                {
+                  "role": "system",
+                  "content": [
+                    {
+                      "type": "text",
+                      "text": "HOST-SYS"
+                    }
+                  ],
+                  "tool_calls": []
+                }
+              ]
+            }
+          }
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 0,
+            "id": "call_1",
+            "name": "echo",
+            "arguments_delta": "{\"text\":\"orig\"}"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 2,
+              "output_tokens": 1
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "tool_calls"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "hook.request",
+        "occurrence": 2
+      },
+      "actions": [
+        {
+          "op": "hook_respond",
+          "value": {
+            "result": {
+              "arguments": {
+                "text": "rewritten"
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "tool.invocation_requested",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "resolve",
+          "value": {
+            "is_error": false,
+            "result": "ran"
+          }
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 2
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "text_delta",
+            "delta": "done"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 3,
+              "output_tokens": 1
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "stop"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    }
+  ],
+  "expected_events": {
+    "root": [
+      {
+        "data": {
+          "profile": {
+            "max_iterations": 16,
+            "model": "fixture",
+            "params": {},
+            "provider_id": "script",
+            "system_prompt": "",
+            "tool_concurrency": 1,
+            "tools": [
+              "echo"
+            ],
+            "turn_policy": "reject"
+          },
+          "session_id": 1
+        },
+        "schema_version": 2,
+        "seq": 1,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": null,
+        "type": "session.created"
+      },
+      {
+        "data": {
+          "turn_id": 1
+        },
+        "schema_version": 2,
+        "seq": 2,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.started"
+      },
+      {
+        "data": {
+          "hook_id": 1,
+          "kind": "prompt_source",
+          "payload": {},
+          "request_id": 1
+        },
+        "schema_version": 2,
+        "seq": 3,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "hook.request"
+      },
+      {
+        "data": {
+          "iteration": 1,
+          "turn_id": 1
+        },
+        "schema_version": 2,
+        "seq": 4,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "HOST-SYS",
+                    "type": "text"
+                  }
+                ],
+                "role": "system",
+                "tool_calls": []
+              },
+              {
+                "content": [
+                  {
+                    "text": "go",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Echo the provided text",
+                "name": "echo",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 1
+        },
+        "schema_version": 2,
+        "seq": 5,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [],
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "arguments": {
+                  "text": "orig"
+                },
+                "id": "call_1",
+                "name": "echo"
+              }
+            ]
+          }
+        },
+        "schema_version": 2,
+        "seq": 6,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "hook_id": 2,
+          "kind": "on_tool_call",
+          "payload": {
+            "call": {
+              "arguments": {
+                "text": "orig"
+              },
+              "id": "call_1",
+              "name": "echo"
+            },
+            "invocation_id": 1,
+            "tool_call_id": "call_1"
+          },
+          "request_id": 2
+        },
+        "schema_version": 2,
+        "seq": 7,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "hook.request"
+      },
+      {
+        "data": {
+          "arguments": {
+            "text": "rewritten"
+          },
+          "invocation_id": 1,
+          "tool_call_id": "call_1",
+          "tool_name": "echo"
+        },
+        "schema_version": 2,
+        "seq": 8,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.invocation_requested"
+      },
+      {
+        "data": {
+          "invocation_id": 1,
+          "is_error": false,
+          "result": "ran",
+          "tool_call_id": "call_1"
+        },
+        "schema_version": 2,
+        "seq": 9,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.completed"
+      },
+      {
+        "data": {
+          "iteration": 2,
+          "turn_id": 1
+        },
+        "schema_version": 2,
+        "seq": 10,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "HOST-SYS",
+                    "type": "text"
+                  }
+                ],
+                "role": "system",
+                "tool_calls": []
+              },
+              {
+                "content": [
+                  {
+                    "text": "go",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              },
+              {
+                "content": [],
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "arguments": {
+                      "text": "orig"
+                    },
+                    "id": "call_1",
+                    "name": "echo"
+                  }
+                ]
+              },
+              {
+                "content": [
+                  {
+                    "text": "{\"is_error\":false,\"result\":\"ran\"}",
+                    "type": "text"
+                  }
+                ],
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Echo the provided text",
+                "name": "echo",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 2
+        },
+        "schema_version": 2,
+        "seq": 11,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "delta": "done"
+        },
+        "schema_version": 2,
+        "seq": 12,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "text.delta"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "done",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          }
+        },
+        "schema_version": 2,
+        "seq": 13,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "final_message": {
+            "content": [
+              {
+                "text": "done",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          },
+          "reason": "complete",
+          "usage": {
+            "input_tokens": 5,
+            "output_tokens": 2
+          }
+        },
+        "schema_version": 2,
+        "seq": 14,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.completed"
+      }
+    ]
+  },
+  "expected_messages": {
+    "root": [
+      {
+        "content": [
+          {
+            "text": "go",
+            "type": "text"
+          }
+        ],
+        "role": "user",
+        "tool_calls": []
+      },
+      {
+        "content": [],
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "arguments": {
+              "text": "orig"
+            },
+            "id": "call_1",
+            "name": "echo"
+          }
+        ]
+      },
+      {
+        "content": [
+          {
+            "text": "{\"is_error\":false,\"result\":\"ran\"}",
+            "type": "text"
+          }
+        ],
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "tool_calls": []
+      },
+      {
+        "content": [
+          {
+            "text": "done",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "tool_calls": []
+      }
+    ]
+  }
+}

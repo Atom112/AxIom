@@ -24,12 +24,12 @@ impl MemorySessionStore {
             .remove(&id);
     }
 
-    pub(crate) fn snapshot(&self, id: SessionId) -> Option<Vec<Message>> {
+    /// Inserts or replaces the committed history for `id` without awaiting.
+    pub(crate) fn put_sync(&self, id: SessionId, messages: Vec<Message>) {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())
-            .get(&id)
-            .cloned()
+            .insert(id, messages);
     }
 }
 
@@ -44,11 +44,7 @@ impl SessionStore for MemorySessionStore {
             .ok_or_else(|| AxiomError::not_found("session not found in store"))
     }
 
-    async fn append(
-        &self,
-        id: SessionId,
-        msgs: &[Message],
-    ) -> std::result::Result<(), AxiomError> {
+    async fn append(&self, id: SessionId, msgs: &[Message]) -> std::result::Result<(), AxiomError> {
         self.sessions
             .lock()
             .unwrap_or_else(|e| e.into_inner())

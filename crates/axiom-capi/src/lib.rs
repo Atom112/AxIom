@@ -4,6 +4,11 @@
 //! with the paired free function; handles are opaque; every entry point catches panics and writes
 //! the thread-local last error.
 
+// The extern "C" entry points take raw pointers on purpose: they are the C ABI boundary. Safety is
+// a per-entry contract documented in ABI.md (callers own handle lifetimes and output pointers);
+// each wrapper validates NULL and defers to the runtime instead of relying on Rust `unsafe` rules.
+#![allow(clippy::not_unsafe_ptr_arg_deref)]
+
 mod errors;
 mod handles;
 mod json;
@@ -16,9 +21,11 @@ use std::ptr;
 use std::sync::atomic::Ordering;
 use std::time::Duration;
 
+use axiom_core::event::Event;
 use axiom_core::{
-    AxiomError, BridgeConfig, ErrorCode, InvocationId, ProviderError, RequestId, Result,
-    RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
+    ActionConfig, AgentProfile, AxiomError, BridgeConfig, HookConfig, HookId, HookRequestId,
+    HookResponse, InvocationId, Message, ProviderError, RequestId, Result, RuntimeConfig,
+    SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use axiom_runtime::Runtime;
 
@@ -45,6 +52,8 @@ pub const AXIOM_ERROR_CANCELLED: i32 = -6;
 pub const AXIOM_ERROR_INTERNAL: i32 = -7;
 /// Error code: ABI mismatch.
 pub const AXIOM_ERROR_ABI_MISMATCH: i32 = -8;
+/// Error code: permission denied.
+pub const AXIOM_ERROR_PERMISSION_DENIED: i32 = -9;
 
 const ABI_VERSION: u32 = 1;
 const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
@@ -52,10 +61,7 @@ const VERSION: &str = concat!(env!("CARGO_PKG_VERSION"), "\0");
 /// Returns the ABI version (`1`). Never panics; returns 0 on an unexpected failure.
 #[unsafe(no_mangle)]
 pub extern "C" fn axiom_abi_version() -> u32 {
-    match std::panic::catch_unwind(|| ABI_VERSION) {
-        Ok(v) => v,
-        Err(_) => 0,
-    }
+    std::panic::catch_unwind(|| ABI_VERSION).unwrap_or_default()
 }
 
 /// Returns the static semver string. Borrowed; do not free.
@@ -143,6 +149,42 @@ pub extern "C" fn axiom_session_delete(runtime: *mut axiom_runtime_t, session_id
     })
 }
 
+/// Restores a session with a preserved ID and inline committed history (default memory store).
+///
+/// `restore_json` is `{"session_id": u64, "profile": AgentProfile, "messages": [Message]}`.
+/// Uses `Runtime::import_session`; custom stores are rejected with `invalid_state`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_restore(
+    runtime: *mut axiom_runtime_t,
+    restore_json: *const c_char,
+    out_session_id: *mut u64,
+) -> i32 {
+    if !out_session_id.is_null() {
+        unsafe { *out_session_id = 0 };
+    }
+    #[derive(serde::Deserialize)]
+    struct RestoreSessionJson {
+        session_id: u64,
+        profile: AgentProfile,
+        messages: Vec<Message>,
+    }
+    catch_code(|| {
+        if out_session_id.is_null() {
+            return Err(AxiomError::invalid_argument("out_session_id is null"));
+        }
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(restore_json, "restore_json")?;
+        let restore: RestoreSessionJson = parse_json(text, "session restore")?;
+        let id = SessionId::new(restore.session_id)?;
+        let id = handle
+            .runtime
+            .import_session(id, restore.profile, restore.messages)?;
+        unsafe { *out_session_id = id.get() };
+        Ok(())
+    })
+}
+
 /// Lists session IDs as a JSON array string (free with `axiom_string_free`).
 #[unsafe(no_mangle)]
 pub extern "C" fn axiom_session_list(
@@ -162,6 +204,35 @@ pub extern "C" fn axiom_session_list(
         let json = to_json(&ids)?;
         let ptr = to_c_string(json)?;
         unsafe { *out_sessions_json = ptr };
+        Ok(())
+    })
+}
+
+/// Lists `{session_id, profile}` objects as a JSON array string (free with `axiom_string_free`).
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_list_info(
+    runtime: *mut axiom_runtime_t,
+    out_json: *mut *mut c_char,
+) -> i32 {
+    if !out_json.is_null() {
+        unsafe { *out_json = ptr::null_mut() };
+    }
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        if out_json.is_null() {
+            return Err(AxiomError::invalid_argument("out_json is null"));
+        }
+        let mut entries = Vec::new();
+        for (id, profile) in handle.runtime.list_session_infos() {
+            entries.push(serde_json::json!({
+                "session_id": id.get(),
+                "profile": profile,
+            }));
+        }
+        let json = to_json(&entries)?;
+        let ptr = to_c_string(json)?;
+        unsafe { *out_json = ptr };
         Ok(())
     })
 }
@@ -225,6 +296,49 @@ pub extern "C" fn axiom_session_cancel(
         let sid = SessionId::new(session_id)?;
         let tid = TurnId::new(turn_id)?;
         handle.runtime.session(sid)?.cancel(tid)
+    })
+}
+
+/// Cancels one active tool invocation without cancelling its turn.
+///
+/// Unknown, completed, or other-session invocations return `not_found`; a host invocation whose
+/// result was already submitted returns `invalid_state`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_cancel_invocation(
+    runtime: *mut axiom_runtime_t,
+    session_id: u64,
+    invocation_id: u64,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let sid = SessionId::new(session_id)?;
+        let iid = InvocationId::new(invocation_id)?;
+        handle.runtime.cancel_invocation(sid, iid)
+    })
+}
+
+/// Sets or clears the temporary session-level system context; `context = NULL` clears it.
+/// Effective from the next turn that starts and never persisted to history.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_session_set_context(
+    runtime: *mut axiom_runtime_t,
+    session_id: u64,
+    context: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        // SAFETY: the host passes a live handle created by `axiom_runtime_create` (or NULL) and
+        // serializes free against all calls on the same pointer.
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let sid = SessionId::new(session_id)?;
+        let session = handle.runtime.session(sid)?;
+        if context.is_null() {
+            session.set_context(None)
+        } else {
+            let text = cstr(context, "context")?;
+            session.set_context(Some(text.to_owned()))
+        }
     })
 }
 
@@ -299,7 +413,8 @@ pub extern "C" fn axiom_stream_poll(
         match batch {
             None => Ok(1),
             Some(events) => {
-                let json = to_json(&events)?;
+                let refs: Vec<&Event> = events.iter().map(|e| &**e).collect();
+                let json = to_json(&refs)?;
                 let ptr = to_c_string(json)?;
                 unsafe { *out_events_json = ptr };
                 Ok(0)
@@ -320,10 +435,7 @@ pub extern "C" fn axiom_stream_close(stream: *mut axiom_stream_t) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| {
         // SAFETY: created by `axiom_session_subscribe` and closed exactly once by the host.
         let boxed = unsafe { Box::from_raw(stream) };
-        let mut guard = boxed
-            .stream
-            .lock()
-            .unwrap_or_else(|e| e.into_inner());
+        let mut guard = boxed.stream.lock().unwrap_or_else(|e| e.into_inner());
         let event_stream = guard.take();
         drop(guard);
         drop(event_stream);
@@ -347,10 +459,7 @@ pub extern "C" fn axiom_tool_register(
 
 /// Unregisters a tool by UTF-8 name.
 #[unsafe(no_mangle)]
-pub extern "C" fn axiom_tool_unregister(
-    runtime: *mut axiom_runtime_t,
-    name: *const c_char,
-) -> i32 {
+pub extern "C" fn axiom_tool_unregister(runtime: *mut axiom_runtime_t, name: *const c_char) -> i32 {
     catch_code(|| {
         let handle = unsafe { runtime.as_ref() }
             .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
@@ -373,6 +482,115 @@ pub extern "C" fn axiom_tool_complete(
         let output: ToolOutput = parse_json(text, "ToolOutput")?;
         let id = InvocationId::new(invocation_id)?;
         handle.runtime.complete_tool(id, output)
+    })
+}
+
+/// Emits a `tool.progress` delta for an active tool invocation.
+///
+/// Empty or oversized deltas return `invalid_argument`; unknown or completed invocations return
+/// `not_found`; a full progress queue returns `invalid_state` with message
+/// `tool_progress_queue_full` (yield and resend the same delta).
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_tool_progress(
+    runtime: *mut axiom_runtime_t,
+    invocation_id: u64,
+    delta: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(delta, "delta")?;
+        let id = InvocationId::new(invocation_id)?;
+        handle.runtime.tool_progress(id, text)
+    })
+}
+
+/// Registers a host hook from a `HookConfig` JSON string.
+///
+/// Writes the new hook ID to `out_hook_id` (reset to `0` before validation). Phase 1 accepts
+/// `prompt_source` and `on_tool_call`; the other kinds fail with `invalid_argument`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_hook_register(
+    runtime: *mut axiom_runtime_t,
+    hook_config_json: *const c_char,
+    out_hook_id: *mut u64,
+) -> i32 {
+    if !out_hook_id.is_null() {
+        unsafe { *out_hook_id = 0 };
+    }
+    catch_code(|| {
+        if out_hook_id.is_null() {
+            return Err(AxiomError::invalid_argument("out_hook_id is null"));
+        }
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(hook_config_json, "hook_config_json")?;
+        let config: HookConfig = parse_json(text, "hook config")?;
+        let id = handle.runtime.register_host_hook(config)?;
+        unsafe { *out_hook_id = id.get() };
+        Ok(())
+    })
+}
+
+/// Unregisters a host hook by ID; future turn snapshots no longer include it.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_hook_unregister(runtime: *mut axiom_runtime_t, hook_id: u64) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let id = HookId::new(hook_id)?;
+        handle.runtime.unregister_host_hook(id)
+    })
+}
+
+/// Answers a pending `hook.request` from a `HookResponse` JSON string.
+///
+/// Structural validation happens before the request is consumed: an invalid response returns
+/// `invalid_argument` and leaves the request pending so the host may resend a corrected reply.
+/// Unknown, expired, cancelled, or duplicate IDs return `not_found`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_hook_respond(
+    runtime: *mut axiom_runtime_t,
+    request_id: u64,
+    response_json: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(response_json, "response_json")?;
+        let response: HookResponse = parse_json(text, "hook response")?;
+        let id = HookRequestId::new(request_id)?;
+        handle.runtime.hook_respond(id, response)
+    })
+}
+
+/// Atomically registers a host action from an `ActionConfig` JSON string: the host tool and its
+/// approval metadata.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_action_register(
+    runtime: *mut axiom_runtime_t,
+    action_json: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(action_json, "action_json")?;
+        let action: ActionConfig = parse_json(text, "action config")?;
+        handle.runtime.register_action(action)
+    })
+}
+
+/// Unregisters a host action by UTF-8 tool name and removes its host tool.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_action_unregister(
+    runtime: *mut axiom_runtime_t,
+    name: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let name = cstr(name, "name")?;
+        handle.runtime.unregister_action(name)
     })
 }
 
@@ -455,6 +673,3 @@ pub extern "C" fn axiom_string_free(ptr: *mut c_char) {
 pub extern "C" fn axiom_events_free(ptr: *mut c_char) {
     let _ = std::panic::catch_unwind(std::panic::AssertUnwindSafe(|| free_c_string(ptr)));
 }
-
-#[allow(dead_code)]
-fn _unused(_: ErrorCode) {}

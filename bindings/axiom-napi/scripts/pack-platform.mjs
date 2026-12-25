@@ -3,6 +3,7 @@ import { execFileSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { npmExecFileSync } from '../../../scripts/lib/npm.mjs';
 
 const here = path.dirname(fileURLToPath(import.meta.url));
 const pkgDir = path.resolve(here, '..');
@@ -38,10 +39,9 @@ for (const item of ['dist', 'README.md', 'LICENSE']) {
 }
 const mainManifest = { ...packageJson, optionalDependencies };
 fs.writeFileSync(path.join(mainDir, 'package.json'), JSON.stringify(mainManifest, null, 2) + '\n');
-const mainTarball = execFileSync('npm', ['pack', mainDir, '--pack-destination', packDir], {
+const mainTarball = npmExecFileSync(['pack', mainDir, '--pack-destination', packDir], {
   cwd: pkgDir,
   encoding: 'utf8',
-  shell: process.platform === 'win32',
 }).trim().split(/\r?\n/).pop();
 console.log(`packed ${mainTarball}`);
 
@@ -67,10 +67,9 @@ for (const entry of suffixes) {
   };
   fs.writeFileSync(path.join(dir, 'package.json'), JSON.stringify(manifest, null, 2) + '\n');
   if (hasBinary) {
-    const tarball = execFileSync('npm', ['pack', dir, '--pack-destination', packDir], {
+    const tarball = npmExecFileSync(['pack', dir, '--pack-destination', packDir], {
       cwd: pkgDir,
       encoding: 'utf8',
-      shell: process.platform === 'win32',
     }).trim().split(/\r?\n/).pop();
     console.log(`packed ${tarball}`);
   } else {

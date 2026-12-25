@@ -2,9 +2,9 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { AgentRuntime } = require('../dist/index.js');
+const { sleep, emitWithRetry } = require('./helpers.cjs');
 
 const TERMINALS = new Set(['turn.completed', 'turn.failed', 'turn.cancelled']);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function withTimeout(promise, ms, message) {
   return new Promise((resolve, reject) => {
@@ -13,24 +13,21 @@ function withTimeout(promise, ms, message) {
   });
 }
 
-async function emitWithRetry(runtime, requestId, chunk) {
-  for (;;) {
-    try {
-      await runtime.providerEmit(requestId, chunk);
-      return;
-    } catch (err) {
-      if (err && err.message === 'provider_queue_full') {
-        await sleep(1);
-        continue;
-      }
-      throw err;
-    }
-  }
-}
-
 async function runScenario(name, scenario) {
   const runtime = new AgentRuntime(scenario.runtime ?? {});
   await runtime.registerProviderBridge({ id: 'script' });
+  for (const hook of scenario.hooks ?? []) await runtime.registerHook(hook);
+  for (const action of scenario.actions ?? []) {
+    const tool = action.tool;
+    await runtime.registerAction({
+      name: tool.name,
+      description: tool.description,
+      parameters: tool.parameters,
+      title: action.title,
+      risk: action.risk,
+      execute: async () => null,
+    });
+  }
   for (const tool of scenario.tools ?? []) await runtime.registerHostTool(tool);
   const root = await runtime.createSession(scenario.session);
   const aliases = { root: { session: root, events: [] } };
@@ -72,6 +69,8 @@ async function runScenario(name, scenario) {
       else await runtime.providerComplete(data.request_id, value);
     } else if (op === 'resolve') {
       await runtime.completeTool(data.invocation_id, value);
+    } else if (op === 'hook_respond') {
+      await runtime.hookRespond(data.request_id, value);
     } else if (op === 'cancel') {
       const session = aliases[alias].session;
       const turnId = event.turn_id ?? data.turn_id;

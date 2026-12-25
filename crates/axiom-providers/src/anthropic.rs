@@ -1,13 +1,14 @@
 //! Anthropic Messages streaming provider.
 
 use std::collections::BTreeMap;
+use std::time::Duration;
 
 use async_stream::try_stream;
 use async_trait::async_trait;
 use axiom_core::config::{ProviderConfig, validate_provider_config};
 use axiom_core::{
-    AxiomError, ChatRequest, ChunkStream, FinishReason, Message, Provider, ProviderError, Role,
-    StreamChunk, ToolOutput, Usage,
+    AxiomError, ChatRequest, ChunkStream, ContentPart, FinishReason, ImageSource, Message,
+    Provider, ProviderError, Role, StreamChunk, ToolOutput, Usage,
 };
 use futures::StreamExt;
 use serde_json::{Map, Value, json};
@@ -34,12 +35,22 @@ pub struct Anthropic {
     headers: BTreeMap<String, String>,
     preserve_thinking: bool,
     client: reqwest::Client,
+    idle_timeout: Duration,
 }
 
 impl Anthropic {
     pub fn new(config: ProviderConfig) -> Result<Self, AxiomError> {
+        Self::with_idle_timeout(config, http::STREAM_IDLE_TIMEOUT)
+    }
+
+    /// Like [`Anthropic::new`] with an explicit inter-chunk idle timeout (tests).
+    pub fn with_idle_timeout(
+        config: ProviderConfig,
+        idle_timeout: Duration,
+    ) -> Result<Self, AxiomError> {
         validate_provider_config(&config)?;
-        let base_url = http::resolve_base_url(config.base_url.as_deref(), http::ANTHROPIC_DEFAULT_BASE);
+        let base_url =
+            http::resolve_base_url(config.base_url.as_deref(), http::ANTHROPIC_DEFAULT_BASE);
         let client = http::build_client()?;
         Ok(Self {
             id: config.id,
@@ -48,6 +59,7 @@ impl Anthropic {
             headers: config.headers,
             preserve_thinking: config.preserve_thinking.unwrap_or(false),
             client,
+            idle_timeout,
         })
     }
 
@@ -69,7 +81,30 @@ impl Anthropic {
                     }
                 }
                 Role::User => {
-                    let blocks = vec![json!({ "type": "text", "text": msg.text() })];
+                    let blocks = if msg.has_image() {
+                        msg.content
+                            .iter()
+                            .map(|part| match part {
+                                ContentPart::Text { text } => {
+                                    json!({ "type": "text", "text": text })
+                                }
+                                ContentPart::Image { source, .. } => {
+                                    // `detail` is a rendering hint with no Anthropic equivalent.
+                                    let ImageSource::Base64 { media_type, data } = source;
+                                    json!({
+                                        "type": "image",
+                                        "source": {
+                                            "type": "base64",
+                                            "media_type": media_type,
+                                            "data": data
+                                        }
+                                    })
+                                }
+                            })
+                            .collect()
+                    } else {
+                        vec![json!({ "type": "text", "text": msg.text() })]
+                    };
                     push_blocks(&mut messages, "user", blocks);
                 }
                 Role::Assistant => {
@@ -153,11 +188,9 @@ fn rebuild_assistant_blocks(msg: &Message) -> Vec<Value> {
 fn push_blocks(messages: &mut Vec<Value>, role: &str, blocks: Vec<Value>) {
     if let Some(last) = messages.last_mut() {
         let same_role = last.get("role").and_then(Value::as_str) == Some(role);
-        if same_role {
-            if let Some(content) = last.get_mut("content").and_then(Value::as_array_mut) {
-                content.extend(blocks);
-                return;
-            }
+        if same_role && let Some(content) = last.get_mut("content").and_then(Value::as_array_mut) {
+            content.extend(blocks);
+            return;
         }
     }
     messages.push(json!({ "role": role, "content": blocks }));
@@ -173,10 +206,21 @@ fn map_stop_reason(reason: &str) -> FinishReason {
 }
 
 enum BlockState {
-    Text { text: String },
-    Thinking { thinking: String, signature: Option<String> },
-    ToolUse { id: String, name: String, partial_json: String },
-    Redacted { original: Value },
+    Text {
+        text: String,
+    },
+    Thinking {
+        thinking: String,
+        signature: Option<String>,
+    },
+    ToolUse {
+        id: String,
+        name: String,
+        partial_json: String,
+    },
+    Redacted {
+        original: Value,
+    },
     Other,
 }
 
@@ -242,7 +286,9 @@ impl AnthropicState {
                 let block = value
                     .get("content_block")
                     .and_then(Value::as_object)
-                    .ok_or_else(|| ProviderError::new("content_block_start missing content_block"))?;
+                    .ok_or_else(|| {
+                        ProviderError::new("content_block_start missing content_block")
+                    })?;
                 let kind = block
                     .get("type")
                     .and_then(Value::as_str)
@@ -258,7 +304,9 @@ impl AnthropicState {
                             .unwrap_or("")
                             .to_owned();
                         if !text.is_empty() {
-                            out.push(StreamChunk::TextDelta { delta: text.clone() });
+                            out.push(StreamChunk::TextDelta {
+                                delta: text.clone(),
+                            });
                         }
                         BlockState::Text { text }
                     }
@@ -360,13 +408,14 @@ impl AnthropicState {
                         }
                     }
                     ("signature_delta", BlockState::Thinking { signature, .. }) => {
-                        let piece = delta
-                            .get("signature")
-                            .and_then(Value::as_str)
-                            .ok_or_else(|| ProviderError::new("signature_delta missing signature"))?;
-                        signature
-                            .get_or_insert_with(String::new)
-                            .push_str(piece);
+                        let piece =
+                            delta
+                                .get("signature")
+                                .and_then(Value::as_str)
+                                .ok_or_else(|| {
+                                    ProviderError::new("signature_delta missing signature")
+                                })?;
+                        signature.get_or_insert_with(String::new).push_str(piece);
                     }
                     ("input_json_delta", BlockState::ToolUse { partial_json, .. }) => {
                         let piece = delta
@@ -402,15 +451,14 @@ impl AnthropicState {
                 block.closed = true;
             }
             "message_delta" => {
-                if let Some(delta) = value.get("delta").and_then(Value::as_object) {
-                    if let Some(reason) = delta.get("stop_reason") {
-                        if !reason.is_null() {
-                            let reason = reason.as_str().ok_or_else(|| {
-                                ProviderError::new("stop_reason must be a string")
-                            })?;
-                            self.stop_reason = Some(map_stop_reason(reason));
-                        }
-                    }
+                if let Some(delta) = value.get("delta").and_then(Value::as_object)
+                    && let Some(reason) = delta.get("stop_reason")
+                    && !reason.is_null()
+                {
+                    let reason = reason
+                        .as_str()
+                        .ok_or_else(|| ProviderError::new("stop_reason must be a string"))?;
+                    self.stop_reason = Some(map_stop_reason(reason));
                 }
                 if let Some(usage) = value.get("usage").and_then(Value::as_object) {
                     if let Some(v) = usage.get("input_tokens").and_then(Value::as_u64) {
@@ -426,7 +474,9 @@ impl AnthropicState {
                     return Err(ProviderError::new("message_stop without message_start"));
                 }
                 if self.blocks.values().any(|b| !b.closed) {
-                    return Err(ProviderError::new("unclosed content block before message_stop"));
+                    return Err(ProviderError::new(
+                        "unclosed content block before message_stop",
+                    ));
                 }
                 let reason = self
                     .stop_reason
@@ -545,6 +595,7 @@ impl Provider for Anthropic {
             return Err(http::status_error(status, response.headers()));
         }
         let preserve_thinking = self.preserve_thinking;
+        let idle_timeout = self.idle_timeout;
         let stream = try_stream! {
             let mut bytes_stream = response.bytes_stream();
             let mut decoder = SseDecoder::new();
@@ -554,9 +605,14 @@ impl Provider for Anthropic {
                 let next = tokio::select! {
                     biased;
                     _ = cancel.cancelled() => Some(Err(http::cancelled_error())),
-                    next = bytes_stream.next() => next.map(|item| {
-                        item.map_err(|_| ProviderError::network("stream read failed"))
-                    }),
+                    next = tokio::time::timeout(idle_timeout, bytes_stream.next()) => {
+                        match next {
+                            Err(_elapsed) => Some(Err(ProviderError::network("stream idle timeout"))),
+                            Ok(item) => item.map(|i| {
+                                i.map_err(|_| ProviderError::network("stream read failed"))
+                            }),
+                        }
+                    }
                 };
                 match next {
                     None => {

@@ -146,6 +146,12 @@ struct Runner {
             const uint64_t invocation_id = need_u64(data, "invocation_id");
             auto result = runtime.tool_complete(invocation_id, print_json(const_cast<cJSON*>(value)));
             if (!result.is_ok()) fail("tool_complete failed: " + result.error);
+        } else if (op == "hook_respond") {
+            if (!value) fail("hook_respond action missing value");
+            const uint64_t request_id = need_u64(data, "request_id");
+            auto result = runtime.hook_respond(
+                request_id, print_json(const_cast<cJSON*>(value)));
+            if (!result.is_ok()) fail("hook_respond failed: " + result.error);
         } else if (op == "cancel") {
             if (!envelope_session || !cJSON_IsNumber(envelope_session)) {
                 fail("cancel requires envelope session_id");
@@ -279,6 +285,24 @@ static void run_scenario(const fs::path& scenario_path, const fs::path& out_dir)
     runner.runtime = std::move(*rt_result);
     auto bridge = runner.runtime.provider_register_bridge("{\"id\":\"script\"}");
     if (!bridge.is_ok()) fail("register bridge failed: " + bridge.error);
+    const cJSON* hooks = obj(root, "hooks");
+    if (cJSON_IsArray(hooks)) {
+        const int n = cJSON_GetArraySize(hooks);
+        for (int i = 0; i < n; ++i) {
+            auto reg = runner.runtime.hook_register(
+                print_json(cJSON_GetArrayItem(hooks, i)));
+            if (!reg.is_ok()) fail("register hook failed: " + reg.error);
+        }
+    }
+    const cJSON* actions = obj(root, "actions");
+    if (cJSON_IsArray(actions)) {
+        const int n = cJSON_GetArraySize(actions);
+        for (int i = 0; i < n; ++i) {
+            auto reg = runner.runtime.action_register(
+                print_json(cJSON_GetArrayItem(actions, i)));
+            if (!reg.is_ok()) fail("register action failed: " + reg.error);
+        }
+    }
     const cJSON* tools = obj(root, "tools");
     if (cJSON_IsArray(tools)) {
         const int n = cJSON_GetArraySize(tools);

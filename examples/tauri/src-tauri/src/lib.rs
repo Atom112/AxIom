@@ -119,6 +119,20 @@ async fn drive_bridge(runtime: Runtime, data: ProviderRequestData) {
                     id,
                     StreamChunk::ToolCallDelta {
                         index: 0,
+                        id: Some("call_slow".into()),
+                        name: Some("slow".into()),
+                        arguments_delta: json!({}).to_string(),
+                    },
+                )
+                .await;
+                finish = "tool_calls";
+            }
+            3 => {
+                let _ = emit(
+                    &runtime,
+                    id,
+                    StreamChunk::ToolCallDelta {
+                        index: 0,
                         id: Some("call_spawn".into()),
                         name: Some("axiom_spawn_subagent".into()),
                         arguments_delta: json!({"task":"child task"}).to_string(),
@@ -146,7 +160,7 @@ async fn drive_bridge(runtime: Runtime, data: ProviderRequestData) {
     let _ = runtime.provider_complete(id, None);
 }
 
-fn spawn_bridge_dispatch(observer_rt: Runtime, batch: &[Event]) {
+fn spawn_bridge_dispatch(observer_rt: Runtime, batch: &[std::sync::Arc<Event>]) {
     for event in batch {
         if let EventKind::ProviderRequest(data) = &event.kind {
             let runtime = observer_rt.clone();
@@ -189,11 +203,22 @@ pub fn run() {
             }),
         })
         .expect("host tool");
+    runtime
+        .register_host_tool(ToolSpec {
+            name: "slow".into(),
+            description: "Frontend-controlled slow tool used to demo progress and cancellation".into(),
+            parameters: json!({
+                "type": "object",
+                "properties": {},
+                "additionalProperties": false
+            }),
+        })
+        .expect("slow host tool");
     runtime.register_tool(Arc::new(RustEchoTool)).expect("rust tool");
 
     let state = AgentState::new(runtime);
     let observer_rt = state.runtime().clone();
-    state.set_event_observer(Some(Arc::new(move |batch: &[Event]| {
+    state.set_event_observer(Some(Arc::new(move |batch: &[std::sync::Arc<Event>]| {
         spawn_bridge_dispatch(observer_rt.clone(), batch);
     })));
 
@@ -201,11 +226,18 @@ pub fn run() {
         .manage(state)
         .invoke_handler(tauri::generate_handler![
             axiom_tauri::axiom_create,
+            axiom_tauri::axiom_restore,
+            axiom_tauri::axiom_list_sessions,
             axiom_tauri::axiom_submit,
             axiom_tauri::axiom_subscribe,
             axiom_tauri::axiom_unsubscribe,
             axiom_tauri::axiom_cancel,
             axiom_tauri::axiom_complete_tool,
+            axiom_tauri::axiom_tool_progress,
+            axiom_tauri::axiom_cancel_invocation,
+            axiom_tauri::axiom_hook_register,
+            axiom_tauri::axiom_hook_unregister,
+            axiom_tauri::axiom_hook_respond,
             axiom_tauri::axiom_export_messages,
             axiom_tauri::axiom_delete,
             demo_is_smoke,
