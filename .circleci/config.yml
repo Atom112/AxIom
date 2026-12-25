@@ -30,6 +30,17 @@ commands:
             export HOMEBREW_NO_AUTO_UPDATE=1
             brew install cmake ninja
       - run:
+          name: Install Qt 6 (aqtinstall, clang_64)
+          command: |
+            if [ -d "$HOME/Qt/6.8.3" ]; then
+              echo "Qt restored from cache"
+              exit 0
+            fi
+            python3 -m pip install --quiet aqtinstall
+            python3 -m aqt install-qt mac arm64 6.8.3 --outputdir ~/Qt
+            echo 'export Qt6_DIR="$HOME/Qt/6.8.3/macos/lib/cmake/Qt6"' >> "$BASH_ENV"
+            echo 'export PATH="$HOME/Qt/6.8.3/macos/bin:$PATH"' >> "$BASH_ENV"
+      - run:
           name: Install cbindgen
           command: |
             source "$HOME/.cargo/env"
@@ -49,6 +60,10 @@ jobs:
           keys:
             - v1-macos-cargo-{{ checksum "Cargo.lock" }}
             - v1-macos-cargo-
+      - restore_cache:
+          name: Restore Qt 6.8.3 install
+          keys:
+            - v1-macos-qt-6.8.3
       - run:
           name: Format and lint
           command: |
@@ -92,6 +107,11 @@ jobs:
             npm --prefix bindings/axiom-napi ci
             npm --prefix bindings/axiom-napi run build
             npm --prefix bindings/axiom-napi test
+      - save_cache:
+          name: Save Qt 6.8.3 install
+          key: v1-macos-qt-6.8.3
+          paths:
+            - ~/Qt
       - save_cache:
           name: Save Cargo registry and target cache
           key: v1-macos-cargo-{{ checksum "Cargo.lock" }}-{{ epoch }}
