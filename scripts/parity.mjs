@@ -4,6 +4,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { validateSchema } from './lib/schema-lite.mjs';
+import { npmCommand } from './lib/npm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const contractsDir = path.join(root, 'tests/contracts');
@@ -11,8 +12,14 @@ const outRoot = path.join(root, 'build/sdk/parity');
 const languages = ['rust', 'node', 'cpp'];
 
 function run(cmd, args, opts = {}) {
-  // Bare 'npm' resolves to the .cmd shim on Windows without a shell; avoids
-  // Node DEP0190 (unescaped args concatenated into a shell string).
+  // npm routes through the node binary + npm-cli.js: bare 'npm' is not
+  // spawnable shell-less on GitHub Windows runners (npm is a .cmd shim,
+  // EINVAL post CVE-2024-27980) and shell:true is DEP0190. See lib/npm.mjs.
+  if (cmd === 'npm') {
+    const { cmd: exe, args: prefix } = npmCommand();
+    execFileSync(exe, [...prefix, ...args], { cwd: root, stdio: 'inherit', ...opts });
+    return;
+  }
   execFileSync(cmd, args, { cwd: root, stdio: 'inherit', ...opts });
 }
 

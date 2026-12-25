@@ -4,6 +4,7 @@ import { spawnSync } from 'node:child_process';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { npmCommand } from './lib/npm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 
@@ -18,9 +19,18 @@ if (argv.length === 0 || !anyLane) {
 }
 
 function run(cmd, args, { cwd = root, shell = false, env } = {}) {
+  // npm routes through the node binary + npm-cli.js (see lib/npm.mjs): bare
+  // 'npm' is not spawnable shell-less on GitHub Windows runners.
+  let exe = cmd;
+  let exeArgs = args;
+  if (cmd === 'npm') {
+    const resolved = npmCommand();
+    exe = resolved.cmd;
+    exeArgs = [...resolved.args, ...args];
+  }
   const label = `${cmd} ${args.join(' ')}`;
   console.log(`verify: ${label}`);
-  const res = spawnSync(cmd, args, { cwd, stdio: 'inherit', shell, env: env ?? process.env });
+  const res = spawnSync(exe, exeArgs, { cwd, stdio: 'inherit', shell, env: env ?? process.env });
   if (res.error) {
     console.error(`verify: failed to start: ${label}: ${res.error.message}`);
     process.exit(1);
