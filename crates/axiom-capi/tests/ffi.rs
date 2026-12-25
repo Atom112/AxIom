@@ -152,7 +152,6 @@ fn version_and_error_surface() {
         .unwrap()
         .to_owned();
     assert_eq!(version, env!("CARGO_PKG_VERSION"));
-    assert_eq!(version, "0.0.1");
 
     // Null runtime/config validation.
     let null_config = axiom_runtime_create(ptr::null());
