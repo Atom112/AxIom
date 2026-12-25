@@ -77,6 +77,17 @@ provider bridge or the Rust `Provider` trait. See
 [Writing a host provider bridge for another protocol](docs/providers.md#writing-a-host-provider-bridge-for-another-protocol)
 for the host-side recipe.
 
+## Supply chain and stability
+
+CI gates every change on `cargo audit` (RustSec advisories), `cargo deny`
+(licenses and duplicate-dependency posture), clippy, and the full
+cross-language contract parity suite (Rust, Node, C++ over shared vectors).
+Wire compatibility is versioned: `schema_version` (events/config) and
+`abi_version` (C ABI) evolve additively unless explicitly bumped; error codes
+are add-only. See the [C ABI contract](crates/axiom-capi/ABI.md) and
+[CHANGELOG.md](CHANGELOG.md) for the compatibility rules and history.
+Vulnerability reporting: [SECURITY.md](SECURITY.md).
+
 ## Embedding surfaces
 
 | Surface | Entry point | Best for |
@@ -101,6 +112,23 @@ add_executable(my_agent main.cpp)
 target_link_libraries(my_agent PRIVATE AxIom::cpp)
 ```
 
+Rust hosts add the runtime crate directly (MSRV: Rust 1.85, edition 2024):
+
+```sh
+cargo add axiom-agent-runtime
+```
+
+Node / Electron hosts install the binding package (platform binaries arrive
+as `optionalDependencies`; Electron loads the addon only in the main
+process):
+
+```sh
+npm install axiom-agent-node
+```
+
+See [Node bindings README](bindings/axiom-napi/README.md) for the platform
+package layout and the Electron sandbox rules.
+
 From there, construct a runtime in the backend, register providers and tools, create a session, submit a
 turn, and consume the session's event stream. The [embedding guide](docs/embedding.md) covers complete
 integration flows for C ABI/C++, Qt, Node/Electron, and Tauri v2, including tool backfill, provider
@@ -119,6 +147,7 @@ bridges, child streams, and shutdown ordering.
 - [Event schema](schema/events.v2.json) — wire event envelope and payload definitions
 - [C ABI contract](crates/axiom-capi/ABI.md) — stable cross-language boundary and versioning rules
 - [Examples](examples/) — Electron, Tauri, and Qt host applications
+- [Changelog](CHANGELOG.md) — release history and compatibility notes
 
 ## License
 

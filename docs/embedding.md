@@ -478,7 +478,7 @@ See [examples/electron/](../examples/electron/) and its [README](../examples/ele
 
 `crates/axiom-tauri` compiles without the optional `tauri` feature and introduces no WebView dependency.
 Enable `features = ["tauri"]` to build `AgentState` and the commands `axiom_create`, `axiom_restore`,
-`axiom_list_sessions`, `axiom_submit`, `axiom_subscribe`, `axiom_unsubscribe`, `axiom_cancel`,
+`axiom_list_sessions`, `axiom_submit`, `axiom_subscribe`, `axiom_unsubscribe`, `axiom_cancel`, `axiom_set_context`,
 `axiom_complete_tool`, `axiom_hook_register`, `axiom_hook_unregister`, `axiom_hook_respond`,
 `axiom_tool_progress`, `axiom_cancel_invocation`, `axiom_export_messages`, and
 `axiom_delete`. `axiom_hook_register`/`axiom_hook_unregister`/`axiom_hook_respond` are window-scoped:
