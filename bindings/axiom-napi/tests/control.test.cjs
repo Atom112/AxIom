@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { AgentRuntime } = require('../dist/index.js');
+const { sleep, emitWithRetry } = require('./helpers.cjs');
 
 const echoSchema = {
   name: 'echo',
@@ -22,26 +23,26 @@ function driveScript(rt, responseText) {
     const rid = event.data.request_id;
     void (async () => {
       if (requests === 1) {
-        await rt.providerEmit(rid, {
+        await emitWithRetry(rt, rid, {
           type: 'tool_call_delta',
           index: 0,
           id: 'call_1',
           name: 'echo',
           arguments_delta: JSON.stringify({ text: 'hi' }),
         });
-        await rt.providerEmit(rid, {
+        await emitWithRetry(rt, rid, {
           type: 'usage',
           usage: { input_tokens: 1, output_tokens: 1 },
         });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
         await rt.providerComplete(rid);
       } else {
-        await rt.providerEmit(rid, { type: 'text_delta', delta: responseText });
-        await rt.providerEmit(rid, {
+        await emitWithRetry(rt, rid, { type: 'text_delta', delta: responseText });
+        await emitWithRetry(rt, rid, {
           type: 'usage',
           usage: { input_tokens: 1, output_tokens: 1 },
         });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
         await rt.providerComplete(rid);
       }
     })();
@@ -232,12 +233,12 @@ test('setContext injects system context but export excludes it', async () => {
     requests += 1;
     const rid = event.data.request_id;
     void (async () => {
-      await rt.providerEmit(rid, { type: 'text_delta', delta: 'ok' });
-      await rt.providerEmit(rid, {
+      await emitWithRetry(rt, rid, { type: 'text_delta', delta: 'ok' });
+      await emitWithRetry(rt, rid, {
         type: 'usage',
         usage: { input_tokens: 1, output_tokens: 1 },
       });
-      await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+      await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
       await rt.providerComplete(rid);
     })();
   });
@@ -268,12 +269,12 @@ test('run resolves for the matching turn id', async () => {
     requests += 1;
     const rid = event.data.request_id;
     void (async () => {
-      await rt.providerEmit(rid, { type: 'text_delta', delta: `reply-${requests}` });
-      await rt.providerEmit(rid, {
+      await emitWithRetry(rt, rid, { type: 'text_delta', delta: `reply-${requests}` });
+      await emitWithRetry(rt, rid, {
         type: 'usage',
         usage: { input_tokens: 1, output_tokens: 1 },
       });
-      await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+      await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
       await rt.providerComplete(rid);
     })();
   });
@@ -344,9 +345,9 @@ test('controlled session pumps subagent child host actions', async () => {
   };
   let childRequests = 0;
   const emitText = async (rid, text) => {
-    await rt.providerEmit(rid, { type: 'text_delta', delta: text });
-    await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 1, output_tokens: 1 } });
-    await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+    await emitWithRetry(rt, rid, { type: 'text_delta', delta: text });
+    await emitWithRetry(rt, rid, { type: 'usage', usage: { input_tokens: 1, output_tokens: 1 } });
+    await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
     await rt.providerComplete(rid);
   };
   const handleChild = async (rid, sessionId) => {
@@ -354,15 +355,15 @@ test('controlled session pumps subagent child host actions', async () => {
     if (childRequests === 1) {
       const done = deferredFor(sessionId);
       toolDoneForSession.set(sessionId, done);
-      await rt.providerEmit(rid, {
+      await emitWithRetry(rt, rid, {
         type: 'tool_call_delta',
         index: 0,
         id: 'call_child_echo',
         name: 'echo-child',
         arguments_delta: JSON.stringify({ text: 'from-child' }),
       });
-      await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 1, output_tokens: 1 } });
-      await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+      await emitWithRetry(rt, rid, { type: 'usage', usage: { input_tokens: 1, output_tokens: 1 } });
+      await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
       await rt.providerComplete(rid);
       // Complete the child only after the host action answered.
       await done.promise;
@@ -378,18 +379,18 @@ test('controlled session pumps subagent child host actions', async () => {
           const request = event.data.request || {};
           const hasToolResult = (request.messages || []).some((m) => m.role === 'tool');
           if (!hasToolResult) {
-            await rt.providerEmit(rid, {
+            await emitWithRetry(rt, rid, {
               type: 'tool_call_delta',
               index: 0,
               id: 'call_spawn',
               name: 'axiom_spawn_subagent',
               arguments_delta: JSON.stringify({ task: 'do the child job' }),
             });
-            await rt.providerEmit(rid, {
+            await emitWithRetry(rt, rid, {
               type: 'usage',
               usage: { input_tokens: 2, output_tokens: 1 },
             });
-            await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+            await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
             await rt.providerComplete(rid);
           } else {
             await emitText(rid, 'root-done');
@@ -518,18 +519,18 @@ test('shared approval hook across multiple controlled sessions prompts once', as
     const lastRole = messages.length > 0 ? messages[messages.length - 1].role : '';
     void (async () => {
       if (lastRole === 'user') {
-        await rt.providerEmit(rid, {
+        await emitWithRetry(rt, rid, {
           type: 'tool_call_delta',
           index: 0,
           id: `call_${rid}`,
           name: 'echo',
           arguments_delta: JSON.stringify({ text: 'hi' }),
         });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
         await rt.providerComplete(rid);
       } else {
-        await rt.providerEmit(rid, { type: 'text_delta', delta: responseText });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await emitWithRetry(rt, rid, { type: 'text_delta', delta: responseText });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
         await rt.providerComplete(rid);
       }
     })();
@@ -600,18 +601,18 @@ test('shared approval hook across multiple controlled sessions prompts once', as
       const messages = event.data.request.messages || [];
       const lastRole = messages.length > 0 ? messages[messages.length - 1].role : '';
       if (lastRole === 'user') {
-        await rt.providerEmit(rid, {
+        await emitWithRetry(rt, rid, {
           type: 'tool_call_delta',
           index: 0,
           id: 'call_plain',
           name: 'echo',
           arguments_delta: JSON.stringify({ text: 'raw' }),
         });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
         await rt.providerComplete(rid);
       } else {
-        await rt.providerEmit(rid, { type: 'text_delta', delta: 'plain-done' });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await emitWithRetry(rt, rid, { type: 'text_delta', delta: 'plain-done' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
         await rt.providerComplete(rid);
       }
     } else if (event.type === 'tool.invocation_requested') {

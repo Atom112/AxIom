@@ -2,30 +2,15 @@
 const fs = require('node:fs');
 const path = require('node:path');
 const { AgentRuntime } = require('../dist/index.js');
+const { sleep, emitWithRetry } = require('./helpers.cjs');
 
 const TERMINALS = new Set(['turn.completed', 'turn.failed', 'turn.cancelled']);
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function withTimeout(promise, ms, message) {
   return new Promise((resolve, reject) => {
     const timer = setTimeout(() => reject(new Error(message)), ms);
     promise.then((value) => { clearTimeout(timer); resolve(value); }, (err) => { clearTimeout(timer); reject(err); });
   });
-}
-
-async function emitWithRetry(runtime, requestId, chunk) {
-  for (;;) {
-    try {
-      await runtime.providerEmit(requestId, chunk);
-      return;
-    } catch (err) {
-      if (err && err.message === 'provider_queue_full') {
-        await sleep(1);
-        continue;
-      }
-      throw err;
-    }
-  }
 }
 
 async function runScenario(name, scenario) {

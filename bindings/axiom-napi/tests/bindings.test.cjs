@@ -2,6 +2,7 @@
 const test = require('node:test');
 const assert = require('node:assert/strict');
 const { AgentRuntime } = require('../dist/index.js');
+const { sleep, emitWithRetry } = require('./helpers.cjs');
 
 test('package exports expose root and electron entry points', () => {
   const rootExport = require('axiom-agent-node');
@@ -11,7 +12,6 @@ test('package exports expose root and electron entry points', () => {
   assert.equal(typeof electronExport.createRendererApi, 'function');
 });
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 const TERMINALS = new Set(['turn.completed', 'turn.failed', 'turn.cancelled']);
 
 const echoSpec = {
@@ -44,16 +44,16 @@ test('bridge and manual host tool flow preserves events and history', async () =
       requests += 1;
       const rid = event.data.request_id;
       if (requests === 1) {
-        await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, id: 'call_1', name: 'echo', arguments_delta: '{"text":' });
-        await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, arguments_delta: '"AxIom"}' });
-        await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 3, output_tokens: 2 } });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await emitWithRetry(rt, rid, { type: 'tool_call_delta', index: 0, id: 'call_1', name: 'echo', arguments_delta: '{"text":' });
+        await emitWithRetry(rt, rid, { type: 'tool_call_delta', index: 0, arguments_delta: '"AxIom"}' });
+        await emitWithRetry(rt, rid, { type: 'usage', usage: { input_tokens: 3, output_tokens: 2 } });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
         await rt.providerComplete(rid);
         await assert.rejects(() => rt.providerComplete(rid), (e) => e.code === 'not_found');
       } else {
-        await rt.providerEmit(rid, { type: 'text_delta', delta: 'AxIom' });
-        await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 5, output_tokens: 1 } });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await emitWithRetry(rt, rid, { type: 'text_delta', delta: 'AxIom' });
+        await emitWithRetry(rt, rid, { type: 'usage', usage: { input_tokens: 5, output_tokens: 1 } });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
         await rt.providerComplete(rid);
       }
     } else if (event.type === 'tool.invocation_requested') {
@@ -101,9 +101,9 @@ test('restoreSession and listSessionInfos round-trip a session', async () => {
   for await (const event of session.events()) {
     if (event.type === 'provider.request') {
       const rid = event.data.request_id;
-      await rt.providerEmit(rid, { type: 'text_delta', delta: 'saved' });
-      await rt.providerEmit(rid, { type: 'usage', usage: { input_tokens: 2, output_tokens: 1 } });
-      await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+      await emitWithRetry(rt, rid, { type: 'text_delta', delta: 'saved' });
+      await emitWithRetry(rt, rid, { type: 'usage', usage: { input_tokens: 2, output_tokens: 1 } });
+      await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
       await rt.providerComplete(rid);
     } else if (event.type === 'turn.completed') {
       break;
@@ -178,16 +178,16 @@ test('registerTool dispatches async handlers once, converts results and failures
       requests += 1;
       const rid = event.data.request_id;
       if (requests === 1) {
-        await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, id: 'call_ok', name: 'js_ok', arguments_delta: '{"text":"handled"}' });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await emitWithRetry(rt, rid, { type: 'tool_call_delta', index: 0, id: 'call_ok', name: 'js_ok', arguments_delta: '{"text":"handled"}' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
         await rt.providerComplete(rid);
       } else if (requests === 2) {
-        await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, id: 'call_bad', name: 'js_bad', arguments_delta: '{}' });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await emitWithRetry(rt, rid, { type: 'tool_call_delta', index: 0, id: 'call_bad', name: 'js_bad', arguments_delta: '{}' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
         await rt.providerComplete(rid);
       } else {
-        await rt.providerEmit(rid, { type: 'text_delta', delta: 'done' });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await emitWithRetry(rt, rid, { type: 'text_delta', delta: 'done' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
         await rt.providerComplete(rid);
       }
     } else if (event.type === 'tool.completed') {
@@ -242,6 +242,9 @@ test('slow consumer backpressure preserves all events; early return releases cur
       requests += 1;
       const rid = event.data.request_id;
       emitTask = (async () => {
+        // This test intentionally observes backpressure: the provider queue
+        // (capacity 4) fills while the consumer sleeps, so emit calls go
+        // DIRECT (not through emitWithRetry) to surface queue-full errors.
         for (let i = 0; i < 12; i += 1) {
           const chunk = { type: 'text_delta', delta: `d${i}` };
           for (;;) {
@@ -299,8 +302,8 @@ test('cancel, late fill rejection, and shutdown wake an active iterator', async 
   for await (const event of session.events()) {
     if (event.type === 'provider.request') {
       const rid = event.data.request_id;
-      await rt.providerEmit(rid, { type: 'tool_call_delta', index: 0, id: 'call_1', name: 'echo', arguments_delta: '{"text":"x"}' });
-      await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+      await emitWithRetry(rt, rid, { type: 'tool_call_delta', index: 0, id: 'call_1', name: 'echo', arguments_delta: '{"text":"x"}' });
+      await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
       await rt.providerComplete(rid);
     } else if (event.type === 'tool.invocation_requested') {
       invocation = event.data.invocation_id;
@@ -403,21 +406,21 @@ test('tool progress and per-invocation cancel keep the turn running', async () =
       requests += 1;
       const rid = event.data.request_id;
       if (requests === 1) {
-        await rt.providerEmit(rid, {
+        await emitWithRetry(rt, rid, {
           type: 'tool_call_delta',
           index: 0,
           id: 'call_1',
           name: 'echo',
           arguments_delta: '{"text":"A"}',
         });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
         await rt.providerComplete(rid);
       } else {
         const toolMessage = event.data.request.messages.find((m) => m.role === 'tool');
         assert.ok(toolMessage);
         assert.match(toolMessage.content[0].text, /cancelled/);
-        await rt.providerEmit(rid, { type: 'text_delta', delta: 'done' });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await emitWithRetry(rt, rid, { type: 'text_delta', delta: 'done' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
         await rt.providerComplete(rid);
       }
     } else if (event.type === 'tool.invocation_requested') {
@@ -488,18 +491,18 @@ test('host hooks deliver hook.request and accept out-of-band responses', async (
       if (requests === 1) {
         const system = event.data.request.messages.find((m) => m.role === 'system');
         assert.equal(system.content[0].text, 'NODE-SYS');
-        await rt.providerEmit(rid, {
+        await emitWithRetry(rt, rid, {
           type: 'tool_call_delta',
           index: 0,
           id: 'call_1',
           name: 'echo',
           arguments_delta: JSON.stringify({ text: 'orig' }),
         });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'tool_calls' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'tool_calls' });
         await rt.providerComplete(rid);
       } else {
-        await rt.providerEmit(rid, { type: 'text_delta', delta: 'done' });
-        await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+        await emitWithRetry(rt, rid, { type: 'text_delta', delta: 'done' });
+        await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
         await rt.providerComplete(rid);
       }
     } else if (event.type === 'hook.request') {
@@ -592,8 +595,8 @@ test('image input passes through bridge, exports verbatim and uses schema_versio
       assert.deepEqual(messages[0].content, [{ type: 'text', text: 'init' }, initialImage]);
       assert.deepEqual(messages[2].content, [{ type: 'text', text: 'look' }, image]);
       const rid = event.data.request_id;
-      await rt.providerEmit(rid, { type: 'text_delta', delta: 'done' });
-      await rt.providerEmit(rid, { type: 'finish', reason: 'stop' });
+      await emitWithRetry(rt, rid, { type: 'text_delta', delta: 'done' });
+      await emitWithRetry(rt, rid, { type: 'finish', reason: 'stop' });
       await rt.providerComplete(rid);
     } else {
       assert.ok(!JSON.stringify(event).includes(sentinel), `image leaked into ${event.type}`);
