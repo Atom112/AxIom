@@ -144,13 +144,11 @@ jobs:
           keys:
             - v1-macos-qt-6.8.3
       - run:
-          name: Build Node bindings (arm64 native + x64 cross)
+          name: Build Node bindings
           command: |
             source "$HOME/.cargo/env"
-            rustup target add x86_64-apple-darwin
             npm --prefix bindings/axiom-napi ci
             npm --prefix bindings/axiom-napi run build
-            npm --prefix bindings/axiom-napi exec -- napi build --release --platform --js false --target x86_64-apple-darwin
             npm --prefix bindings/axiom-napi test
             npm --prefix bindings/axiom-napi run pack:platform
       - run:

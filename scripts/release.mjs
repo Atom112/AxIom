@@ -43,7 +43,7 @@ function platformInfo() {
     return { suffix: 'win32-x64-msvc', sdkName: 'win-x64-msvc', archive: 'zip' };
   }
   if (process.platform === 'darwin' && process.arch === 'arm64') return { suffix: 'darwin-arm64', sdkName: 'macos-universal', archive: 'tar.gz' };
-  if (process.platform === 'darwin' && process.arch === 'x64') return { suffix: 'darwin-x64', sdkName: 'macos-universal', archive: 'tar.gz' };
+
   if (process.platform === 'linux' && process.arch === 'x64') return { suffix: 'linux-x64-gnu', sdkName: 'linux-x64-gnu', archive: 'tar.gz' };
   throw new Error(`unsupported release platform ${process.platform}-${process.arch}`);
 }
@@ -218,16 +218,6 @@ function stage() {
   const platformTgzSrc = path.join(root, 'build/npm-platform', platformTgzName);
   if (!fs.existsSync(platformTgzSrc)) throw new Error(`platform tarball missing: ${platformTgzSrc}`);
   fs.copyFileSync(platformTgzSrc, path.join(distDir, platformTgzName));
-  // On an arm64 macOS runner the x64 slice is cross-built as well; copy any additional
-  // platform tarballs pack:platform produced so one macos stage covers the whole darwin family.
-  if (platform.suffix === 'darwin-arm64') {
-    const darwinX64Pkg = JSON.parse(fs.readFileSync(path.join(root, 'release/names.json'), 'utf8')).npm.platformPackages['darwin-x64'];
-    if (darwinX64Pkg) {
-      const x64TgzName = npmTarballName(darwinX64Pkg);
-      const x64TgzSrc = path.join(root, 'build/npm-platform', x64TgzName);
-      if (fs.existsSync(x64TgzSrc)) fs.copyFileSync(x64TgzSrc, path.join(distDir, x64TgzName));
-    }
-  }
 
   // Schemas, docs, examples for auditability.
   fs.mkdirSync(path.join(distDir, 'schema'), { recursive: true });
@@ -374,7 +364,6 @@ function verifyStagedTree() {
   const suffixOsCpu = {
     'win32-x64-msvc': { os: ['win32'], cpu: ['x64'] },
     'darwin-arm64': { os: ['darwin'], cpu: ['arm64'] },
-    'darwin-x64': { os: ['darwin'], cpu: ['x64'] },
     'linux-x64-gnu': { os: ['linux'], cpu: ['x64'], libc: ['glibc'] },
   };
   if (platformTarballs.length === 0) errors.push('no npm platform tarball staged');

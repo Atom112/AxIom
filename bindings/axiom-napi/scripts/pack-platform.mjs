@@ -18,7 +18,6 @@ fs.mkdirSync(outRoot, { recursive: true });
 const suffixes = [
   { suffix: 'win32-x64-msvc', os: ['win32'], cpu: ['x64'] },
   { suffix: 'darwin-arm64', os: ['darwin'], cpu: ['arm64'] },
-  { suffix: 'darwin-x64', os: ['darwin'], cpu: ['x64'] },
   { suffix: 'linux-x64-gnu', os: ['linux'], cpu: ['x64'], libc: ['glibc'] },
 ];
 
