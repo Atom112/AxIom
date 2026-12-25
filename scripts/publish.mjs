@@ -143,7 +143,7 @@ async function main() {
   };
   const platformPkgs = Object.values(names.npm.platformPackages);
   const platformFiles = platformPkgs.map((p) => path.join(dist, `${mangle(p)}-${v}.tgz`)).filter((f) => fs.existsSync(f));
-  if (platformFiles.length !== platformPkgs.length) fail('merged dist must contain all four npm platform tarballs before publication');
+  if (platformFiles.length !== platformPkgs.length) fail('merged dist must contain every declared npm platform tarball before publication');
   for (const file of platformFiles) publishNpm(file);
   publishNpm(path.join(dist, `${mangle(names.npm.main)}-${v}.tgz`));
 

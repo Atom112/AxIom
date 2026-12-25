@@ -10,7 +10,6 @@
       "platformSuffixes": [
         "win32-x64-msvc",
         "darwin-arm64",
-        "darwin-x64",
         "linux-x64-gnu"
       ]
     },
@@ -32,7 +31,6 @@
     "platformPackages": {
       "win32-x64-msvc": "@axiom-native/agent-win32-x64-msvc",
       "darwin-arm64": "@axiom-native/agent-darwin-arm64",
-      "darwin-x64": "@axiom-native/agent-darwin-x64",
       "linux-x64-gnu": "@axiom-native/agent-linux-x64-gnu"
     }
   },
