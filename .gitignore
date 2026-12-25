@@ -20,3 +20,5 @@ examples/qt/build/
 *.so.*
 *.a
 *.dylib
+
+.npmrc

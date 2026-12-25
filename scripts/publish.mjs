@@ -10,6 +10,14 @@ import { npmCommand } from './lib/npm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
+// Temporary .npmrc state for npm publish (npm ignores NODE_AUTH_TOKEN env auth).
+const npmrcPath = path.join(root, '.npmrc');
+const hadNpmrc = fs.existsSync(npmrcPath);
+const prevNpmrc = hadNpmrc ? fs.readFileSync(npmrcPath, 'utf8') : null;
+function npmrcRestore() {
+  if (hadNpmrc) fs.writeFileSync(npmrcPath, prevNpmrc);
+  else fs.rmSync(npmrcPath, { force: true });
+}
 const run = (cmd, args, opts = {}) => {
   // npm routes through the node binary + npm-cli.js (see lib/npm.mjs): bare
   // 'npm' is not spawnable shell-less on GitHub Windows runners.
@@ -135,6 +143,10 @@ async function main() {
     }
   }
 
+  // npm does not honor NODE_AUTH_TOKEN for registry auth; it reads credentials from
+  // .npmrc config. Write a temporary project .npmrc carrying the token for the publish
+  // calls; npmrcRestore() puts the previous state back afterwards.
+  fs.writeFileSync(npmrcPath, `//registry.npmjs.org/:_authToken=${process.env.NPM_TOKEN}\nregistry=https://registry.npmjs.org/\n`);
   const publishNpm = (tarball) => {
     // Absolute path: a relative path makes npm treat the tarball as a package spec
     // (git/registry) depending on cwd, which surfaces as ENEEDAUTH or git errors in CI.
@@ -151,4 +163,7 @@ async function main() {
   console.log(`published AxIom v${v}`);
 }
 
-main().catch((err) => { console.error('publish failed:', err); process.exit(1); });
+main().catch((err) => { console.error('publish failed:', err); process.exit(1); }).finally(() => {
+  // Restore the repository's .npmrc state (the token was written there for publish).
+  npmrcRestore();
+});
