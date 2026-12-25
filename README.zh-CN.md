@@ -108,8 +108,8 @@ target_link_libraries(my_agent PRIVATE AxIom::cpp)
 - [会话与事件](docs/sessions-and-events.md)——会话配置、Turn 执行、事件契约与背压
 - [工具与扩展](docs/tools-and-extensions.md)——工具注册表、宿主回填、扩展点与子 Agent
 - [可观测性](docs/observability.md)——Tracing Span、日志记录与 OTel 映射
-- [配置 Schema](schema/config.v1.json)——运行时、Provider、会话与 Profile 配置
-- [事件 Schema](schema/events.v1.json)——事件信封与负载定义
+- [配置 Schema](schema/config.v2.json)——运行时、Provider、会话与 Profile 配置（冻结的 v1 文件仍随包发布，仅供参考）
+- [事件 Schema](schema/events.v2.json)——事件信封与负载定义
 - [C ABI 契约](crates/axiom-capi/ABI.md)——稳定的跨语言边界与版本规则
 - [示例](examples/)——Electron、Tauri 与 Qt 宿主应用
 
