@@ -15,7 +15,20 @@ async function npmStatus(name) {
       signal: AbortSignal.timeout(8000),
     });
     if (res.status === 404) return 'available';
-    if (res.status === 200) return 'conflict';
+    if (res.status === 200) {
+      // A taken name only blocks when it is not ours: fetch the manifest and accept it
+      // when the latest dist-tag equals the workspace version we are releasing
+      // (re-release / preflight of an already-published set).
+      try {
+        const full = await fetch(`https://registry.npmjs.org/${encodeURIComponent(name)}`, {
+          signal: AbortSignal.timeout(8000),
+        });
+        const info = await full.json();
+        const latest = info && info['dist-tags'] && info['dist-tags'].latest;
+        if (latest === workspaceVersion()) return 'published-by-us';
+      } catch { /* fall through to conflict */ }
+      return 'conflict';
+    }
     return `unknown(http ${res.status})`;
   } catch (err) {
     return `unknown(${err && err.message ? err.message : 'network error'})`;
@@ -98,7 +111,7 @@ async function main() {
     console.log('NOTE: npm scope ownership is unverified; external npm publication remains blocked and the local unscoped fallback family is selected.');
   }
   if (publishedByUs > 0) {
-    console.log(`NOTE: ${publishedByUs} crate(s) already publish this workspace version (published-by-us); re-publishing that version is a no-op.`);
+    console.log(`NOTE: ${publishedByUs} name(s) already publish this workspace version (published-by-us); re-publishing that version is a no-op.`);
   }
   if (blocked) {
     console.error('Preflight blocked: at least one selected or candidate name is taken or its status is unknown.');
