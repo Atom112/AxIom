@@ -1,0 +1,89 @@
+# macOS CI for AxIom.
+#
+# Runs the macOS portion of the acceptance matrix on CircleCI's M4 Pro runners
+# (macos executor, arm64), replacing the GitHub-hosted macos-26-arm64 lane that
+# sat in queue for hours during the 2026 arm64 capacity shortage. Linux and
+# Windows lanes stay on GitHub Actions.
+#
+# Free-plan note: the macOS executor burns 200 credits/min on m4pro.medium;
+# the open-source monthly allowance covers a handful of runs, so this pipeline
+# is triggered on demand (API/tag), not on every push.
+version: "2.1"
+
+commands:
+  setup-build-tools:
+    description: Install cmake, ninja, and cbindgen needed by the acceptance lane
+    steps:
+      - run:
+          name: Install build tools (brew, no auto-update)
+          command: |
+            export HOMEBREW_NO_AUTO_UPDATE=1
+            brew install cmake ninja
+      - run:
+          name: Install cbindgen
+          command: cargo install cbindgen --locked
+
+jobs:
+  macos-acceptance:
+    description: macOS slice of the AxIom acceptance matrix (contracts, FFI, C++/Qt, Node)
+    macos:
+      xcode: 16.4.0
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - setup-build-tools
+      - restore_cache:
+          name: Restore Cargo registry and target cache
+          keys:
+            - v1-macos-cargo-{{ checksum "Cargo.lock" }}
+            - v1-macos-cargo-
+      - run:
+          name: Format and lint
+          command: |
+            cargo fmt --all -- --check
+            cargo clippy --workspace --all-targets -- -D warnings
+      - run:
+          name: Rust contracts and integration tests
+          command: |
+            cargo metadata --no-deps --format-version 1 > /dev/null
+            cargo test -p axiom-agent-core --lib
+            cargo test -p axiom-agent-core --lib --test contracts
+            cargo run -p axiom-agent-core --example export_schema -- --check
+            cargo test -p axiom-agent-providers --test retry --test streaming
+            cargo test -p axiom-agent-runtime --test contracts --test sessions --test events --test turns --test tools --test bridge --test extensions --test host --test hooks --test context_budget --test store --test subagent --test telemetry
+            cargo test -p axiom-agent-capi --lib --test ffi
+            cargo test -p axiom-agent-tauri --features tauri --test commands
+      - run:
+          name: Verify generated C header
+          command: |
+            mkdir -p build
+            cbindgen --config crates/axiom-capi/cbindgen.toml --crate axiom-agent-capi --output build/axiom.generated.h
+            git diff --no-index -- include/axiom/axiom.h build/axiom.generated.h
+      - run:
+          name: CMake SDK, C/C++/Qt tests, install, external consumer
+          command: |
+            cmake -S . -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=ON
+            cmake --build build/sdk
+            ctest --test-dir build/sdk -R '^(c_|cpp_|qt_)' --no-tests=error --output-on-failure
+            cmake --install build/sdk --prefix build/install
+            cmake -S tests/consumer -B build/consumer -G Ninja -DAxIom_DIR:PATH=build/install/lib/cmake/AxIom
+            cmake --build build/consumer
+            ctest --test-dir build/consumer --no-tests=error --output-on-failure
+      - run:
+          name: Node bindings build and tests
+          command: |
+            npm --prefix bindings/axiom-napi ci
+            npm --prefix bindings/axiom-napi run build
+            npm --prefix bindings/axiom-napi test
+      - save_cache:
+          name: Save Cargo registry and target cache
+          key: v1-macos-cargo-{{ checksum "Cargo.lock" }}-{{ epoch }}
+          paths:
+            - ~/.cargo/registry
+            - ~/.cargo/git
+            - target
+
+workflows:
+  acceptance:
+    jobs:
+      - macos-acceptance
