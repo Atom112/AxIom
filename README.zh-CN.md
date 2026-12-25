@@ -114,7 +114,7 @@ Node / Electron 宿主安装绑定包（平台二进制以 `optionalDependencies
 Electron 仅在主进程中加载 addon）：
 
 ```sh
-npm install axiom-agent-node
+npm install @axiom-native/agent
 ```
 
 平台子包布局与 Electron 沙箱规则见 [Node 绑定 README](bindings/axiom-napi/README.md)。

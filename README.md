@@ -123,7 +123,7 @@ as `optionalDependencies`; Electron loads the addon only in the main
 process):
 
 ```sh
-npm install axiom-agent-node
+npm install @axiom-native/agent
 ```
 
 See [Node bindings README](bindings/axiom-napi/README.md) for the platform

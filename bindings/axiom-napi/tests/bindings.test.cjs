@@ -5,9 +5,9 @@ const { AgentRuntime } = require('../dist/index.js');
 const { sleep, emitWithRetry } = require('./helpers.cjs');
 
 test('package exports expose root and electron entry points', () => {
-  const rootExport = require('axiom-agent-node');
+  const rootExport = require('@axiom-native/agent');
   assert.equal(typeof rootExport.AgentRuntime, 'function');
-  const electronExport = require('axiom-agent-node/electron');
+  const electronExport = require('@axiom-native/agent/electron');
   assert.equal(typeof electronExport.isMainProcess, 'function');
   assert.equal(typeof electronExport.createRendererApi, 'function');
 });

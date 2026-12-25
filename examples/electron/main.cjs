@@ -3,7 +3,7 @@
 const { app, BrowserWindow, ipcMain } = require('electron');
 const path = require('node:path');
 const { pathToFileURL } = require('node:url');
-const { AgentRuntime } = require('axiom-agent-node');
+const { AgentRuntime } = require('@axiom-native/agent');
 
 const isSmoke = process.argv.includes('--smoke');
 let runtime = null;

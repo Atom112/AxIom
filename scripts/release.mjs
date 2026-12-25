@@ -206,13 +206,15 @@ function stage() {
 
   // npm main tarball and current-platform subpackage (assembled by pack:platform).
   const names = JSON.parse(fs.readFileSync(path.join(root, 'release/names.json'), 'utf8'));
-  const mainTgzName = `${names.npm.main}-${version}.tgz`;
+  // npm pack mangles scoped names to flat tarball names: @axiom-native/agent -> axiom-native-agent-<v>.tgz
+  const npmTarballName = (pkgName) => `${pkgName.replace(/^@([^/]+)\//, '$1-')}-${version}.tgz`;
+  const mainTgzName = npmTarballName(names.npm.main);
   const mainTgzSrc = path.join(root, 'build/npm-platform', mainTgzName);
   if (!fs.existsSync(mainTgzSrc)) throw new Error(`npm main tarball not produced: ${mainTgzSrc}`);
   const mainTgz = path.join(distDir, mainTgzName);
   fs.copyFileSync(mainTgzSrc, mainTgz);
   const platformPkg = JSON.parse(fs.readFileSync(path.join(root, 'release/names.json'), 'utf8')).npm.platformPackages[platform.suffix];
-  const platformTgzName = `${platformPkg}-${version}.tgz`;
+  const platformTgzName = npmTarballName(platformPkg);
   const platformTgzSrc = path.join(root, 'build/npm-platform', platformTgzName);
   if (!fs.existsSync(platformTgzSrc)) throw new Error(`platform tarball missing: ${platformTgzSrc}`);
   fs.copyFileSync(platformTgzSrc, path.join(distDir, platformTgzName));
@@ -332,7 +334,7 @@ function verifyStagedTree() {
 
   // npm main package.
   const mainName = names.npm.main;
-  const mainTgz = path.join(distDir, `${mainName}-${version}.tgz`);
+  const mainTgz = path.join(distDir, `${mainName.replace(/^@([^/]+)\//, '$1-')}-${version}.tgz`);
   if (!fs.existsSync(mainTgz)) errors.push(`missing npm main tarball ${path.basename(mainTgz)}`);
   else {
     try {
@@ -348,8 +350,12 @@ function verifyStagedTree() {
     } catch (err) { errors.push(err.message); }
   }
 
-  // Platform tarballs present in dist.
-  const platformTarballs = distFiles.filter(({ rel }) => /^axiom-agent-node-[^-]+(?:-[^-]+)*-\d+\.\d+\.\d+\.tgz$/.test(rel) && rel !== path.basename(mainTgz));
+  // Platform tarballs present in dist. Names are npm-mangled: @scope/name-<suffix> -> scope-name-<suffix>,
+  // unscoped axiom-agent-node-<suffix>. Match the mangled form of every known platform package.
+  const platformTgzBases = new Set(
+    Object.values(names.npm.platformPackages).map((p) => `${p.replace(/^@([^/]+)\//, '$1-')}-${version}.tgz`)
+  );
+  const platformTarballs = distFiles.filter(({ rel }) => platformTgzBases.has(rel) && rel !== path.basename(mainTgz));
   const suffixOsCpu = {
     'win32-x64-msvc': { os: ['win32'], cpu: ['x64'] },
     'darwin-arm64': { os: ['darwin'], cpu: ['arm64'] },
@@ -357,10 +363,11 @@ function verifyStagedTree() {
     'linux-x64-gnu': { os: ['linux'], cpu: ['x64'], libc: ['glibc'] },
   };
   if (platformTarballs.length === 0) errors.push('no npm platform tarball staged');
+  const mangle = (pkgName) => pkgName.replace(/^@([^/]+)\//, '$1-');
   for (const { rel, full } of platformTarballs) {
     let matchedSuffix = null;
     for (const [suffix, pkgName] of Object.entries(names.npm.platformPackages)) {
-      if (path.basename(rel) === `${pkgName}-${version}.tgz`) matchedSuffix = suffix;
+      if (path.basename(rel) === `${mangle(pkgName)}-${version}.tgz`) matchedSuffix = suffix;
     }
     if (!matchedSuffix) { errors.push(`unexpected npm tarball name ${rel}`); continue; }
     try {

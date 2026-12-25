@@ -41,9 +41,9 @@ function platformTriple(): string {
       : null;
     if (report && report.header && report.header.glibcVersionRuntime) return 'linux-x64-gnu';
     if (!report) return 'linux-x64-gnu';
-    throw new Error('Unsupported Linux libc for axiom-agent-node: only glibc (linux-x64-gnu) is published');
+    throw new Error('Unsupported Linux libc for @axiom-native/agent: only glibc (linux-x64-gnu) is published');
   }
-  throw new Error(`Unsupported platform ${platform}-${arch} for axiom-agent-node`);
+  throw new Error(`Unsupported platform ${platform}-${arch} for @axiom-native/agent`);
 }
 
 let cachedNative: any = null;
@@ -52,7 +52,7 @@ function loadNative(): any {
   if (cachedNative) return cachedNative;
   const path = require('path');
   const triple = platformTriple();
-  const packageName = `axiom-agent-node-${triple}`;
+  const packageName = `@axiom-native/agent-${triple}`;
   const candidates: string[] = [];
   if (process.env && process.env.AXIOM_NAPI_PATH) candidates.push(process.env.AXIOM_NAPI_PATH);
   candidates.push(path.join(__dirname, '..', `axiom-napi.${triple}.node`));
@@ -68,7 +68,7 @@ function loadNative(): any {
     }
   }
   throw new Error(
-    `Failed to load axiom-agent-node native addon for ${process.platform}-${process.arch} (${triple}). ` +
+    `Failed to load @axiom-native/agent native addon for ${process.platform}-${process.arch} (${triple}). ` +
     `Install the matching optional platform package "${packageName}" or build locally. Tried:\n${errors.join('\n')}`
   );
 }
