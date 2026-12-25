@@ -1,5 +1,5 @@
 {
-  "name": "axiom-agent-node",
+  "name": "@axiom-native/agent",
   "version": "1.0.0",
   "description": "AxIom embedded agent runtime bindings for Node.js and Electron",
   "license": "Apache-2.0",
@@ -33,7 +33,7 @@
   "napi": {
     "name": "axiom-napi",
     "package": {
-      "name": "axiom-agent-node"
+      "name": "@axiom-native/agent"
     },
     "triples": {
       "defaults": false,

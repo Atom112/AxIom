@@ -327,7 +327,7 @@ npm --prefix examples/electron run smoke
 Node API (illustrative provider bridge loop):
 
 ```js
-const { AgentRuntime } = require('axiom-agent-node'); // or '@axiom/agent' when scope is verified
+const { AgentRuntime } = require('@axiom-native/agent'); // or '@axiom/agent' when scope is verified
 
 const runtime = new AgentRuntime({});
 await runtime.registerProviderBridge({ id: 'script' });
@@ -462,7 +462,7 @@ await session.close();
 
 Electron rules:
 
-- Load `axiom-agent-node` only in the main process. Preload exposes only submit/cancel/subscribe
+- Load `@axiom-native/agent` only in the main process. Preload exposes only submit/cancel/subscribe
   callbacks, session lookup, and an example-only smoke-result hook through `contextBridge`; renderer
   code never receives the runtime handle or credentials.
 - Keep `sandbox: true`, `contextIsolation: true`, and `nodeIntegration: false`. Forward only events for

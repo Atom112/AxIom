@@ -41,11 +41,17 @@ async function main() {
   run(process.execPath, ['scripts/names.mjs', '--check']);
   const names = JSON.parse(fs.readFileSync(path.join(root, 'release/names.json'), 'utf8'));
   if (!names.scopeAuthorization.verified) fail('npm scope ownership is unverified; external npm publication remains blocked');
-  try {
-    const { cmd: exe, args: prefix } = npmCommand();
-    execFileSync(exe, [...prefix, 'org', 'ls', 'axiom'], { cwd: root, stdio: 'pipe' });
-  } catch {
-    fail('npm org ls axiom failed; scope authorization not proven');
+  // Scope proof: the selected family's org must be accessible with the publishing token.
+  // npm pack mangles scoped names to flat tarballs: @axiom-native/agent -> axiom-native-agent-<v>.tgz
+  const mangle = (pkgName) => pkgName.replace(/^@([^/]+)\//, '$1-');
+  const npmScope = (names.npm.main.match(/^@([^/]+)\//) || [])[1];
+  if (npmScope) {
+    try {
+      const { cmd: exe, args: prefix } = npmCommand();
+      execFileSync(exe, [...prefix, 'org', 'ls', npmScope], { cwd: root, stdio: 'pipe' });
+    } catch {
+      fail(`npm org ls ${npmScope} failed; scope authorization not proven`);
+    }
   }
 
   for (const pkg of ['axiom-agent-core', 'axiom-agent-providers', 'axiom-agent-runtime', 'axiom-agent-capi', 'axiom-agent-tauri']) {
@@ -74,10 +80,10 @@ async function main() {
     run('npm', ['publish', tarball, '--access', 'public'], { env: { ...process.env, NODE_AUTH_TOKEN: process.env.NPM_TOKEN } });
   };
   const platformPkgs = Object.values(names.npm.platformPackages);
-  const platformFiles = platformPkgs.map((p) => path.join(dist, `${p}-${v}.tgz`)).filter((f) => fs.existsSync(f));
+  const platformFiles = platformPkgs.map((p) => path.join(dist, `${mangle(p)}-${v}.tgz`)).filter((f) => fs.existsSync(f));
   if (platformFiles.length !== platformPkgs.length) fail('merged dist must contain all four npm platform tarballs before publication');
   for (const file of platformFiles) publishNpm(file);
-  publishNpm(path.join(dist, `${names.npm.main}-${v}.tgz`));
+  publishNpm(path.join(dist, `${mangle(names.npm.main)}-${v}.tgz`));
 
   run('gh', ['release', 'create', `v${v}`, ...fs.readdirSync(dist).filter((f) => f !== 'SHA256SUMS').map((f) => path.join(dist, f)), path.join(dist, 'SHA256SUMS'), '--verify-tag', '--generate-notes'], { env: { ...process.env, GH_TOKEN: process.env.GH_TOKEN } });
   console.log(`published AxIom v${v}`);
