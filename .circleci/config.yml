@@ -73,7 +73,7 @@ jobs:
             source "$HOME/.cargo/env"
             mkdir -p build
             cbindgen --config crates/axiom-capi/cbindgen.toml --crate axiom-agent-capi --output build/axiom.generated.h
-            git diff --no-index -- include/axiom/axiom.h build/axiom.generated.h
+            git --no-pager diff --no-index --ignore-cr-at-eol -- include/axiom/axiom.h build/axiom.generated.h
       - run:
           name: CMake SDK, C/C++/Qt tests, install, external consumer
           command: |
