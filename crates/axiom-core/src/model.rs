@@ -1,4 +1,4 @@
-//! v1 wire model: IDs, messages, tools, generation params, and stream chunks.
+//! v2 wire model: IDs, messages, tools, generation params, and stream chunks.
 
 use std::borrow::Cow;
 use std::fmt;
@@ -10,6 +10,10 @@ use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
+use crate::config::{
+    MAX_HISTORY_BYTES, MAX_HISTORY_IMAGE_BYTES, MAX_IMAGE_BYTES, MAX_IMAGES_PER_MESSAGE,
+    MAX_MESSAGE_IMAGE_BYTES,
+};
 use crate::error::{AxiomError, Result};
 
 /// Largest integer representable exactly by JavaScript numbers; JSON IDs and seq must not exceed it.
@@ -111,6 +115,16 @@ wire_id!(
     RequestId,
     "request_id"
 );
+wire_id!(
+    /// Host hook registration identity, allocated by the runtime.
+    HookId,
+    "hook_id"
+);
+wire_id!(
+    /// Host hook request identity, allocated by the runtime.
+    HookRequestId,
+    "request_id"
+);
 
 /// Message role.
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize, JsonSchema)]
@@ -133,11 +147,310 @@ impl Role {
     }
 }
 
-/// Message content; v1 accepts text only. `image` is reserved and unmatchable in schema.
-#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize)]
+/// Allowed image MIME types in wire schema v2.
+pub const ALLOWED_IMAGE_MEDIA_TYPES: &[&str] =
+    &["image/png", "image/jpeg", "image/webp", "image/gif"];
+
+/// Rendering detail hint for an image part (wire enum).
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize)]
+#[serde(rename_all = "snake_case")]
+pub enum ImageDetail {
+    Low,
+    High,
+    Auto,
+}
+
+impl ImageDetail {
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            ImageDetail::Low => "low",
+            ImageDetail::High => "high",
+            ImageDetail::Auto => "auto",
+        }
+    }
+}
+
+/// Inline image source: standard padded base64 with a MIME type (wire schema v2).
+#[derive(Clone, PartialEq, Eq)]
+pub enum ImageSource {
+    Base64 { media_type: String, data: String },
+}
+
+impl fmt::Debug for ImageSource {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ImageSource::Base64 { media_type, data } => f
+                .debug_struct("Base64")
+                .field("media_type", media_type)
+                .field("data", &format_args!("<base64 {} bytes>", data.len()))
+                .finish(),
+        }
+    }
+}
+
+impl ImageSource {
+    pub fn media_type(&self) -> &str {
+        match self {
+            ImageSource::Base64 { media_type, .. } => media_type,
+        }
+    }
+
+    pub fn data(&self) -> &str {
+        match self {
+            ImageSource::Base64 { data, .. } => data,
+        }
+    }
+
+    /// Validates the MIME allow-list, base64 alphabet/padding, and per-image decoded byte limit.
+    /// Returns the decoded byte length without allocating a decoded buffer.
+    pub fn validate(&self) -> Result<usize> {
+        if !ALLOWED_IMAGE_MEDIA_TYPES.contains(&self.media_type()) {
+            return Err(AxiomError::invalid_argument("unsupported image media_type"));
+        }
+        let bytes = base64_decoded_len(self.data())?;
+        if bytes > MAX_IMAGE_BYTES {
+            return Err(AxiomError::invalid_argument(
+                "image part exceeds MAX_IMAGE_BYTES",
+            ));
+        }
+        Ok(bytes)
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawImageSource {
+    kind: String,
+    media_type: String,
+    data: String,
+}
+
+impl Serialize for ImageSource {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        match self {
+            ImageSource::Base64 { media_type, data } => {
+                let mut out = serializer.serialize_struct("ImageSource", 3)?;
+                out.serialize_field("kind", "base64")?;
+                out.serialize_field("media_type", media_type)?;
+                out.serialize_field("data", data)?;
+                out.end()
+            }
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for ImageSource {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = RawImageSource::deserialize(deserializer)?;
+        if raw.kind != "base64" {
+            return Err(D::Error::custom("unsupported image source kind"));
+        }
+        Ok(ImageSource::Base64 {
+            media_type: raw.media_type,
+            data: raw.data,
+        })
+    }
+}
+
+/// Validates standard padded base64 (RFC 4648 alphabet, `=` padding, no whitespace or data URI
+/// prefix) and returns the decoded byte length arithmetically without allocating.
+pub fn base64_decoded_len(data: &str) -> Result<usize> {
+    let bytes = data.as_bytes();
+    if bytes.is_empty() {
+        return Err(AxiomError::invalid_argument(
+            "image data is not valid base64",
+        ));
+    }
+    if bytes.len() % 4 != 0 {
+        return Err(AxiomError::invalid_argument(
+            "image data is not valid base64",
+        ));
+    }
+    let mut padding = 0usize;
+    let mut seen_padding = false;
+    for &byte in bytes {
+        if byte == b'=' {
+            seen_padding = true;
+            padding += 1;
+            if padding > 2 {
+                return Err(AxiomError::invalid_argument(
+                    "image data is not valid base64",
+                ));
+            }
+        } else if seen_padding || !(byte.is_ascii_alphanumeric() || byte == b'+' || byte == b'/') {
+            return Err(AxiomError::invalid_argument(
+                "image data is not valid base64",
+            ));
+        }
+    }
+    Ok((bytes.len() / 4) * 3 - padding)
+}
+
+/// An image content part as accepted by `TurnInput.images`; same JSON object as
+/// `ContentPart::Image` (`{"type":"image","source":{…},"detail"?}`).
+#[derive(Clone, PartialEq, Eq)]
+pub struct ImagePart {
+    pub source: ImageSource,
+    pub detail: Option<ImageDetail>,
+}
+
+impl ImagePart {
+    pub fn new(source: ImageSource, detail: Option<ImageDetail>) -> Self {
+        Self { source, detail }
+    }
+
+    /// Validates the image source and returns its decoded byte length.
+    pub fn validate(&self) -> Result<usize> {
+        self.source.validate()
+    }
+}
+
+impl fmt::Debug for ImagePart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        f.debug_struct("ImagePart")
+            .field("source", &self.source)
+            .field("detail", &self.detail)
+            .finish()
+    }
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawImagePart {
+    #[serde(rename = "type")]
+    kind: String,
+    source: ImageSource,
+    #[serde(default)]
+    detail: Option<ImageDetail>,
+}
+
+impl Serialize for ImagePart {
+    fn serialize<S: Serializer>(&self, serializer: S) -> std::result::Result<S::Ok, S::Error> {
+        use serde::ser::SerializeStruct;
+        let fields = if self.detail.is_some() { 3 } else { 2 };
+        let mut out = serializer.serialize_struct("ImagePart", fields)?;
+        out.serialize_field("type", "image")?;
+        out.serialize_field("source", &self.source)?;
+        if let Some(detail) = &self.detail {
+            out.serialize_field("detail", detail)?;
+        }
+        out.end()
+    }
+}
+
+impl<'de> Deserialize<'de> for ImagePart {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = RawImagePart::deserialize(deserializer)?;
+        if raw.kind != "image" {
+            return Err(D::Error::custom("image part type must be \"image\""));
+        }
+        Ok(ImagePart {
+            source: raw.source,
+            detail: raw.detail,
+        })
+    }
+}
+
+fn image_part_schema() -> Value {
+    serde_json::json!({
+        "type": "object",
+        "properties": {
+            "type": { "const": "image" },
+            "source": {
+                "type": "object",
+                "properties": {
+                    "kind": { "const": "base64" },
+                    "media_type": { "enum": ALLOWED_IMAGE_MEDIA_TYPES },
+                    "data": { "type": "string" }
+                },
+                "required": ["kind", "media_type", "data"],
+                "additionalProperties": false
+            },
+            "detail": { "enum": ["low", "high", "auto"] }
+        },
+        "required": ["type", "source"],
+        "additionalProperties": false
+    })
+}
+
+impl JsonSchema for ImagePart {
+    fn schema_name() -> Cow<'static, str> {
+        "ImagePart".into()
+    }
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
+        Schema::try_from(image_part_schema()).expect("valid image part schema")
+    }
+}
+
+/// Message content part: text or an inline base64 image (images are valid only in user messages).
+#[derive(Clone, PartialEq, Eq, Serialize)]
 #[serde(tag = "type", rename_all = "snake_case")]
 pub enum ContentPart {
-    Text { text: String },
+    Text {
+        text: String,
+    },
+    Image {
+        source: ImageSource,
+        #[serde(default, skip_serializing_if = "Option::is_none")]
+        detail: Option<ImageDetail>,
+    },
+}
+
+#[derive(Deserialize)]
+#[serde(deny_unknown_fields)]
+struct RawContentPart {
+    #[serde(rename = "type")]
+    kind: String,
+    #[serde(default)]
+    text: Option<String>,
+    #[serde(default)]
+    source: Option<ImageSource>,
+    #[serde(default)]
+    detail: Option<ImageDetail>,
+}
+
+impl<'de> Deserialize<'de> for ContentPart {
+    fn deserialize<D: Deserializer<'de>>(deserializer: D) -> std::result::Result<Self, D::Error> {
+        let raw = RawContentPart::deserialize(deserializer)?;
+        match raw.kind.as_str() {
+            "text" => {
+                if raw.source.is_some() || raw.detail.is_some() {
+                    return Err(D::Error::custom(
+                        "text content part must not carry source or detail",
+                    ));
+                }
+                let text = raw.text.ok_or_else(|| D::Error::missing_field("text"))?;
+                Ok(ContentPart::Text { text })
+            }
+            "image" => {
+                if raw.text.is_some() {
+                    return Err(D::Error::custom("image content part must not carry text"));
+                }
+                let source = raw
+                    .source
+                    .ok_or_else(|| D::Error::missing_field("source"))?;
+                Ok(ContentPart::Image {
+                    source,
+                    detail: raw.detail,
+                })
+            }
+            _ => Err(D::Error::custom("unknown content part type")),
+        }
+    }
+}
+
+impl fmt::Debug for ContentPart {
+    fn fmt(&self, f: &mut fmt::Formatter<'_>) -> fmt::Result {
+        match self {
+            ContentPart::Text { text } => f.debug_struct("Text").field("text", text).finish(),
+            ContentPart::Image { source, detail } => f
+                .debug_struct("Image")
+                .field("source", source)
+                .field("detail", detail)
+                .finish(),
+        }
+    }
 }
 
 impl ContentPart {
@@ -145,24 +458,37 @@ impl ContentPart {
         ContentPart::Text { text: text.into() }
     }
 
+    pub fn image(source: ImageSource, detail: Option<ImageDetail>) -> Self {
+        ContentPart::Image { source, detail }
+    }
+
+    /// Returns the text of a text part, or `""` for an image part.
     pub fn as_text(&self) -> &str {
         match self {
             ContentPart::Text { text } => text,
+            ContentPart::Image { .. } => "",
+        }
+    }
+
+    pub fn is_image(&self) -> bool {
+        matches!(self, ContentPart::Image { .. })
+    }
+
+    /// Validates this part; returns the decoded image byte length (0 for text parts).
+    pub fn validate(&self) -> Result<usize> {
+        match self {
+            ContentPart::Text { .. } => Ok(0),
+            ContentPart::Image { source, .. } => source.validate(),
         }
     }
 }
 
-/// Reserved placeholder type: its JSON Schema is `false`, so it never matches.
-#[doc(hidden)]
-#[derive(Debug, Clone, Copy)]
-pub struct ImageContentPart;
-
-impl JsonSchema for ImageContentPart {
-    fn schema_name() -> Cow<'static, str> {
-        "image".into()
-    }
-    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
-        Schema::from(false)
+impl From<ImagePart> for ContentPart {
+    fn from(part: ImagePart) -> Self {
+        ContentPart::Image {
+            source: part.source,
+            detail: part.detail,
+        }
     }
 }
 
@@ -170,8 +496,7 @@ impl JsonSchema for ContentPart {
     fn schema_name() -> Cow<'static, str> {
         "ContentPart".into()
     }
-    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
-        let _ = generator.subschema_for::<ImageContentPart>();
+    fn json_schema(_generator: &mut SchemaGenerator) -> Schema {
         let value = serde_json::json!({
             "oneOf": [
                 {
@@ -183,7 +508,7 @@ impl JsonSchema for ContentPart {
                     "required": ["type", "text"],
                     "additionalProperties": false
                 },
-                { "$ref": "#/$defs/image" }
+                image_part_schema()
             ]
         });
         Schema::try_from(value).expect("valid content part schema")
@@ -263,20 +588,30 @@ impl Message {
         }
     }
 
-    /// Concatenates all text parts in order.
+    /// Concatenates all text parts in order; image parts contribute no text.
     pub fn text(&self) -> String {
         let mut out = String::new();
         for part in &self.content {
-            out.push_str(part.as_text());
+            if let ContentPart::Text { text } = part {
+                out.push_str(text);
+            }
         }
         out
     }
 
     pub fn has_text(&self) -> bool {
-        self.content.iter().any(|p| !p.as_text().is_empty())
+        self.content
+            .iter()
+            .any(|p| matches!(p, ContentPart::Text { text } if !text.is_empty()))
     }
 
-    pub fn validate_shape(&self) -> Result<()> {
+    pub fn has_image(&self) -> bool {
+        self.content.iter().any(ContentPart::is_image)
+    }
+
+    /// Validates role-specific content rules and per-message image limits.
+    /// Returns the total decoded image byte length of this message.
+    fn validate_inner(&self) -> Result<usize> {
         match self.role {
             Role::Assistant => {
                 if self.tool_call_id.is_some() {
@@ -315,14 +650,61 @@ impl Message {
         for call in &self.tool_calls {
             call.validate()?;
         }
+        let mut image_parts = 0usize;
+        let mut image_bytes = 0usize;
+        for part in &self.content {
+            if part.is_image() {
+                match self.role {
+                    Role::System => {
+                        return Err(AxiomError::invalid_argument(
+                            "system message must contain text only",
+                        ));
+                    }
+                    Role::Assistant => {
+                        return Err(AxiomError::invalid_argument(
+                            "assistant message must not contain image parts",
+                        ));
+                    }
+                    Role::Tool => {
+                        return Err(AxiomError::invalid_argument(
+                            "tool message must contain exactly one text part",
+                        ));
+                    }
+                    Role::User => {
+                        let bytes = part.validate()?;
+                        image_parts += 1;
+                        if image_parts > MAX_IMAGES_PER_MESSAGE {
+                            return Err(AxiomError::invalid_argument(
+                                "message exceeds MAX_IMAGES_PER_MESSAGE",
+                            ));
+                        }
+                        image_bytes = image_bytes.saturating_add(bytes);
+                        if image_bytes > MAX_MESSAGE_IMAGE_BYTES {
+                            return Err(AxiomError::invalid_argument(
+                                "message exceeds MAX_MESSAGE_IMAGE_BYTES",
+                            ));
+                        }
+                    }
+                }
+            }
+        }
         if self.role == Role::Tool {
+            if self.content.len() != 1 || !matches!(self.content[0], ContentPart::Text { .. }) {
+                return Err(AxiomError::invalid_argument(
+                    "tool message must contain exactly one text part",
+                ));
+            }
             let text = self.text();
             let parsed: ToolOutput = serde_json::from_str(&text).map_err(|_| {
                 AxiomError::invalid_argument("tool message text must serialize a ToolOutput")
             })?;
             parsed.validate()?;
         }
-        Ok(())
+        Ok(image_bytes)
+    }
+
+    pub fn validate_shape(&self) -> Result<()> {
+        self.validate_inner().map(|_| ())
     }
 }
 
@@ -790,6 +1172,114 @@ impl JsonSchema for ToolOutput {
     }
 }
 
+/// Estimated serialized JSON length of a JSON value, in bytes.
+///
+/// Pure, allocation-free, and saturating. Strings are counted as their UTF-8 byte length plus
+/// quotes (JSON escapes are not expanded), so this is an estimate, not an exact serialization
+/// length.
+fn json_len(value: &Value) -> usize {
+    match value {
+        Value::Null => 4,
+        Value::Bool(true) => 4,
+        Value::Bool(false) => 5,
+        Value::Number(_) => 24,
+        Value::String(s) => s.len().saturating_add(2),
+        Value::Array(items) => json_array_len(items),
+        Value::Object(map) => {
+            let mut len = 2usize;
+            for (idx, (key, val)) in map.iter().enumerate() {
+                if idx > 0 {
+                    len = len.saturating_add(1);
+                }
+                len = len
+                    .saturating_add(key.len())
+                    .saturating_add(3) // quotes + colon
+                    .saturating_add(json_len(val));
+            }
+            len
+        }
+    }
+}
+
+fn json_array_len(items: &[Value]) -> usize {
+    let mut len = 2usize;
+    for (idx, item) in items.iter().enumerate() {
+        if idx > 0 {
+            len = len.saturating_add(1);
+        }
+        len = len.saturating_add(json_len(item));
+    }
+    len
+}
+
+/// Estimated serialized JSON size of a message history, in bytes.
+///
+/// Covers every serialized field: role, content parts (text byte length, or image media type +
+/// base64 data + detail), tool calls (`id`, `name`, recursive `arguments`), optional
+/// `tool_call_id` and `name`, and recursive `anthropic_blocks`, plus fixed field overhead.
+/// It is an over-approximating policy estimate, not an exact serialization length; arithmetic is
+/// saturating so pathological inputs cannot overflow.
+pub fn history_json_len(messages: &[Message]) -> usize {
+    const MESSAGE_OVERHEAD: usize = 64;
+    const PART_OVERHEAD: usize = 32;
+    const TOOL_CALL_OVERHEAD: usize = 32;
+    const OPTIONAL_FIELD_OVERHEAD: usize = 24;
+    let mut total = 2usize; // enclosing array brackets
+    for msg in messages {
+        let mut len = MESSAGE_OVERHEAD.saturating_add(msg.role.as_str().len());
+        for part in &msg.content {
+            len = len.saturating_add(PART_OVERHEAD);
+            match part {
+                ContentPart::Text { text } => len = len.saturating_add(text.len()),
+                ContentPart::Image { source, detail } => {
+                    len = len
+                        .saturating_add(source.media_type().len())
+                        .saturating_add(source.data().len());
+                    if let Some(detail) = detail {
+                        len = len
+                            .saturating_add(OPTIONAL_FIELD_OVERHEAD)
+                            .saturating_add(detail.as_str().len());
+                    }
+                }
+            }
+        }
+        for call in &msg.tool_calls {
+            len = len
+                .saturating_add(TOOL_CALL_OVERHEAD)
+                .saturating_add(call.id.len())
+                .saturating_add(call.name.len())
+                .saturating_add(json_len(&call.arguments));
+        }
+        if let Some(id) = &msg.tool_call_id {
+            len = len
+                .saturating_add(OPTIONAL_FIELD_OVERHEAD)
+                .saturating_add(id.len());
+        }
+        if let Some(name) = &msg.name {
+            len = len
+                .saturating_add(OPTIONAL_FIELD_OVERHEAD)
+                .saturating_add(name.len());
+        }
+        if let Some(blocks) = &msg.anthropic_blocks {
+            len = len.saturating_add(json_array_len(blocks));
+        }
+        total = total.saturating_add(len);
+    }
+    total
+}
+
+/// Validates history shape ([`validate_history`]) and rejects histories whose estimated
+/// serialized size exceeds [`MAX_HISTORY_BYTES`] with `invalid_argument`.
+pub fn validate_history_bounded(messages: &[Message]) -> Result<()> {
+    validate_history(messages)?;
+    if history_json_len(messages) > MAX_HISTORY_BYTES {
+        return Err(AxiomError::invalid_argument(
+            "history exceeds MAX_HISTORY_BYTES",
+        ));
+    }
+    Ok(())
+}
+
 /// Validates an imported/restored complete history for role order and tool-call pairing.
 ///
 /// Allowed structure:
@@ -809,12 +1299,18 @@ pub fn validate_history(messages: &[Message]) -> Result<()> {
     }
 
     let mut state = State::Start;
+    let mut total_image_bytes = 0usize;
     for msg in messages {
-        msg.validate_shape()?;
+        total_image_bytes = total_image_bytes.saturating_add(msg.validate_inner()?);
+        if total_image_bytes > MAX_HISTORY_IMAGE_BYTES {
+            return Err(AxiomError::invalid_argument(
+                "history exceeds MAX_HISTORY_IMAGE_BYTES",
+            ));
+        }
         match msg.role {
-            Role::User if msg.content.is_empty() => {
+            Role::User if !msg.has_text() && !msg.has_image() => {
                 return Err(AxiomError::invalid_argument(
-                    "user message must contain text",
+                    "user message must contain text or image",
                 ));
             }
             Role::Assistant if msg.content.is_empty() && msg.tool_calls.is_empty() => {
@@ -826,7 +1322,7 @@ pub fn validate_history(messages: &[Message]) -> Result<()> {
         }
         match (state, msg.role) {
             (State::Start, Role::System) => {
-                if msg.content.is_empty() {
+                if !msg.has_text() {
                     return Err(AxiomError::invalid_argument(
                         "system message must contain text",
                     ));

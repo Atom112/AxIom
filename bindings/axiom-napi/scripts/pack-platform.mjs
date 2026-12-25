@@ -41,7 +41,6 @@ fs.writeFileSync(path.join(mainDir, 'package.json'), JSON.stringify(mainManifest
 const mainTarball = execFileSync('npm', ['pack', mainDir, '--pack-destination', packDir], {
   cwd: pkgDir,
   encoding: 'utf8',
-  shell: process.platform === 'win32',
 }).trim().split(/\r?\n/).pop();
 console.log(`packed ${mainTarball}`);
 
@@ -70,7 +69,6 @@ for (const entry of suffixes) {
     const tarball = execFileSync('npm', ['pack', dir, '--pack-destination', packDir], {
       cwd: pkgDir,
       encoding: 'utf8',
-      shell: process.platform === 'win32',
     }).trim().split(/\r?\n/).pop();
     console.log(`packed ${tarball}`);
   } else {

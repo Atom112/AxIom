@@ -11,7 +11,6 @@
 #include <QString>
 #include <QThreadPool>
 
-#include <condition_variable>
 #include <functional>
 #include <map>
 #include <memory>
@@ -39,6 +38,12 @@ public:
                                        std::function<QJsonValue(const QJsonObject&)> handler);
     void setInteractiveApproval(bool enabled);
     void resolveApproval(quint64 invocation_id, bool allow);
+    /// Registers a host hook from a `HookConfig` JSON string.
+    axiom::Result<quint64> registerHook(const QString& config_json);
+    /// Unregisters a host hook by ID.
+    axiom::Result<void> unregisterHook(quint64 hook_id);
+    /// Answers a pending `hook.request` with a `HookResponse` JSON object.
+    axiom::Result<void> respondHook(quint64 request_id, const QJsonObject& response);
     axiom::Result<void> setContext(quint64 session_id, const QString& text);
     axiom::Result<void> createSession(const std::string& session_config_json,
                                       quint64* out_session_id);
@@ -47,7 +52,15 @@ public:
     axiom::Result<void> submit(quint64 session_id, const std::string& input_json,
                                quint64* out_turn_id);
     axiom::Result<void> cancel(quint64 session_id, quint64 turn_id);
+    /// Restores a session with a preserved ID from {"session_id","profile","messages"} JSON.
+    axiom::Result<quint64> restoreSession(const std::string& restore_json) const;
+    /// Lists {session_id, profile} entries as a JSON array string.
+    axiom::Result<std::string> listSessionsInfo() const;
     axiom::Result<std::string> exportMessages(quint64 session_id);
+    /// Emits one bounded tool.progress delta for an active invocation.
+    bool toolProgress(quint64 invocation_id, const QString& delta) const;
+    /// Cancels one active invocation without cancelling its turn.
+    axiom::Result<void> cancelInvocation(quint64 session_id, quint64 invocation_id) const;
     bool completeTool(quint64 invocation_id, const QJsonObject& output);
     bool providerEmit(quint64 request_id, const QJsonObject& chunk);
     bool providerComplete(quint64 request_id, const QJsonObject* error = nullptr);
@@ -68,6 +81,7 @@ public:
 signals:
     void event(const QJsonObject& event);
     void toolRequested(quint64 invocation, const QString& name, const QJsonObject& args);
+    void hookRequested(quint64 request_id, const QString& kind, const QJsonObject& payload);
     void approvalRequested(quint64 session_id, quint64 invocation, const QString& tool_name,
                            const QString& title, const QString& risk,
                            const QJsonObject& arguments);
@@ -84,34 +98,29 @@ private:
     void onWorkerFinished(quint64 session_id, StreamWorker* worker);
     void handleToolInvocation(quint64 session_id, quint64 turn_id, quint64 invocation,
                               const QString& name, const QJsonObject& args);
+    void handleHookRequest(const QJsonObject& event_obj, const QJsonObject& data);
     bool completeToolFromPool(quint64 invocation_id, const QJsonObject& output);
     void resolvePendingApproval(quint64 invocation_id, bool allow);
     void denyApprovalsForSession(quint64 session_id, std::optional<quint64> turn_id);
     void denyAllApprovals();
 
-    struct ActionEntry {
-        QString title;
-        ActionRisk risk;
-        std::function<QJsonValue(const QJsonObject&)> handler;
-    };
     struct PendingApproval {
+        quint64 request_id = 0;
         quint64 session_id = 0;
         quint64 turn_id = 0;
-        std::mutex m;
-        std::condition_variable cv;
-        bool decided = false;
-        bool allow = false;
+        quint64 invocation_id = 0;
     };
 
     std::unique_ptr<axiom::Runtime> runtime_;
+    std::optional<quint64> approval_hook_id_;
     std::map<quint64, StreamSlot> streams_;
     std::vector<std::shared_ptr<StreamWorker>> retiring_workers_;
     std::vector<std::shared_ptr<StreamWorker>> shutting_workers_;
     std::mutex handlers_mutex_;
     std::map<QString, std::function<QJsonValue(const QJsonObject&)>> handlers_;
-    std::map<QString, ActionEntry> actions_;
-    std::map<quint64, std::shared_ptr<PendingApproval>> pending_approvals_;
-    std::mutex approvals_mutex_;
+    std::map<QString, std::function<QJsonValue(const QJsonObject&)>> actions_;
+    mutable std::map<quint64, PendingApproval> pending_approvals_;
+    mutable std::mutex approvals_mutex_;
     bool interactive_approval_ = false;
     QThreadPool handler_pool_;
     bool shutting_down_ = false;

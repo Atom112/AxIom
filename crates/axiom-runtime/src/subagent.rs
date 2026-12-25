@@ -172,6 +172,7 @@ impl Tool for SubagentTool {
         };
         let (child_turn_id, outcome_rx) = match child_session.submit_with_outcome(TurnInput {
             text: spawn.task.clone(),
+            images: Vec::new(),
         }) {
             Ok(pair) => pair,
             Err(e) => {

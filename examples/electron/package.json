@@ -1,6 +1,6 @@
 {
   "name": "axiom-electron-example",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "private": true,
   "description": "Minimal AxIom Electron host example with sandboxed preload and main-process native module",
   "main": "main.cjs",

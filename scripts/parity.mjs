@@ -11,8 +11,9 @@ const outRoot = path.join(root, 'build/sdk/parity');
 const languages = ['rust', 'node', 'cpp'];
 
 function run(cmd, args, opts = {}) {
-  const needsShell = process.platform === 'win32' && cmd === 'npm';
-  execFileSync(cmd, args, { cwd: root, stdio: 'inherit', shell: needsShell, ...opts });
+  // Bare 'npm' resolves to the .cmd shim on Windows without a shell; avoids
+  // Node DEP0190 (unescaped args concatenated into a shell string).
+  execFileSync(cmd, args, { cwd: root, stdio: 'inherit', ...opts });
 }
 
 function canonical(value) {
@@ -63,6 +64,7 @@ function walkIds(value, sets) {
         } else if (key === 'turn_id') sets.turn.add(val);
         else if (key === 'invocation_id') sets.invocation.add(val);
         else if (key === 'request_id') sets.request.add(val);
+        else if (key === 'hook_id') sets.hook.add(val);
       }
       walkIds(val, sets);
     }
@@ -70,7 +72,7 @@ function walkIds(value, sets) {
 }
 
 function normalizeEvents(eventsByAlias) {
-  const sets = { session: new Set(), turn: new Set(), invocation: new Set(), request: new Set() };
+  const sets = { session: new Set(), turn: new Set(), invocation: new Set(), request: new Set(), hook: new Set() };
   walkIds(eventsByAlias, sets);
   const makeMap = (set) => {
     const values = Array.from(set).sort((a, b) => a - b);
@@ -81,6 +83,7 @@ function normalizeEvents(eventsByAlias) {
     turn: makeMap(sets.turn),
     invocation: makeMap(sets.invocation),
     request: makeMap(sets.request),
+    hook: makeMap(sets.hook),
   };
   const normalize = (value) => {
     if (Array.isArray(value)) return value.map((item) => normalize(item));
@@ -94,6 +97,7 @@ function normalizeEvents(eventsByAlias) {
           else if (k === 'turn_id') out[k] = maps.turn.get(val) ?? val;
           else if (k === 'invocation_id') out[k] = maps.invocation.get(val) ?? val;
           else if (k === 'request_id') out[k] = maps.request.get(val) ?? val;
+          else if (k === 'hook_id') out[k] = maps.hook.get(val) ?? val;
           else out[k] = val;
         } else out[k] = normalize(val);
       }
@@ -129,7 +133,7 @@ function checkStructure(language, scenario, result, errors) {
 
 function main() {
   const verifyOnly = process.argv.includes('--verify-only');
-  const schema = JSON.parse(fs.readFileSync(path.join(root, 'schema/events.v1.json'), 'utf8'));
+  const schema = JSON.parse(fs.readFileSync(path.join(root, 'schema/events.v2.json'), 'utf8'));
   const scenarios = fs.readdirSync(contractsDir).filter((f) => f.endsWith('.json')).sort();
   fs.mkdirSync(outRoot, { recursive: true });
 

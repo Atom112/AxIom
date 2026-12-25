@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use axiom_core::event::Event;
 use axiom_core::{
-    AgentProfile, InvocationId, Message, Result, SessionConfig, SessionId, ToolOutput, TurnId,
-    TurnInput,
+    AgentProfile, HookConfig, HookId, HookRequestId, HookResponse, InvocationId, Message, Result,
+    SessionConfig, SessionId, ToolOutput, TurnId, TurnInput,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{State, Window};
@@ -187,4 +187,39 @@ pub async fn axiom_delete<R: tauri::Runtime>(
 ) -> Result<()> {
     let sid = SessionId::new(session_id)?;
     state.delete_for(window.label(), sid).await
+}
+
+/// Registers a host hook owned by the calling window.
+#[tauri::command]
+pub async fn axiom_hook_register<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    config: HookConfig,
+) -> Result<u64> {
+    state
+        .hook_register_for(window.label(), config)
+        .map(|id| id.get())
+}
+
+/// Unregisters a host hook owned by the calling window.
+#[tauri::command]
+pub async fn axiom_hook_unregister<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    hook_id: u64,
+) -> Result<()> {
+    let id = HookId::new(hook_id)?;
+    state.hook_unregister_for(window.label(), id)
+}
+
+/// Answers a pending `hook.request` owned by the calling window.
+#[tauri::command]
+pub async fn axiom_hook_respond<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    request_id: u64,
+    response: HookResponse,
+) -> Result<()> {
+    let id = HookRequestId::new(request_id)?;
+    state.hook_respond_for(window.label(), id, response)
 }

@@ -59,7 +59,12 @@ async fn prompt_fragments_once_per_turn_not_persisted() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text":"x"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     loop {
         let event = pump.next(Duration::from_secs(3)).await;
         if let EventKind::ToolInvocationRequested(data) = &event.kind {
@@ -192,7 +197,12 @@ async fn hook_order_argument_edit_short_circuit_and_errors() {
     let mut pump = Pump::new(session.subscribe(0).unwrap());
     provider.push(tool_items("call_1", "echo", &json!({"text":"orig"}), 1, 1));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(
         events
@@ -251,7 +261,12 @@ async fn hook_order_argument_edit_short_circuit_and_errors() {
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     provider2.push(tool_items("call_1", "echo", &json!({"text":"orig"}), 1, 1));
     provider2.push(text_items("done", 1, 1));
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let _ = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert_eq!(
         *echo2.calls.lock().unwrap(),
@@ -288,7 +303,12 @@ async fn hook_order_argument_edit_short_circuit_and_errors() {
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
     provider3.push(tool_items("call_1", "echo", &json!({"text":"orig"}), 1, 1));
     provider3.push(text_items("done", 1, 1));
-    session3.submit(TurnInput { text: "go".into() }).unwrap();
+    session3
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
     assert!(echo3.calls.lock().unwrap().is_empty());
     assert!(events3.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if d.output.error.as_ref().unwrap().code == ErrorCode::InvalidArgument)));
@@ -328,7 +348,12 @@ async fn hook_order_argument_edit_short_circuit_and_errors() {
         .unwrap();
     let session4 = runtime4.session(sid4).unwrap();
     let mut pump4 = Pump::new(session4.subscribe(0).unwrap());
-    session4.submit(TurnInput { text: "go".into() }).unwrap();
+    session4
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events4 = collect_terminal(&mut pump4, Duration::from_secs(3)).await;
     match &events4.last().unwrap().kind {
         EventKind::TurnFailed(d) => {
@@ -377,7 +402,12 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
         .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     match &events.last().unwrap().kind {
         EventKind::TurnFailed(d) => assert_eq!(d.error.code, ErrorCode::InvalidArgument),
@@ -410,7 +440,12 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
     provider2.push(tool_items("call_1", "dyn_tool", &json!({"text":"x"}), 1, 1));
     provider2.push(text_items("done", 1, 1));
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(events2.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error && d.output.result == Some(json!("dynamic-result")))));
     assert_eq!(session2.export_messages().last().unwrap().text(), "done");
@@ -430,7 +465,12 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
         .unwrap();
     let session3 = runtime3.session(sid3).unwrap();
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
-    session3.submit(TurnInput { text: "go".into() }).unwrap();
+    session3
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
     assert!(
         matches!(&events3.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.message == "provider unavailable")
@@ -455,7 +495,12 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
         .unwrap();
     let session4 = runtime4.session(sid4).unwrap();
     let mut pump4 = Pump::new(session4.subscribe(0).unwrap());
-    session4.submit(TurnInput { text: "go".into() }).unwrap();
+    session4
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events4 = collect_terminal(&mut pump4, Duration::from_secs(3)).await;
     assert!(
         matches!(&events4.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::InvalidArgument)
@@ -498,11 +543,210 @@ async fn dynamic_tools_conflicts_execution_and_invalid_prompt_fragments() {
     let sid5 = runtime5.create_session(session_config(prof5)).unwrap();
     let session5 = runtime5.session(sid5).unwrap();
     let mut pump5 = Pump::new(session5.subscribe(0).unwrap());
-    session5.submit(TurnInput { text: "go".into() }).unwrap();
+    session5
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events5 = collect_terminal(&mut pump5, Duration::from_secs(3)).await;
     assert!(
         matches!(&events5.last().unwrap().kind, EventKind::TurnFailed(d) if d.error.code == ErrorCode::InvalidArgument)
     );
     assert_eq!(provider5.request_count(), 0);
     let _ = json!({});
+}
+
+struct GrowRequestHook;
+
+#[async_trait]
+impl TurnHook for GrowRequestHook {
+    async fn before_iteration(&self, _ctx: &IterationContext, req: &mut ChatRequest) -> Result<()> {
+        req.messages.push(Message::user("x".repeat(2000)));
+        Ok(())
+    }
+
+    async fn on_tool_call(
+        &self,
+        _ctx: &ToolContext,
+        _call: &mut ToolCall,
+    ) -> Result<Option<ToolOutput>> {
+        Ok(None)
+    }
+
+    async fn after_iteration(&self, _ctx: &IterationContext, _messages: &[Message]) -> Result<()> {
+        Ok(())
+    }
+}
+
+struct ClearToolsHook;
+
+#[async_trait]
+impl TurnHook for ClearToolsHook {
+    async fn before_iteration(&self, _ctx: &IterationContext, req: &mut ChatRequest) -> Result<()> {
+        req.tools.clear();
+        Ok(())
+    }
+
+    async fn on_tool_call(
+        &self,
+        _ctx: &ToolContext,
+        _call: &mut ToolCall,
+    ) -> Result<Option<ToolOutput>> {
+        Ok(None)
+    }
+
+    async fn after_iteration(&self, _ctx: &IterationContext, _messages: &[Message]) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hook_cannot_exceed_context_budget() {
+    // A hook that grows the request over budget fails the turn before any provider request.
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime
+        .register_turn_hook(Arc::new(GrowRequestHook))
+        .unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(Vec::new());
+    prof.context_budget = Some(axiom_core::ContextBudget {
+        max_input_tokens: 100,
+    });
+    let sid = runtime.create_session(session_config(prof)).unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    match &events.last().unwrap().kind {
+        EventKind::TurnFailed(d) => {
+            assert_eq!(d.error.code, ErrorCode::InvalidArgument);
+            assert_eq!(d.error.message, "context_budget_exceeded");
+        }
+        other => panic!("unexpected terminal: {other:?}"),
+    }
+    assert_eq!(provider.request_count(), 0);
+    assert!(session.export_messages().is_empty());
+
+    // A hook that only filters tools keeps the request valid and within budget.
+    let provider2 = ScriptedProvider::new("p2");
+    let runtime2 = runtime_with(turn_config());
+    runtime2.register_provider(provider2.clone()).unwrap();
+    runtime2.register_host_tool(echo_spec()).unwrap();
+    runtime2
+        .register_turn_hook(Arc::new(ClearToolsHook))
+        .unwrap();
+    let mut prof2 = profile("p2", "m");
+    prof2.tools = Some(vec!["echo".into()]);
+    prof2.context_budget = Some(axiom_core::ContextBudget {
+        max_input_tokens: 1000,
+    });
+    let sid2 = runtime2.create_session(session_config(prof2)).unwrap();
+    let session2 = runtime2.session(sid2).unwrap();
+    let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
+    provider2.push(text_items("done", 1, 1));
+    session2
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
+    let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
+    assert!(matches!(
+        events2.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+    let req = &provider2.requests()[0];
+    assert!(req.tools.is_empty());
+    assert_eq!(
+        req.messages
+            .iter()
+            .map(|m| (m.role, m.text()))
+            .collect::<Vec<_>>(),
+        vec![(axiom_core::Role::User, "go".to_string())]
+    );
+}
+
+struct RecordingMessagesHook {
+    seen: Arc<Mutex<Vec<Vec<Message>>>>,
+}
+
+#[async_trait]
+impl TurnHook for RecordingMessagesHook {
+    async fn before_iteration(&self, _ctx: &IterationContext, req: &mut ChatRequest) -> Result<()> {
+        self.seen.lock().unwrap().push(req.messages.clone());
+        Ok(())
+    }
+
+    async fn on_tool_call(
+        &self,
+        _ctx: &ToolContext,
+        _call: &mut ToolCall,
+    ) -> Result<Option<ToolOutput>> {
+        Ok(None)
+    }
+
+    async fn after_iteration(&self, _ctx: &IterationContext, _messages: &[Message]) -> Result<()> {
+        Ok(())
+    }
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hook_receives_already_trimmed_request() {
+    let provider = ScriptedProvider::new("p");
+    let runtime = runtime_with(turn_config());
+    runtime.register_provider(provider.clone()).unwrap();
+    let seen = Arc::new(Mutex::new(Vec::new()));
+    runtime
+        .register_turn_hook(Arc::new(RecordingMessagesHook { seen: seen.clone() }))
+        .unwrap();
+    let mut prof = profile("p", "m");
+    prof.tools = Some(Vec::new());
+    prof.context_budget = Some(axiom_core::ContextBudget {
+        max_input_tokens: 16,
+    });
+    let initial = vec![
+        Message::user("u".repeat(300)),
+        Message::assistant("a".repeat(300)),
+        Message::user("x".repeat(300)),
+        Message::assistant("b".repeat(300)),
+        Message::user("new"),
+        Message::assistant("new-a"),
+    ];
+    let sid = runtime
+        .create_session(axiom_core::SessionConfig {
+            profile: prof,
+            initial_messages: initial,
+        })
+        .unwrap();
+    let session = runtime.session(sid).unwrap();
+    let mut pump = Pump::new(session.subscribe(0).unwrap());
+    provider.push(text_items("ok", 1, 1));
+    session
+        .submit(TurnInput {
+            text: "now".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
+    let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
+    assert!(matches!(
+        events.last().unwrap().kind,
+        EventKind::TurnCompleted(_)
+    ));
+    let expected = vec![
+        Message::user("new"),
+        Message::assistant("new-a"),
+        Message::user("now"),
+    ];
+    let seen = seen.lock().unwrap();
+    assert_eq!(seen.len(), 1);
+    assert_eq!(seen[0], expected);
+    assert_eq!(provider.requests()[0].messages, expected);
 }

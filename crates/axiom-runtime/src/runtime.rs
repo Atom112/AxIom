@@ -8,9 +8,10 @@ use std::thread::JoinHandle;
 use axiom_core::config::validate_provider_config;
 use axiom_core::event::DiagnosticLevel;
 use axiom_core::{
-    AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, PromptSource, Provider,
-    ProviderError, RequestId, Result, RetryConfig, RuntimeConfig, SessionConfig, SessionId,
-    SessionStore, StreamChunk, Tool, ToolOutput, ToolProvider, ToolSpec, TurnHook, TurnId,
+    AgentProfile, AxiomError, BridgeConfig, HookId, HookRequestId, InvocationId, Message,
+    PromptSource, Provider, ProviderError, RequestId, Result, RetryConfig, RuntimeConfig,
+    SessionConfig, SessionId, SessionStore, StreamChunk, Tool, ToolOutput, ToolProvider, ToolSpec,
+    TurnHook, TurnId,
 };
 use axiom_providers::RetryPolicy;
 use serde_json::Value;
@@ -19,6 +20,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{self, BridgeMap};
+use crate::hooks::{HostHookEntry, PendingHookRequest, remove_turn_hook_requests};
 use crate::progress::{self, ProgressCommand};
 use crate::session::{Session, SessionState, TurnOutcome, allocate_id, emit_session_created};
 use crate::store::{MemorySessionStore, run_on_internal};
@@ -92,9 +94,14 @@ pub(crate) struct RuntimeInner {
     pub next_turn_id: AtomicU64,
     pub next_invocation_id: AtomicU64,
     pub next_request_id: AtomicU64,
+    pub next_hook_id: AtomicU64,
+    pub next_hook_request_id: AtomicU64,
     pub store: Arc<dyn SessionStore>,
     pub memory_store: Option<Arc<MemorySessionStore>>,
     pub pending_invocations: Mutex<HashMap<InvocationId, PendingInvocation>>,
+    pub pending_hooks: Mutex<HashMap<HookRequestId, PendingHookRequest>>,
+    pub host_hooks: Mutex<HashMap<HookId, HostHookEntry>>,
+    pub host_actions: Mutex<HashMap<String, (String, crate::host::ActionRisk)>>,
     pub active_invocations: Mutex<HashMap<InvocationId, ActiveInvocation>>,
     /// Bounded queue feeding the single `tool.progress` worker.
     pub progress_tx: mpsc::Sender<ProgressCommand>,
@@ -162,6 +169,10 @@ impl RuntimeInner {
         for tx in cancelled_outcomes {
             let _ = tx.send(TurnOutcome::Cancelled);
         }
+        self.pending_hooks
+            .lock()
+            .unwrap_or_else(|e| e.into_inner())
+            .clear();
         let sender = self
             .manager
             .shutdown_tx
@@ -221,6 +232,7 @@ impl RuntimeInner {
             }
         }
         bridge::remove_turn_bridge_requests(&self.bridge, session_id, turn_id);
+        remove_turn_hook_requests(&self.pending_hooks, session_id, turn_id);
     }
 
     pub(crate) fn session_state(&self, id: SessionId) -> Result<Arc<SessionState>> {
@@ -302,9 +314,14 @@ impl Runtime {
             next_turn_id: AtomicU64::new(0),
             next_invocation_id: AtomicU64::new(0),
             next_request_id: AtomicU64::new(0),
+            next_hook_id: AtomicU64::new(0),
+            next_hook_request_id: AtomicU64::new(0),
             store,
             memory_store,
             pending_invocations: Mutex::new(HashMap::new()),
+            pending_hooks: Mutex::new(HashMap::new()),
+            host_hooks: Mutex::new(HashMap::new()),
+            host_actions: Mutex::new(HashMap::new()),
             active_invocations: Mutex::new(HashMap::new()),
             progress_tx,
             subagent_links: Mutex::new(HashMap::new()),
@@ -522,7 +539,7 @@ impl Runtime {
         let handle = self.inner.handle.clone();
         let loaded = run_on_internal(&handle, async move { store.load(id).await });
         let validated = match loaded {
-            Ok(Ok(msgs)) => axiom_core::model::validate_history(&msgs).map(|_| msgs),
+            Ok(Ok(msgs)) => axiom_core::model::validate_history_bounded(&msgs).map(|_| msgs),
             Ok(Err(e)) => Err(e),
             Err(e) => Err(e),
         };
@@ -646,7 +663,7 @@ impl Runtime {
                 ));
             }
         }
-        if let Err(e) = axiom_core::model::validate_history(&history) {
+        if let Err(e) = axiom_core::model::validate_history_bounded(&history) {
             self.inner
                 .restoring
                 .lock()
@@ -737,6 +754,24 @@ impl Runtime {
             .collect();
         ids.sort();
         ids
+    }
+
+    /// Returns `(session_id, profile)` pairs for all registered sessions, sorted by ascending ID.
+    ///
+    /// The snapshot is taken under a single lock on the sessions table, so a concurrent delete
+    /// cannot make the listing fail part-way through.
+    pub fn list_session_infos(&self) -> Vec<(SessionId, AgentProfile)> {
+        let sessions = self
+            .inner
+            .sessions
+            .lock()
+            .unwrap_or_else(|e| e.into_inner());
+        let mut infos: Vec<(SessionId, AgentProfile)> = sessions
+            .iter()
+            .map(|(id, state)| (*id, state.profile.clone()))
+            .collect();
+        infos.sort_by_key(|(id, _)| *id);
+        infos
     }
 
     fn check_idle_for_delete(state: &Arc<SessionState>) -> Result<()> {
@@ -932,9 +967,10 @@ impl Runtime {
     ///
     /// The invocation yields exactly one cancellation-form `tool.completed` (`is_error: true`,
     /// `error.code: "cancelled"`) and the turn continues so the model sees the cancelled result.
-    /// Unknown, completed, or other-session invocations return `not_found`. If a host tool's
-    /// result was already submitted but not yet processed, returns `invalid_state` with message
-    /// `invocation result already submitted`.
+    /// Unknown, completed, or other-session invocations return `not_found`. A result that was
+    /// already submitted and processed wins over the cancellation (the call then reports
+    /// success but the original result stands; the driver's cancelled branch only runs when the
+    /// token fired before the result was accepted).
     ///
     /// Lock ordering: the active-invocation lock is released before the pending-invocation lock
     /// is touched, so no two maps are ever locked together.
@@ -994,19 +1030,25 @@ pub(crate) fn cancel_invocation_inner(
             .ok_or_else(|| AxiomError::not_found("invocation not found"))?;
         (inv.cancel.clone(), inv.is_host)
     };
+    // Cancel the token BEFORE dropping the pending sender: the driver's `rx` resolves `Err` as
+    // soon as the sender is dropped, and its handler checks `ctx.cancel.is_cancelled()` to map
+    // that to a cancelled `ToolOutput`. If the sender were dropped first, the driver could
+    // observe `rx Err` with the token still unset and fail the turn with `not_found`.
+    cancel.cancel();
     if is_host {
         let removed = inner
             .pending_invocations
             .lock()
             .unwrap_or_else(|e| e.into_inner())
             .remove(&invocation_id);
+        // The driver's cancellation branch removes the pending entry after the token fires, so
+        // the entry may already be gone by the time we reach here. The token above is cancelled
+        // and the active entry was present when we started, so the cancellation has already
+        // taken effect: report success instead of racing the driver for the entry.
         if removed.is_none() {
-            return Err(AxiomError::invalid_state(
-                "invocation result already submitted",
-            ));
+            return Ok(());
         }
     }
-    cancel.cancel();
     Ok(())
 }
 

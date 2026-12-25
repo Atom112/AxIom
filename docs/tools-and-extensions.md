@@ -84,7 +84,10 @@ cancellation.
   the request, including parameters and filtering tools. After hooks run, generation parameters and
   model are revalidated and every tool must be an exact, unchanged spec from the session's allowed set;
   hooks may only filter tools, not modify or add them. `before_iteration` is rerun for each iteration;
-  retries reuse the same request without rerunning hooks.
+  retries reuse the same request without rerunning hooks. Built-in context-budget trimming runs
+  before hooks, so hooks receive the already-trimmed request and must keep it within
+  `AgentProfile.context_budget`; a request over budget after hooks fails the turn with
+  `invalid_argument` (`context_budget_exceeded`) without sending it.
 - **TurnHook::on_tool_call**: runs in registration order with the call context and a mutable
   `ToolCall`. Arguments may be changed and are revalidated before execution; the original `id` and
   `name` must remain unchanged (otherwise the turn fails with `invalid_argument`). The first hook
@@ -121,7 +124,10 @@ registered tool names through a host-supplied `ApprovalHandler`:
 - `ApprovalDecision::Deny` short-circuits execution into a failed `ToolOutput`
   (`permission_denied`, message `denied by user`) emitted as `tool.completed` without running the
   tool. The denial is written to tool history like any failed result, so the model sees it and can
-  adjust. An `Err` from the handler terminates the turn like any extension error.
+  adjust. `ApprovalDecision::Output(output)` supplies any custom short-circuit `ToolOutput` (for
+  example a denial with a host-specific message), and `ApprovalDecision::AllowWithArguments(args)`
+  rewrites the call arguments before the usual schema revalidation. An `Err` from the handler
+  terminates the turn like any extension error.
 
 ```rust
 use std::sync::Arc;
@@ -143,11 +149,50 @@ let hook = runtime.register_approval_hook(
 runtime.register_host_action(&hook, note_spec, "Edit note", ActionRisk::Write)?;
 ```
 
-Host bindings offer the same flow at their own level: Node `AgentRuntime.createControlledSession`
-with `registerAction`/`ControlledSession` (see [embedding.md](embedding.md)), and Qt
-`AxiomClient.registerAction` with `setInteractiveApproval`/`resolveApproval` and the
-`approvalRequested` signal. When interactive approval is off, Qt actions with a non-`Read` risk are
-denied immediately with `permission_denied`.
+## Host hooks over the C ABI
+
+Phase 1 exposes two hook kinds over the language-neutral bridge: `prompt_source` and
+`on_tool_call` (including approval policy and action registration). Rust embeddings keep using the
+traits above directly; every ABI-based host uses the same runtime path:
+
+- `axiom_hook_register(runtime, hook_config_json, &hook_id)` registers a `HookConfig`
+  (`kind: "prompt_source" | "on_tool_call"`; `before_iteration`, `after_iteration`, and
+  `tool_provider` are reserved and rejected with `invalid_argument` until a later phase). An
+  `on_tool_call` registration may carry `approval_policy: {"auto_allow": [...]}` (default
+  `["read"]`); it installs the internal `ApprovalHook` backed by the same event bridge.
+- `axiom_action_register(runtime, action_json)` registers a host tool plus its approval metadata
+  (`ActionConfig = {tool, title, risk}`) atomically; `axiom_action_unregister(runtime, name)` removes
+  both. A blank title falls back to the tool name.
+- Hook calls arrive on the session event stream as `hook.request` events
+  (`{hook_id, request_id, kind, payload}`): `prompt_source` carries `{}`; `on_tool_call` carries
+  `{invocation_id, tool_call_id, call}` plus `approval: {title, risk}` for approval-gated calls.
+  The host answers out of band with `axiom_hook_respond(runtime, request_id, response_json)` where
+  the response is exactly one of `{"result": ...}` or `{"error": {code, message}}`.
+- Responses are validated before consumption: a malformed shape returns `invalid_argument` and the
+  request stays pending for a corrected reply. `prompt_source` returns `{"fragments": [Message]}`;
+  `on_tool_call` returns `{"arguments"?: object, "output"?: ToolOutput}` (`arguments` is revalidated
+  against the tool schema; `output` short-circuits execution). For approval-gated calls,
+  `{"result": {}}` allows, `{"result": {"output": ToolOutput}}` supplies the denial/short-circuit
+  output, and `{"error": ...}` fails the turn.
+- Pending hook requests are bounded by `event_capacity`; a full table fails the turn with
+  `invalid_state` / `hook_queue_full`. Each `request_id` is one-shot (duplicate/late/unknown replies
+  return `not_found`). Cancellation and shutdown unblock the wait and remove pending entries. The
+  host's event pump must never block waiting for a hook response: dispatch the work and answer from
+  the UI thread or a worker.
+
+Host bindings are thin wrappers over these exports: Node exposes `AgentRuntime.registerHook`,
+`unregisterHook`, `hookRespond`; all `ControlledSession`s on one `AgentRuntime` share a single
+runtime-owned approval hook (registered on the first session, unregistered when the last closes),
+and the session answering a `hook.request` applies its own `autoAllow` policy before consulting its
+approval handler. Qt exposes `AxiomClient.registerHook`, `unregisterHook`, `respondHook`, and the
+`hookRequested` signal, with `registerAction`/`setInteractiveApproval`/`resolveApproval`/
+`approvalRequested` kept as aliases over the same path. See [embedding.md](embedding.md). When
+interactive approval is off, Qt write/destructive actions are denied with `permission_denied` and
+message `approval required`; Node's `ControlledSession` preserves `denied by user` for denied
+decisions and `approval required` when no approval handler is configured. Node's `ControlledSession`
+also exposes per-action progress and cancellation through `ActionContext` (`progress(delta)` and
+`signal`) and `ControlledSession.cancelInvocation(invocationId)`; these are binding wrappers over the
+runtime semantics described above.
 
 ## Subagents
 

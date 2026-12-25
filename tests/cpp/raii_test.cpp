@@ -150,6 +150,30 @@ int main() {
         CHECK(axiom::detail::code_from_error_json("{\"code\":\"nope\",\"message\":\"x\"}", -42) == -42);
         CHECK(AXIOM_ERROR_PERMISSION_DENIED == -9);
     }
+    // Hook and action wrappers surface backend validation and lifecycle rules.
+    {
+        auto bad_hook = runtime2.hook_register("{\"kind\":\"before_iteration\"}");
+        CHECK(!bad_hook.is_ok());
+        CHECK(bad_hook.code == AXIOM_ERROR_INVALID_ARGUMENT);
+        auto prompt_hook = runtime2.hook_register("{\"kind\":\"prompt_source\"}");
+        CHECK(prompt_hook.is_ok());
+        CHECK(*prompt_hook > 0);
+        auto removed = runtime2.hook_unregister(*prompt_hook);
+        CHECK(removed.is_ok());
+        CHECK(runtime2.hook_unregister(*prompt_hook).code == AXIOM_ERROR_NOT_FOUND);
+        CHECK(runtime2.hook_respond(9999, "{\"result\":{}}").code == AXIOM_ERROR_NOT_FOUND);
+        CHECK(runtime2.hook_respond(1, "{bad").code == AXIOM_ERROR_INVALID_ARGUMENT);
+        auto bad_action = runtime2.action_register("{\"risk\":\"write\"}");
+        CHECK(!bad_action.is_ok());
+        CHECK(bad_action.code == AXIOM_ERROR_INVALID_ARGUMENT);
+        const std::string action_json =
+            "{\"tool\":{\"name\":\"note\",\"description\":\"Note\","
+            "\"parameters\":{\"type\":\"object\"}},\"title\":\"Note\",\"risk\":\"write\"}";
+        CHECK(runtime2.action_register(action_json).is_ok());
+        CHECK(runtime2.action_register(action_json).code == AXIOM_ERROR_INVALID_ARGUMENT);
+        CHECK(runtime2.action_unregister("note").is_ok());
+        CHECK(runtime2.action_unregister("note").code == AXIOM_ERROR_NOT_FOUND);
+    }
     // Destructor releases runtime when the last owner goes away.
     session = axiom::Session{};
     return 0;

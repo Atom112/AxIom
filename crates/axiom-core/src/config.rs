@@ -9,7 +9,7 @@ use std::collections::BTreeMap;
 use serde_json::Value;
 
 use crate::error::{AxiomError, Result};
-use crate::model::{GenerationParams, Message, validate_history};
+use crate::model::{GenerationParams, ImagePart, Message, validate_history_bounded};
 
 pub fn default_event_capacity() -> usize {
     4096
@@ -334,6 +334,12 @@ pub enum TurnPolicy {
     Fifo,
 }
 
+/// Optional input-token budget for request trimming.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+pub struct ContextBudget {
+    pub max_input_tokens: u32,
+}
+
 /// Conversation profile captured at session creation.
 #[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
 pub struct AgentProfile {
@@ -351,6 +357,8 @@ pub struct AgentProfile {
     pub tool_concurrency: u32,
     #[serde(default)]
     pub turn_policy: TurnPolicy,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub context_budget: Option<ContextBudget>,
 }
 
 impl AgentProfile {
@@ -365,6 +373,7 @@ impl AgentProfile {
             max_iterations: default_max_iterations(),
             tool_concurrency: default_tool_concurrency(),
             turn_policy: TurnPolicy::Reject,
+            context_budget: None,
         }
     }
 
@@ -387,6 +396,13 @@ impl AgentProfile {
         if self.tool_concurrency == 0 {
             return Err(AxiomError::invalid_argument(
                 "profile.tool_concurrency must be a positive integer",
+            ));
+        }
+        if let Some(budget) = &self.context_budget
+            && budget.max_input_tokens == 0
+        {
+            return Err(AxiomError::invalid_argument(
+                "profile.context_budget.max_input_tokens must be a positive integer",
             ));
         }
         self.params.validate()?;
@@ -420,7 +436,7 @@ pub struct SessionConfig {
 impl SessionConfig {
     pub fn validate(&self) -> Result<()> {
         self.profile.validate()?;
-        validate_history(&self.initial_messages)
+        validate_history_bounded(&self.initial_messages)
     }
 }
 
@@ -433,15 +449,35 @@ pub const MAX_SESSION_CONTEXT_BYTES: usize = 1024 * 1024;
 /// Maximum UTF-8 byte length of a single `tool.progress` delta.
 pub const MAX_TOOL_PROGRESS_DELTA_BYTES: usize = 16 * 1024;
 
-/// One user turn input.
+/// Maximum decoded bytes of one image part.
+pub const MAX_IMAGE_BYTES: usize = 5 * 1024 * 1024;
+
+/// Maximum image parts in one message (and in one `TurnInput.images`).
+pub const MAX_IMAGES_PER_MESSAGE: usize = 8;
+
+/// Maximum total decoded image bytes in one message.
+pub const MAX_MESSAGE_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Maximum total decoded image bytes accepted in one `TurnInput`.
+pub const MAX_TURN_IMAGE_BYTES: usize = 20 * 1024 * 1024;
+
+/// Maximum total decoded image bytes across imported/restored history.
+pub const MAX_HISTORY_IMAGE_BYTES: usize = 64 * 1024 * 1024;
+
+/// Maximum estimated serialized size of an imported or restored message history, in bytes.
+pub const MAX_HISTORY_BYTES: usize = 32 * 1024 * 1024;
+
+/// One user turn input. Images are appended after the text part by the runtime.
 #[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
 pub struct TurnInput {
     pub text: String,
+    #[serde(default, skip_serializing_if = "Vec::is_empty")]
+    pub images: Vec<ImagePart>,
 }
 
 impl TurnInput {
     pub fn validate(&self) -> Result<()> {
-        if self.text.trim().is_empty() {
+        if self.text.trim().is_empty() && self.images.is_empty() {
             return Err(AxiomError::invalid_argument(
                 "turn input text must not be blank",
             ));
@@ -450,6 +486,20 @@ impl TurnInput {
             return Err(AxiomError::invalid_argument(
                 "turn input exceeds maximum size",
             ));
+        }
+        if self.images.len() > MAX_IMAGES_PER_MESSAGE {
+            return Err(AxiomError::invalid_argument(
+                "turn input exceeds MAX_IMAGES_PER_MESSAGE",
+            ));
+        }
+        let mut image_bytes = 0usize;
+        for image in &self.images {
+            image_bytes = image_bytes.saturating_add(image.validate()?);
+            if image_bytes > MAX_TURN_IMAGE_BYTES {
+                return Err(AxiomError::invalid_argument(
+                    "turn input exceeds MAX_TURN_IMAGE_BYTES",
+                ));
+            }
         }
         Ok(())
     }
@@ -508,6 +558,249 @@ impl SpawnArgs {
             }
         }
         Ok(())
+    }
+}
+
+/// Host hook kind (wire enum). All five values are reserved; phase 1 implements `prompt_source`
+/// and `on_tool_call`.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum HookKind {
+    PromptSource,
+    BeforeIteration,
+    OnToolCall,
+    AfterIteration,
+    ToolProvider,
+}
+
+impl HookKind {
+    /// Wire spelling (`snake_case`).
+    pub const fn as_str(self) -> &'static str {
+        match self {
+            HookKind::PromptSource => "prompt_source",
+            HookKind::BeforeIteration => "before_iteration",
+            HookKind::OnToolCall => "on_tool_call",
+            HookKind::AfterIteration => "after_iteration",
+            HookKind::ToolProvider => "tool_provider",
+        }
+    }
+}
+
+/// Risk classification wire value used by `ActionConfig` and approval payloads.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(rename_all = "snake_case")]
+pub enum ActionRiskConfig {
+    Read,
+    Write,
+    Destructive,
+}
+
+/// Default approval policy: `read` actions run without asking the host.
+pub fn default_auto_allow() -> Vec<ActionRiskConfig> {
+    vec![ActionRiskConfig::Read]
+}
+
+/// Approval policy attached to an `on_tool_call` host hook.
+#[derive(Debug, Clone, PartialEq, Eq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ApprovalPolicyConfig {
+    #[serde(default = "default_auto_allow")]
+    pub auto_allow: Vec<ActionRiskConfig>,
+}
+
+impl Default for ApprovalPolicyConfig {
+    fn default() -> Self {
+        Self {
+            auto_allow: default_auto_allow(),
+        }
+    }
+}
+
+/// Host hook registration configuration.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HookConfig {
+    pub kind: HookKind,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub approval_policy: Option<ApprovalPolicyConfig>,
+}
+
+impl<'de> Deserialize<'de> for HookConfig {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        #[derive(Deserialize)]
+        #[serde(deny_unknown_fields)]
+        struct RawHookConfig {
+            kind: HookKind,
+            #[serde(default)]
+            approval_policy: Option<ApprovalPolicyConfig>,
+        }
+        let raw = RawHookConfig::deserialize(deserializer)?;
+        if raw.approval_policy.is_some() && raw.kind != HookKind::OnToolCall {
+            return Err(serde::de::Error::custom(
+                "approval_policy is only valid for kind on_tool_call",
+            ));
+        }
+        Ok(HookConfig {
+            kind: raw.kind,
+            approval_policy: raw.approval_policy,
+        })
+    }
+}
+
+impl JsonSchema for HookConfig {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "HookConfig".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let kind = serde_json::to_value(generator.subschema_for::<HookKind>()).unwrap();
+        let policy =
+            serde_json::to_value(generator.subschema_for::<ApprovalPolicyConfig>()).unwrap();
+        let other_kinds = serde_json::json!([
+            "prompt_source",
+            "before_iteration",
+            "after_iteration",
+            "tool_provider"
+        ]);
+        let value = serde_json::json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "allOf": [kind, { "const": "on_tool_call" }] },
+                        "approval_policy": policy
+                    },
+                    "required": ["kind"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": {
+                        "kind": { "allOf": [kind, { "enum": other_kinds }] }
+                    },
+                    "required": ["kind"],
+                    "additionalProperties": false
+                }
+            ]
+        });
+        schemars::Schema::try_from(value).expect("valid hook config schema")
+    }
+}
+
+/// Host action registration: a host tool plus human-facing approval metadata.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize, JsonSchema)]
+#[serde(deny_unknown_fields)]
+pub struct ActionConfig {
+    pub tool: crate::model::ToolSpec,
+    #[serde(default)]
+    pub title: String,
+    pub risk: ActionRiskConfig,
+}
+
+impl ActionConfig {
+    /// Display title; a blank title falls back to the tool name.
+    pub fn display_title(&self) -> &str {
+        if self.title.trim().is_empty() {
+            &self.tool.name
+        } else {
+            &self.title
+        }
+    }
+}
+
+/// Host reply to `hook.request`: exactly one of `result` or `error` must be present.
+#[derive(Debug, Clone, PartialEq, Serialize)]
+pub struct HookResponse {
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub result: Option<Value>,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    pub error: Option<AxiomError>,
+}
+
+impl HookResponse {
+    /// Success response carrying a result object.
+    pub fn from_result(result: Value) -> Self {
+        Self {
+            result: Some(result),
+            error: None,
+        }
+    }
+
+    /// Error response terminating (or cancelling) the hook call.
+    pub fn from_error(error: AxiomError) -> Self {
+        Self {
+            result: None,
+            error: Some(error),
+        }
+    }
+}
+
+impl<'de> Deserialize<'de> for HookResponse {
+    fn deserialize<D: serde::Deserializer<'de>>(
+        deserializer: D,
+    ) -> std::result::Result<Self, D::Error> {
+        let value = Value::deserialize(deserializer)?;
+        let Value::Object(mut map) = value else {
+            return Err(serde::de::Error::custom(
+                "hook response must be a JSON object",
+            ));
+        };
+        if let Some(key) = map
+            .keys()
+            .find(|k| k.as_str() != "result" && k.as_str() != "error")
+        {
+            return Err(serde::de::Error::custom(format!(
+                "unknown hook response field {key:?}"
+            )));
+        }
+        let has_result = map.contains_key("result");
+        let has_error = map.contains_key("error");
+        match (has_result, has_error) {
+            (true, false) => Ok(Self {
+                result: map.remove("result"),
+                error: None,
+            }),
+            (false, true) => {
+                let raw = map.remove("error").unwrap_or(Value::Null);
+                let error: AxiomError =
+                    serde_json::from_value(raw).map_err(serde::de::Error::custom)?;
+                Ok(Self {
+                    result: None,
+                    error: Some(error),
+                })
+            }
+            _ => Err(serde::de::Error::custom(
+                "hook response must contain exactly one of result or error",
+            )),
+        }
+    }
+}
+
+impl JsonSchema for HookResponse {
+    fn schema_name() -> std::borrow::Cow<'static, str> {
+        "HookResponse".into()
+    }
+
+    fn json_schema(generator: &mut schemars::SchemaGenerator) -> schemars::Schema {
+        let error = serde_json::to_value(generator.subschema_for::<AxiomError>()).unwrap();
+        let value = serde_json::json!({
+            "oneOf": [
+                {
+                    "type": "object",
+                    "properties": { "result": {} },
+                    "required": ["result"],
+                    "additionalProperties": false
+                },
+                {
+                    "type": "object",
+                    "properties": { "error": error },
+                    "required": ["error"],
+                    "additionalProperties": false
+                }
+            ]
+        });
+        schemars::Schema::try_from(value).expect("valid hook response schema")
     }
 }
 

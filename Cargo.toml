@@ -4,14 +4,15 @@ members = ["crates/axiom-core", "crates/axiom-providers", "crates/axiom-runtime"
 exclude = ["examples/electron", "examples/tauri", "examples/qt", "tests/consumer"]
 
 [workspace.package]
-version = "0.0.1"
+version = "1.0.0"
 license = "Apache-2.0"
 edition = "2024"
+rust-version = "1.85"
 
 [workspace.dependencies]
-axiom-core = { path = "crates/axiom-core", package = "axiom-agent-core", version = "0.0.1" }
-axiom-providers = { path = "crates/axiom-providers", package = "axiom-agent-providers", version = "0.0.1" }
-axiom-runtime = { path = "crates/axiom-runtime", package = "axiom-agent-runtime", version = "0.0.1" }
+axiom-core = { path = "crates/axiom-core", package = "axiom-agent-core", version = "1.0.0" }
+axiom-providers = { path = "crates/axiom-providers", package = "axiom-agent-providers", version = "1.0.0" }
+axiom-runtime = { path = "crates/axiom-runtime", package = "axiom-agent-runtime", version = "1.0.0" }
 serde = { version = "1", features = ["derive"] }
 serde_json = "1"
 schemars = "1"

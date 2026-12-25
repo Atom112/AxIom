@@ -22,7 +22,22 @@ export interface ProviderConfig {
 }
 
 export interface BridgeConfig { id: string; }
-export interface TurnInput { text: string; }
+export type ImageDetail = 'low' | 'high' | 'auto';
+export type ImageSource = {
+  kind: 'base64';
+  media_type: 'image/png' | 'image/jpeg' | 'image/webp' | 'image/gif';
+  data: string;
+};
+export interface ImagePart {
+  type: 'image';
+  source: ImageSource;
+  detail?: ImageDetail;
+}
+export interface TextPart { type: 'text'; text: string; }
+export interface TurnInput {
+  text: string;
+  images?: ImagePart[];
+}
 export interface ToolSpec { name: string; description: string; parameters: JsonObject; }
 export interface ToolContext {
   session_id: number;
@@ -31,6 +46,18 @@ export interface ToolContext {
   tool_call_id: string;
 }
 export type ToolHandler = (args: any, ctx: ToolContext) => Promise<any> | any;
+/** Structural subset of the host's global AbortSignal (the package compiles without DOM/Node typings). */
+export interface AbortSignal {
+  readonly aborted: boolean;
+  addEventListener(type: 'abort', listener: () => void): void;
+  removeEventListener(type: 'abort', listener: () => void): void;
+}
+export interface ActionContext extends ToolContext {
+  /** Emit one bounded tool.progress delta for this invocation (same rules as AgentRuntime.toolProgress). */
+  progress(delta: string): Promise<void>;
+  /** Aborted when this invocation is cancelled, its turn ends, or the ControlledSession closes. */
+  signal: AbortSignal;
+}
 export interface ToolOutputSuccess { is_error: false; result: any; }
 export interface ToolOutputFailure { is_error: true; error: { code: string; message: string }; }
 export type ToolOutput = ToolOutputSuccess | ToolOutputFailure;
@@ -48,7 +75,7 @@ export interface Usage {
 }
 export interface Message {
   role: 'system' | 'user' | 'assistant' | 'tool';
-  content: Array<{ type: 'text'; text: string }>;
+  content: Array<TextPart | ImagePart>;
   tool_calls: Array<{ id: string; name: string; arguments: any }>;
   tool_call_id?: string;
   name?: string;
@@ -69,7 +96,29 @@ export interface AgentProfile {
   max_iterations?: number;
   tool_concurrency?: number;
   turn_policy?: 'reject' | 'fifo';
+  context_budget?: { max_input_tokens: number };
 }
 export interface SessionConfig { profile: AgentProfile; initial_messages?: Message[]; }
 export interface SessionRestore { session_id: number; profile: AgentProfile; messages: Message[]; }
 export interface SessionInfo { session_id: number; profile: AgentProfile; }
+
+export type HookKind =
+  | 'prompt_source'
+  | 'before_iteration'
+  | 'on_tool_call'
+  | 'after_iteration'
+  | 'tool_provider';
+export type ActionRisk = 'read' | 'write' | 'destructive';
+export interface ApprovalPolicyConfig { auto_allow?: ActionRisk[]; }
+export interface HookConfig { kind: HookKind; approval_policy?: ApprovalPolicyConfig; }
+export interface ActionConfig { tool: ToolSpec; title?: string; risk: ActionRisk; }
+export interface HookRequestPayload {
+  invocation_id?: number;
+  tool_call_id?: string;
+  call?: { id: string; name: string; arguments: JsonObject };
+  approval?: { title: string; risk: ActionRisk };
+}
+export interface HookResponse {
+  result?: unknown;
+  error?: { code: string; message: string };
+}

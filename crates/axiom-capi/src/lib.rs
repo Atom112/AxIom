@@ -23,9 +23,9 @@ use std::time::Duration;
 
 use axiom_core::event::Event;
 use axiom_core::{
-    AgentProfile, AxiomError, BridgeConfig, InvocationId, Message, ProviderError, RequestId,
-    Result, RuntimeConfig, SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId,
-    TurnInput,
+    ActionConfig, AgentProfile, AxiomError, BridgeConfig, HookConfig, HookId, HookRequestId,
+    HookResponse, InvocationId, Message, ProviderError, RequestId, Result, RuntimeConfig,
+    SessionConfig, SessionId, StreamChunk, ToolOutput, ToolSpec, TurnId, TurnInput,
 };
 use axiom_runtime::Runtime;
 
@@ -224,8 +224,7 @@ pub extern "C" fn axiom_session_list_info(
             return Err(AxiomError::invalid_argument("out_json is null"));
         }
         let mut entries = Vec::new();
-        for id in handle.runtime.list_sessions() {
-            let profile = handle.runtime.session(id)?.profile();
+        for (id, profile) in handle.runtime.list_session_infos() {
             entries.push(serde_json::json!({
                 "session_id": id.get(),
                 "profile": profile,
@@ -503,6 +502,95 @@ pub extern "C" fn axiom_tool_progress(
         let text = cstr(delta, "delta")?;
         let id = InvocationId::new(invocation_id)?;
         handle.runtime.tool_progress(id, text)
+    })
+}
+
+/// Registers a host hook from a `HookConfig` JSON string.
+///
+/// Writes the new hook ID to `out_hook_id` (reset to `0` before validation). Phase 1 accepts
+/// `prompt_source` and `on_tool_call`; the other kinds fail with `invalid_argument`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_hook_register(
+    runtime: *mut axiom_runtime_t,
+    hook_config_json: *const c_char,
+    out_hook_id: *mut u64,
+) -> i32 {
+    if !out_hook_id.is_null() {
+        unsafe { *out_hook_id = 0 };
+    }
+    catch_code(|| {
+        if out_hook_id.is_null() {
+            return Err(AxiomError::invalid_argument("out_hook_id is null"));
+        }
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(hook_config_json, "hook_config_json")?;
+        let config: HookConfig = parse_json(text, "hook config")?;
+        let id = handle.runtime.register_host_hook(config)?;
+        unsafe { *out_hook_id = id.get() };
+        Ok(())
+    })
+}
+
+/// Unregisters a host hook by ID; future turn snapshots no longer include it.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_hook_unregister(runtime: *mut axiom_runtime_t, hook_id: u64) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let id = HookId::new(hook_id)?;
+        handle.runtime.unregister_host_hook(id)
+    })
+}
+
+/// Answers a pending `hook.request` from a `HookResponse` JSON string.
+///
+/// Structural validation happens before the request is consumed: an invalid response returns
+/// `invalid_argument` and leaves the request pending so the host may resend a corrected reply.
+/// Unknown, expired, cancelled, or duplicate IDs return `not_found`.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_hook_respond(
+    runtime: *mut axiom_runtime_t,
+    request_id: u64,
+    response_json: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(response_json, "response_json")?;
+        let response: HookResponse = parse_json(text, "hook response")?;
+        let id = HookRequestId::new(request_id)?;
+        handle.runtime.hook_respond(id, response)
+    })
+}
+
+/// Atomically registers a host action from an `ActionConfig` JSON string: the host tool and its
+/// approval metadata.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_action_register(
+    runtime: *mut axiom_runtime_t,
+    action_json: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let text = cstr(action_json, "action_json")?;
+        let action: ActionConfig = parse_json(text, "action config")?;
+        handle.runtime.register_action(action)
+    })
+}
+
+/// Unregisters a host action by UTF-8 tool name and removes its host tool.
+#[unsafe(no_mangle)]
+pub extern "C" fn axiom_action_unregister(
+    runtime: *mut axiom_runtime_t,
+    name: *const c_char,
+) -> i32 {
+    catch_code(|| {
+        let handle = unsafe { runtime.as_ref() }
+            .ok_or_else(|| AxiomError::invalid_argument("runtime is null"))?;
+        let name = cstr(name, "name")?;
+        handle.runtime.unregister_action(name)
     })
 }
 

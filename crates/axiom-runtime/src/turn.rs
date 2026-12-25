@@ -312,6 +312,7 @@ async fn run_turn_inner(
                 || !msg.tool_calls.is_empty()
                 || msg.tool_call_id.is_some()
                 || msg.anthropic_blocks.is_some()
+                || msg.has_image()
             {
                 return TurnEnd::Failed(AxiomError::invalid_argument(
                     "prompt source must contribute system or user text fragments",
@@ -380,6 +381,20 @@ async fn run_turn_inner(
         return TurnEnd::Failed(AxiomError::not_found("provider not found"));
     }
 
+    let mut staged_parts: Vec<ContentPart> = Vec::new();
+    if !req.input.text.is_empty() {
+        staged_parts.push(ContentPart::text(req.input.text.clone()));
+    }
+    staged_parts.extend(req.input.images.iter().cloned().map(ContentPart::from));
+    let staged_user = Message {
+        role: Role::User,
+        content: staged_parts,
+        tool_calls: Vec::new(),
+        tool_call_id: None,
+        name: None,
+        anthropic_blocks: None,
+    };
+
     let mut state = TurnState {
         inner,
         session,
@@ -393,7 +408,7 @@ async fn run_turn_inner(
         allowed_map,
         tool_specs,
         hooks,
-        staged: vec![Message::user(req.input.text.clone())],
+        staged: vec![staged_user],
         total_usage: Usage::default(),
     };
 
@@ -459,11 +474,71 @@ async fn run_iteration(
     )
     .await?;
 
-    let mut messages = Vec::new();
-    messages.extend(state.system_msgs.iter().cloned());
-    messages.extend(state.committed.iter().cloned());
-    messages.extend(state.user_frags.iter().cloned());
-    messages.extend(state.staged.iter().cloned());
+    let budget_tokens = state
+        .profile
+        .context_budget
+        .as_ref()
+        .map(|budget| u64::from(budget.max_input_tokens));
+    let messages = match budget_tokens {
+        Some(max_input_tokens) => {
+            let Some(trimmed) = crate::budget::build_trimmed_request(
+                &state.system_msgs,
+                &state.committed,
+                &state.user_frags,
+                &state.staged,
+                &state.tool_specs,
+                max_input_tokens,
+            ) else {
+                return Err(TurnEnd::Failed(AxiomError::invalid_argument(
+                    "context_budget_exceeded",
+                )));
+            };
+            if trimmed.dropped_messages > 0 {
+                let dropped_messages = trimmed.dropped_messages as u64;
+                state.inner.log(
+                    DiagnosticLevel::Info,
+                    "axiom.context_budget",
+                    "history trimmed",
+                    [
+                        ("session_id", Value::from(state.session.id.get())),
+                        ("turn_id", Value::from(state.turn_id.get())),
+                        ("iteration", Value::from(iteration)),
+                        ("input_tokens", Value::from(trimmed.input_tokens)),
+                        ("dropped_messages", Value::from(dropped_messages)),
+                        ("budget_tokens", Value::from(max_input_tokens)),
+                    ],
+                );
+                if state.inner.config.diagnostics {
+                    let mut fields = Map::new();
+                    fields.insert("session_id".into(), Value::from(state.session.id.get()));
+                    fields.insert("turn_id".into(), Value::from(state.turn_id.get()));
+                    fields.insert("iteration".into(), Value::from(iteration));
+                    fields.insert("input_tokens".into(), Value::from(trimmed.input_tokens));
+                    fields.insert("dropped_messages".into(), Value::from(dropped_messages));
+                    fields.insert("budget_tokens".into(), Value::from(max_input_tokens));
+                    emit_checked(
+                        state,
+                        EventKind::Diagnostic(DiagnosticData {
+                            level: DiagnosticLevel::Info,
+                            target: "axiom.context_budget".into(),
+                            message: "history trimmed".into(),
+                            fields,
+                        }),
+                    )
+                    .await?;
+                }
+            }
+            trimmed.messages
+        }
+        None => {
+            let mut messages = Vec::new();
+            messages.extend(state.system_msgs.iter().cloned());
+            messages.extend(state.committed.iter().cloned());
+            messages.extend(state.user_frags.iter().cloned());
+            messages.extend(state.staged.iter().cloned());
+            messages
+        }
+    };
     let mut request = ChatRequest {
         model: state.profile.model.clone(),
         messages,
@@ -516,6 +591,13 @@ async fn run_iteration(
                 ))));
             }
         }
+    }
+    if let Some(max_input_tokens) = budget_tokens
+        && crate::budget::estimate_request(&request.messages, &request.tools) > max_input_tokens
+    {
+        return Err(TurnEnd::Failed(AxiomError::invalid_argument(
+            "context_budget_exceeded",
+        )));
     }
 
     let provider_entry = state
@@ -1208,6 +1290,12 @@ async fn execute_prepared(
                         .pending_invocations
                         .lock()
                         .unwrap_or_else(|e| e.into_inner());
+                    // `cancel_invocation` may already have removed a stale entry (it removed
+                    // nothing on its first lookup only if the active entry existed before this
+                    // insert). Re-inserting after a cancel would resurrect the invocation and
+                    // make a later `rx` Err surface as `not_found` instead of a cancelled
+                    // `ToolOutput`. A fresh insert is always ours: the ID was just allocated,
+                    // so an existing entry can only be the cancelled-removal marker case below.
                     pending.insert(
                         invocation_id,
                         PendingInvocation {
@@ -1218,58 +1306,74 @@ async fn execute_prepared(
                         },
                     );
                 }
-                let event = EventKind::ToolInvocationRequested(ToolInvocationRequestedData {
-                    invocation_id,
-                    tool_call_id: tool_call_id.clone(),
-                    tool_name: prepared.call.name.clone(),
-                    arguments: prepared.call.arguments.clone(),
-                });
-                if let Err(e) =
-                    emit_turn_event(state.session, state.turn_id, event, Some(state.cancel)).await
-                {
+                // The per-invocation token may already be cancelled: `cancel_invocation`
+                // cancels it after removing the pending entry, and this future may not have
+                // been polled since. Short-circuit to the cancelled output so the invocation
+                // still produces exactly one cancellation-form `tool.completed` instead of
+                // failing the turn with `not_found`.
+                if prepared.ctx.cancel.is_cancelled() {
                     state
                         .inner
                         .pending_invocations
                         .lock()
                         .unwrap_or_else(|e| e.into_inner())
                         .remove(&invocation_id);
-                    return Err(
-                        if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
-                            AxiomError::cancelled("cancelled")
-                        } else {
-                            e
-                        },
-                    );
-                }
-                // Prefer an already-submitted result over cancellation.
-                tokio::select! {
-                    biased;
-                    res = &mut rx => match res {
-                        Ok(output) => output,
-                        Err(_) => {
-                            // Removing the pending entry closes the sender: a per-invocation
-                            // cancel drops it from `cancel_invocation`, while turn cleanup drops
-                            // it only when the turn itself is being torn down.
-                            if state.cancel.is_cancelled() {
-                                return Err(AxiomError::cancelled("cancelled"));
-                            }
-                            if prepared.ctx.cancel.is_cancelled() {
-                                ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
-                            } else {
-                                return Err(AxiomError::not_found(
-                                    "tool invocation is no longer active",
-                                ));
-                            }
-                        }
-                    },
-                    _ = prepared.ctx.cancel.cancelled() => {
+                    ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                } else {
+                    let event = EventKind::ToolInvocationRequested(ToolInvocationRequestedData {
+                        invocation_id,
+                        tool_call_id: tool_call_id.clone(),
+                        tool_name: prepared.call.name.clone(),
+                        arguments: prepared.call.arguments.clone(),
+                    });
+                    if let Err(e) =
+                        emit_turn_event(state.session, state.turn_id, event, Some(state.cancel))
+                            .await
+                    {
                         state
                             .inner
                             .pending_invocations
                             .lock()
                             .unwrap_or_else(|e| e.into_inner())
                             .remove(&invocation_id);
-                        ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                        return Err(
+                            if e.code == ErrorCode::Cancelled || state.cancel.is_cancelled() {
+                                AxiomError::cancelled("cancelled")
+                            } else {
+                                e
+                            },
+                        );
+                    }
+                    // Prefer an already-submitted result over cancellation.
+                    tokio::select! {
+                        biased;
+                        res = &mut rx => match res {
+                            Ok(output) => output,
+                            Err(_) => {
+                                // Removing the pending entry closes the sender: a per-invocation
+                                // cancel drops it from `cancel_invocation`, while turn cleanup drops
+                                // it only when the turn itself is being torn down.
+                                if state.cancel.is_cancelled() {
+                                    return Err(AxiomError::cancelled("cancelled"));
+                                }
+                                if prepared.ctx.cancel.is_cancelled() {
+                                    ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                                } else {
+                                    return Err(AxiomError::not_found(
+                                        "tool invocation is no longer active",
+                                    ));
+                                }
+                            }
+                        },
+                        _ = prepared.ctx.cancel.cancelled() => {
+                            state
+                                .inner
+                                .pending_invocations
+                                .lock()
+                                .unwrap_or_else(|e| e.into_inner())
+                                .remove(&invocation_id);
+                            ToolOutput::failure(ErrorCode::Cancelled, "cancelled")
+                        }
                     }
                 }
             }

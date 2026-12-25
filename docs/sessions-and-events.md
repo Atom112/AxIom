@@ -3,7 +3,8 @@
 ## Configuration and validation
 
 `SessionConfig = { profile, initial_messages? }` is validated before a session is created. The full
-field definitions and constraints are in [`schema/config.v1.json`](../schema/config.v1.json).
+field definitions and constraints are in [`schema/config.v2.json`](../schema/config.v2.json); the frozen
+v1 schema files (`schema/config.v1.json`, `schema/events.v1.json`) remain packaged for reference.
 
 `AgentProfile` fields and defaults:
 
@@ -17,14 +18,38 @@ field definitions and constraints are in [`schema/config.v1.json`](../schema/con
 | `max_iterations` | `16` | Positive integer |
 | `tool_concurrency` | `1` | Positive integer; configured tool concurrency window |
 | `turn_policy` | `"reject"` | `"reject"` or `"fifo"` for turns submitted while another turn is active |
+| `context_budget` | omitted | Optional `{ max_input_tokens }` positive integer input-token budget; omitted disables trimming |
 
-`TurnInput = { text }` rejects blank (whitespace-only) text with `invalid_argument`.
+`TurnInput = { text, images? }` rejects blank (whitespace-only) text with `invalid_argument`; blank
+text is allowed only when `images` is non-empty. Each `images` entry is an image content part
+`{"type":"image","source":{"kind":"base64","media_type":"image/png|image/jpeg|image/webp|image/gif","data":"…"},"detail"?: "low"|"high"|"auto"}`.
+The runtime stages the user message as a text part (when non-empty) followed by the image parts in
+order; text-only input remains `{"text":"…"}` and produces the same message as v1.
+
+Image limits are compile-time constants (decoded bytes, not configurable):
+
+| Constant | Value | Scope |
+|---|---|---|
+| `MAX_IMAGE_BYTES` | 5 MiB | one image part |
+| `MAX_IMAGES_PER_MESSAGE` | 8 | image parts in one message and in one `TurnInput.images` |
+| `MAX_MESSAGE_IMAGE_BYTES` | 20 MiB | image bytes in one message |
+| `MAX_TURN_IMAGE_BYTES` | 20 MiB | image bytes in one `TurnInput` |
+| `MAX_HISTORY_IMAGE_BYTES` | 64 MiB | image bytes across imported/restored history |
+
+Base64 must be standard RFC 4648 padded base64 with no whitespace or data URI prefix; validation
+scans the alphabet/padding and derives the decoded length arithmetically without allocating a decoded
+buffer. Image parts are valid only in `user` messages and `TurnInput.images`: `system`, `assistant`,
+and `tool` messages reject images (`tool` messages stay exactly one serialized `ToolOutput` text part).
+`source.kind` values other than `"base64"` (including future URL kinds) and unknown fields are rejected
+with `invalid_argument`, and the runtime never fetches URLs or dereferences paths.
 
 `initial_messages` imports a complete history and must satisfy `validate_history`: optional leading
 `system` messages; a `user` message starts a turn and must be followed by an `assistant` message; an
 assistant message with tool calls must be followed immediately by exactly one `tool` message per call
-id; missing, duplicate, or unpaired tool results and invalid role ordering are rejected. Empty history
-is valid. Entry-level validation failures report `invalid_argument` and do not start a task.
+id; missing, duplicate, or unpaired tool results and invalid role ordering are rejected. User messages
+must contain text or an image; image parts in `system`/`assistant`/`tool` messages and histories over
+`MAX_HISTORY_IMAGE_BYTES` are rejected, and restore/import validate identically. Empty history is
+valid. Entry-level validation failures report `invalid_argument` and do not start a task.
 `create_session` also requires the profile provider to exist, returning `not_found` otherwise.
 
 ## Turn execution
@@ -34,12 +59,22 @@ Each session runs one turn at a time through a serial driver:
 `turn.started` -> `iteration.started` -> (`provider.retry` or streaming deltas)* -> `message.completed`
 -> optional tool phase -> next `iteration.started` or a single terminal event.
 
-- The user input is staged once per turn. Temporary prompt fragments from extensions are not persisted.
-- Turn input text is limited to 4 MiB (4,194,304 bytes) and the session-level context to 1 MiB
-  (1,048,576 bytes), counted in bytes; inputs exceeding either limit are rejected at entry with
-  `invalid_argument`.
+- The user input is staged once per turn (text part if non-empty, then image parts in order).
+  Temporary prompt fragments from extensions are not persisted and remain text-only.
+- Turn input text is limited to 4 MiB (4,194,304 bytes), the session-level context to 1 MiB
+  (1,048,576 bytes), and images by the `MAX_*` limits above; inputs exceeding a limit are rejected at
+  entry with `invalid_argument`. Export and history keep inline base64 verbatim; the runtime never
+  strips or downsamples image parts.
 - Each request is built from the session system prompt, extension fragments, committed history, and
-  staged messages for the current turn.
+  staged messages for the current turn. When `AgentProfile.context_budget` is set, each request omits
+  the oldest complete committed turns so that the estimated input size (`messages` plus `tools`,
+  bytes/3 heuristic; image parts count their media type and base64 data length) does not exceed
+  `max_input_tokens`; protected content (system prompt, session
+  context, prompt-source fragments, current turn input and all staged messages, tools) and
+  tool-call/result groups are kept or dropped whole and never split; committed history, the store,
+  and `export_messages` are unchanged. A request whose protected content exceeds the budget fails
+  the turn with `invalid_argument` (`context_budget_exceeded`) without sending it. Trimming runs
+  before `before_iteration` hooks and once per iteration; retries reuse the same request.
 - Retryable provider failures emit `provider.retry` and perform a cancellable sleep without adding an
   iteration. Exhausted retries, failure after a host-visible delta event was emitted, or a stream
   without a finish result in `turn.failed`.
@@ -57,8 +92,8 @@ Each session runs one turn at a time through a serial driver:
   cancellation, the staged turn is discarded so partial tool history is not stored.
 
 Hand-written contract vectors in [`tests/contracts/`](../tests/contracts/) (`text.json`, `tool.json`,
-`tool-error.json`, `cancel.json`, `subagent.json`) show the exact event ordering, payloads, and history
-for each scenario.
+`tool-error.json`, `cancel.json`, `subagent.json`, `image.json`) show the exact event ordering,
+payloads, and history for each scenario.
 
 **Session context.** `Session::set_context(Option<String>)` installs a temporary system message that is
 injected into every request after the profile system prompt. It is effective for turns that start
@@ -71,12 +106,12 @@ Qt `AxiomClient`), `axiom_set_context` (Tauri command), and `axiom_session_set_c
 
 ## Event contract
 
-The event envelope is `{ schema_version: 1, seq, session_id, turn_id: u64 | null, ts_ms, type, data }`.
+The event envelope is `{ schema_version: 2, seq, session_id, turn_id: u64 | null, ts_ms, type, data }`.
 `seq` starts at 1 per session and increments contiguously; ordering is defined by `seq`, and `ts_ms` is
 informational only. IDs and `seq` are limited to `1..=9007199254740991`. Fields are `snake_case`, the
 enum tag is `type`, absent optional fields are omitted except envelope `turn_id`, which is `null` when
 there is no turn. The JSON Schema for a single event and `EventBatch` lives in
-[`schema/events.v1.json`](../schema/events.v1.json).
+[`schema/events.v2.json`](../schema/events.v2.json).
 
 | `type` | `data` |
 |---|---|
@@ -98,8 +133,14 @@ there is no turn. The JSON Schema for a single event and `EventBatch` lives in
 | `subagent.finished` | `parent_session_id`, `child_session_id`, `invocation_id`, `status: "completed" \| "failed" \| "cancelled"` |
 | `diagnostic` | `level`, `target`, `message`, `fields` (only when `RuntimeConfig.diagnostics = true`) |
 
+Events carry no image parts: `message.completed` and `turn.completed.final_message` are assistant
+messages (text-only), and user messages are never emitted as events. `provider.request` embeds the full
+bridge `ChatRequest`, so a bridge host receives image parts inside that event and must map or reject
+them; built-in providers emit no event containing image bytes. Image data never enters errors, logs,
+diagnostics, or `Debug` output (base64 payloads are redacted).
+
 Subagent child sessions have their own event stream and `seq` sequence starting at 1. The parent stream
-reports only child start/finish and its own tool lifecycle. Tolerate additive fields within schema v1.
+reports only child start/finish and its own tool lifecycle. Tolerate additive fields within schema v2.
 
 ## Subscription and backpressure
 
@@ -171,8 +212,15 @@ back.
 
 - Creating a session performs no store I/O; `initial_messages` is written with the first successful
   `append`, once. Restored sessions are not rewritten.
+- All history-ingestion paths (`SessionConfig.initial_messages`, `Runtime::import_session`, and
+  `restore_session` after `store.load`) enforce `MAX_HISTORY_BYTES` (32 MiB estimated serialized
+  JSON size, counting text, image media type/base64 data/detail, tool-call arguments, and
+  `anthropic_blocks`); an oversized history is rejected with `invalid_argument` before any session
+  becomes visible. Growth of a live session's history over many turns and `export_messages()` are
+  not bounded by this limit.
 - `restore_session(id, profile)` validates the ID, profile, and provider, reserves the ID against
-  duplicate restore, calls `store.load(id)`, validates the loaded history, registers the session with
+  duplicate restore, calls `store.load(id)`, validates the loaded history (shape, image limits, and
+  `MAX_HISTORY_BYTES`), registers the session with
   its preserved ID, advances the runtime session-ID high-water mark, and emits `session.created` on its
   fresh event bus. Failure releases the reservation and never exposes a partial session. Empty history
   is valid.
@@ -192,8 +240,9 @@ back.
 inline history instead of a store callback (this is what the C ABI, Node, and Tauri bindings use):
 
 - Validates the ID, profile, provider, and history (`invalid_argument` for a bad ordering, such as an
-  assistant message with no preceding user message); rejects an existing or concurrently restoring ID
-  with `invalid_state`; an unknown provider is `not_found`.
+  assistant message with no preceding user message, or a history exceeding `MAX_HISTORY_BYTES`);
+  rejects an existing or concurrently restoring ID with `invalid_state`; an unknown provider is
+  `not_found`.
 - Writes the history into the in-memory store before emitting `session.created` as the first event,
   preserves the ID, advances the session-ID high-water mark so the ID is never reused, and does not
   re-append the imported history on the next turn.

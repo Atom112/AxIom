@@ -1,6 +1,6 @@
 {
   "name": "axiom-agent-node",
-  "version": "0.0.1",
+  "version": "1.0.0",
   "description": "AxIom embedded agent runtime bindings for Node.js and Electron",
   "license": "Apache-2.0",
   "main": "dist/index.js",
@@ -26,7 +26,7 @@
   ],
   "scripts": {
     "build": "napi build --release --platform --js false && tsc -p tsconfig.json",
-    "test": "node --test tests/*.test.cjs",
+    "test": "node scripts/ensure-fresh-dist.cjs && node --test tests/*.test.cjs",
     "parity": "node tests/parity.cjs ../../tests/contracts ../../build/sdk/parity/node",
     "pack:platform": "node scripts/pack-platform.mjs"
   },

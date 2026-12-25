@@ -7,7 +7,8 @@ use async_trait::async_trait;
 use axiom_core::config::RuntimeConfig;
 use axiom_core::event::{EventKind, SubagentFinishedStatus, TurnCompletedReason};
 use axiom_core::{
-    AgentProfile, ChatRequest, ChunkStream, ErrorCode, Message, Provider, ProviderError,
+    ActionConfig, ActionRiskConfig, AgentProfile, ApprovalPolicyConfig, ChatRequest, ChunkStream,
+    ErrorCode, HookConfig, HookKind, HookResponse, Message, Provider, ProviderError,
     Result as CoreResult, Role, SessionConfig, SessionStore, StreamChunk, ToolOutput, ToolSpec,
     TurnInput, Usage,
 };
@@ -199,7 +200,14 @@ async fn window_ownership_and_lifecycle() {
         .unwrap();
     assert_eq!(
         state
-            .submit_for("win-b", sid, TurnInput { text: "x".into() })
+            .submit_for(
+                "win-b",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
             .err()
             .unwrap()
             .code,
@@ -225,7 +233,14 @@ async fn window_ownership_and_lifecycle() {
         .await
         .unwrap();
     state
-        .submit_for("win-a", sid, TurnInput { text: "hi".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "hi".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -259,7 +274,14 @@ async fn window_ownership_and_lifecycle() {
     state.delete_for("win-a", sid).await.unwrap();
     assert_eq!(
         state
-            .submit_for("win-a", sid, TurnInput { text: "x".into() })
+            .submit_for(
+                "win-a",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
             .err()
             .unwrap()
             .code,
@@ -295,7 +317,14 @@ async fn session_context_is_window_owned_and_injected() {
         .unwrap();
     provider.push(text_items("one", 1, 1));
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -326,6 +355,7 @@ async fn session_context_is_window_owned_and_injected() {
             sid,
             TurnInput {
                 text: "again".into(),
+                images: Vec::new(),
             },
         )
         .unwrap();
@@ -378,7 +408,14 @@ async fn subscription_replacement_tool_ownership_and_window_cleanup() {
     ));
     provider.push(text_items("done", 1, 1));
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -440,6 +477,7 @@ async fn subscription_replacement_tool_ownership_and_window_cleanup() {
             sid,
             TurnInput {
                 text: "wait".into(),
+                images: Vec::new(),
             },
         )
         .unwrap();
@@ -498,6 +536,7 @@ async fn child_sessions_bind_to_parent_window_and_parent_stream_is_isolated() {
             sid,
             TurnInput {
                 text: "spawn".into(),
+                images: Vec::new(),
             },
         )
         .unwrap();
@@ -616,7 +655,14 @@ async fn busy_delete_keeps_subscription_alive() {
         .await
         .unwrap();
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -692,7 +738,14 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
         .create_for("win-a", config("hang", "m", Some(vec![])))
         .unwrap();
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -724,7 +777,14 @@ async fn cleanup_window_cancels_submitted_turn_without_subscription() {
     assert!(cancelled);
     assert_eq!(
         state
-            .submit_for("win-a", sid, TurnInput { text: "x".into() })
+            .submit_for(
+                "win-a",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
             .err()
             .unwrap()
             .code,
@@ -750,7 +810,14 @@ async fn restore_and_window_scoped_list() {
         .unwrap();
     provider.push(text_items("persisted", 1, 1));
     state
-        .submit_for("win-a", sid, TurnInput { text: "hi".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "hi".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -837,7 +904,14 @@ async fn tool_progress_and_cancel_invocation_are_window_owned() {
     ));
     provider.push(text_items("done", 1, 1));
     state
-        .submit_for("win-a", sid, TurnInput { text: "go".into() })
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
         .unwrap();
     assert!(
         wait_for(Duration::from_secs(3), || {
@@ -932,6 +1006,222 @@ async fn tool_progress_and_cancel_invocation_are_window_owned() {
             .err()
             .unwrap()
             .code,
+        ErrorCode::NotFound
+    );
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn hook_commands_are_window_owned_and_gate_approvals() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    runtime
+        .register_action(ActionConfig {
+            tool: ToolSpec {
+                name: "echo".into(),
+                description: "Echo".into(),
+                parameters: serde_json::json!({
+                    "type": "object",
+                    "properties": {"text": {"type": "string"}},
+                    "required": ["text"],
+                    "additionalProperties": false
+                }),
+            },
+            title: "Echo tool".into(),
+            risk: ActionRiskConfig::Write,
+        })
+        .unwrap();
+    let state = AgentState::new(runtime);
+    let hook = state
+        .hook_register_for(
+            "win-a",
+            HookConfig {
+                kind: HookKind::OnToolCall,
+                approval_policy: Some(ApprovalPolicyConfig::default()),
+            },
+        )
+        .unwrap();
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec!["echo"])))
+        .unwrap();
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+
+    let hook_request_for = |turn: axiom_core::TurnId| -> Option<axiom_core::HookRequestId> {
+        seen.lock().unwrap().iter().find_map(|e| match &e.kind {
+            EventKind::HookRequest(d) if e.turn_id == Some(turn) => Some(d.request_id),
+            _ => None,
+        })
+    };
+
+    // Turn 1: wrong window and invalid shape are rejected; allow executes the host tool.
+    provider.push(tool_items(
+        "echo",
+        "call_1",
+        serde_json::json!({"text": "x"}),
+    ));
+    provider.push(text_items("done-1", 1, 1));
+    let turn1 = state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(wait_for(Duration::from_secs(3), || hook_request_for(turn1).is_some()).await);
+    let req1 = hook_request_for(turn1).unwrap();
+    assert_eq!(
+        state
+            .hook_respond_for(
+                "win-b",
+                req1,
+                HookResponse::from_result(serde_json::json!({}))
+            )
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    // Wrong shape stays pending and can be retried.
+    assert_eq!(
+        state
+            .hook_respond_for(
+                "win-a",
+                req1,
+                HookResponse::from_result(serde_json::json!({"fragments": []})),
+            )
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::InvalidArgument
+    );
+    state
+        .hook_respond_for(
+            "win-a",
+            req1,
+            HookResponse::from_result(serde_json::json!({})),
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock().unwrap().iter().any(|e| {
+                e.turn_id == Some(turn1) && matches!(e.kind, EventKind::ToolInvocationRequested(_))
+            })
+        })
+        .await
+    );
+    let invocation = seen
+        .lock()
+        .unwrap()
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolInvocationRequested(d) if e.turn_id == Some(turn1) => {
+                Some(d.invocation_id)
+            }
+            _ => None,
+        })
+        .unwrap();
+    assert_eq!(
+        state
+            .complete_tool_for("win-b", invocation, ToolOutput::success("ok"))
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+    state
+        .complete_tool_for("win-a", invocation, ToolOutput::success("ok"))
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.turn_id == Some(turn1) && matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+
+    // Turn 2: deny yields permission_denied without a host invocation.
+    provider.push(tool_items(
+        "echo",
+        "call_2",
+        serde_json::json!({"text": "y"}),
+    ));
+    provider.push(text_items("done-2", 1, 1));
+    let turn2 = state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "again".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    assert!(wait_for(Duration::from_secs(3), || hook_request_for(turn2).is_some()).await);
+    let req2 = hook_request_for(turn2).unwrap();
+    state
+        .hook_respond_for(
+            "win-a",
+            req2,
+            HookResponse::from_result(serde_json::json!({
+                "output": {
+                    "is_error": true,
+                    "error": {"code": "permission_denied", "message": "denied by user"}
+                }
+            })),
+        )
+        .unwrap();
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| e.turn_id == Some(turn2) && matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    let events = seen.lock().unwrap().clone();
+    assert!(events.iter().all(|e| {
+        !(e.turn_id == Some(turn2) && matches!(e.kind, EventKind::ToolInvocationRequested(_)))
+    }));
+    let denied = events
+        .iter()
+        .find_map(|e| match &e.kind {
+            EventKind::ToolCompleted(d) if e.turn_id == Some(turn2) => Some(d.output.clone()),
+            _ => None,
+        })
+        .unwrap();
+    assert!(denied.is_error);
+    let error = denied.error.unwrap();
+    assert_eq!(error.code, ErrorCode::PermissionDenied);
+    assert_eq!(error.message, "denied by user");
+    // The denial is paired into the next provider request.
+    let requests = provider.requests();
+    assert_eq!(requests.len(), 4);
+    assert!(
+        requests[3]
+            .messages
+            .iter()
+            .any(|m| m.role == Role::Tool && m.text().contains("permission_denied"))
+    );
+
+    // Hook ownership: another window cannot unregister; the owner can.
+    assert_eq!(
+        state.hook_unregister_for("win-b", hook).err().unwrap().code,
+        ErrorCode::NotFound
+    );
+    state.hook_unregister_for("win-a", hook).unwrap();
+    assert_eq!(
+        state.hook_unregister_for("win-a", hook).err().unwrap().code,
         ErrorCode::NotFound
     );
     state.shutdown().await.unwrap();

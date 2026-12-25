@@ -1,4 +1,4 @@
-//! Session event envelope and typed payloads (schema v1).
+//! Session event envelope and typed payloads (schema v2).
 
 use std::borrow::Cow;
 
@@ -7,11 +7,11 @@ use serde::de::Error as DeError;
 use serde::{Deserialize, Deserializer, Serialize, Serializer};
 use serde_json::{Map, Value};
 
-use crate::config::AgentProfile;
+use crate::config::{ActionRiskConfig, AgentProfile, HookKind};
 use crate::error::{AxiomError, ProviderError};
 use crate::model::{
-    ChatRequest, InvocationId, Message, RequestId, SessionId, ToolOutput, TurnId, Usage,
-    check_wire_id,
+    ChatRequest, HookId, HookRequestId, InvocationId, Message, RequestId, SessionId, ToolCall,
+    ToolOutput, TurnId, Usage, check_wire_id,
 };
 
 /// Data for `session.created`.
@@ -114,6 +114,112 @@ impl JsonSchema for ToolCompletedData {
             ]
         });
         Schema::try_from(value).expect("valid tool completed schema")
+    }
+}
+
+/// Data for `hook.request` (host hooks only). `payload` is the kind-specific hook input.
+#[derive(Debug, Clone, PartialEq, Serialize, Deserialize)]
+pub struct HookRequestData {
+    pub hook_id: HookId,
+    pub request_id: HookRequestId,
+    pub kind: HookKind,
+    pub payload: Value,
+}
+
+impl JsonSchema for HookRequestData {
+    fn schema_name() -> Cow<'static, str> {
+        "HookRequestData".into()
+    }
+
+    fn json_schema(generator: &mut SchemaGenerator) -> Schema {
+        let hook_id = serde_json::to_value(generator.subschema_for::<HookId>()).unwrap();
+        let request_id = serde_json::to_value(generator.subschema_for::<HookRequestId>()).unwrap();
+        let kind_schema = serde_json::to_value(generator.subschema_for::<HookKind>()).unwrap();
+        let tool_call = serde_json::to_value(generator.subschema_for::<ToolCall>()).unwrap();
+        let message = serde_json::to_value(generator.subschema_for::<Message>()).unwrap();
+        let chat_request = serde_json::to_value(generator.subschema_for::<ChatRequest>()).unwrap();
+        let risk = serde_json::to_value(generator.subschema_for::<ActionRiskConfig>()).unwrap();
+        let invocation_id =
+            serde_json::to_value(generator.subschema_for::<InvocationId>()).unwrap();
+        let empty_payload = serde_json::json!({
+            "type": "object",
+            "additionalProperties": false
+        });
+        let iteration = serde_json::json!({
+            "type": "integer",
+            "minimum": 1,
+            "maximum": crate::model::MAX_SAFE_ID
+        });
+        let invocation_payload = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "invocation_id": invocation_id,
+                "tool_call_id": { "type": "string" },
+                "call": tool_call
+            },
+            "required": ["invocation_id", "tool_call_id", "call"],
+            "additionalProperties": false
+        });
+        let approval_payload = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "invocation_id": invocation_id,
+                "tool_call_id": { "type": "string" },
+                "call": tool_call,
+                "approval": {
+                    "type": "object",
+                    "properties": {
+                        "title": { "type": "string" },
+                        "risk": risk
+                    },
+                    "required": ["title", "risk"],
+                    "additionalProperties": false
+                }
+            },
+            "required": ["invocation_id", "tool_call_id", "call", "approval"],
+            "additionalProperties": false
+        });
+        let before_payload = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "iteration": iteration,
+                "request": chat_request
+            },
+            "required": ["iteration", "request"],
+            "additionalProperties": false
+        });
+        let after_payload = serde_json::json!({
+            "type": "object",
+            "properties": {
+                "iteration": iteration,
+                "messages": { "type": "array", "items": message }
+            },
+            "required": ["iteration", "messages"],
+            "additionalProperties": false
+        });
+        let variant = |kind: &str, payload: Value| {
+            serde_json::json!({
+                "type": "object",
+                "properties": {
+                    "hook_id": hook_id,
+                    "request_id": request_id,
+                    "kind": { "allOf": [kind_schema, { "const": kind }] },
+                    "payload": payload
+                },
+                "required": ["hook_id", "request_id", "kind", "payload"],
+                "additionalProperties": false
+            })
+        };
+        let variants = vec![
+            variant("prompt_source", empty_payload.clone()),
+            variant("tool_provider", empty_payload),
+            variant("before_iteration", before_payload),
+            variant("on_tool_call", invocation_payload),
+            variant("on_tool_call", approval_payload),
+            variant("after_iteration", after_payload),
+        ];
+        Schema::try_from(serde_json::json!({ "oneOf": variants }))
+            .expect("valid hook request schema")
     }
 }
 
@@ -240,6 +346,7 @@ pub enum EventKind {
     ToolInvocationRequested(ToolInvocationRequestedData),
     ToolProgress(ToolProgressData),
     ToolCompleted(ToolCompletedData),
+    HookRequest(HookRequestData),
     ProviderRequest(ProviderRequestData),
     ProviderRetry(ProviderRetryData),
     TurnCompleted(TurnCompletedData),
@@ -262,6 +369,7 @@ impl EventKind {
             EventKind::ToolInvocationRequested(_) => "tool.invocation_requested",
             EventKind::ToolProgress(_) => "tool.progress",
             EventKind::ToolCompleted(_) => "tool.completed",
+            EventKind::HookRequest(_) => "hook.request",
             EventKind::ProviderRequest(_) => "provider.request",
             EventKind::ProviderRetry(_) => "provider.retry",
             EventKind::TurnCompleted(_) => "turn.completed",
@@ -329,6 +437,7 @@ impl Serialize for Event {
             EventKind::ToolInvocationRequested(d) => map.serialize_entry("data", d)?,
             EventKind::ToolProgress(d) => map.serialize_entry("data", d)?,
             EventKind::ToolCompleted(d) => map.serialize_entry("data", d)?,
+            EventKind::HookRequest(d) => map.serialize_entry("data", d)?,
             EventKind::ProviderRequest(d) => map.serialize_entry("data", d)?,
             EventKind::ProviderRetry(d) => map.serialize_entry("data", d)?,
             EventKind::TurnCompleted(d) => map.serialize_entry("data", d)?,
@@ -399,6 +508,7 @@ impl<'de> Deserialize<'de> for Event {
             "tool.invocation_requested" => EventKind::ToolInvocationRequested(parse(data)?),
             "tool.progress" => EventKind::ToolProgress(parse(data)?),
             "tool.completed" => EventKind::ToolCompleted(parse(data)?),
+            "hook.request" => EventKind::HookRequest(parse(data)?),
             "provider.request" => EventKind::ProviderRequest(parse(data)?),
             "provider.retry" => EventKind::ProviderRetry(parse(data)?),
             "turn.completed" => EventKind::TurnCompleted(parse(data)?),
@@ -473,6 +583,7 @@ impl JsonSchema for Event {
             variant!("tool.invocation_requested", ToolInvocationRequestedData),
             variant!("tool.progress", ToolProgressData),
             variant!("tool.completed", ToolCompletedData),
+            variant!("hook.request", HookRequestData),
             variant!("provider.request", ProviderRequestData),
             variant!("provider.retry", ProviderRetryData),
             variant!("turn.completed", TurnCompletedData),

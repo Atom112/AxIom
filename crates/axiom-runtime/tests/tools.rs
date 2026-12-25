@@ -86,6 +86,7 @@ async fn interleaved_tool_fragments_reverse_completion_preserves_history_order()
     session
         .submit(TurnInput {
             text: "tools".into(),
+            images: Vec::new(),
         })
         .unwrap();
 
@@ -208,6 +209,7 @@ async fn concurrency_one_serializes_invocation_requests() {
     session
         .submit(TurnInput {
             text: "serial".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let mut terminal = false;
@@ -298,6 +300,7 @@ async fn unknown_unauthorized_invalid_args_and_tool_errors_continue() {
     session
         .submit(TurnInput {
             text: "bad tools".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -379,6 +382,7 @@ async fn cancel_waiting_host_tool_and_late_completion_rejected() {
     let turn = session
         .submit(TurnInput {
             text: "wait".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let (mut events, trigger) = pump
@@ -427,6 +431,7 @@ async fn cancel_waiting_host_tool_and_late_completion_rejected() {
     session
         .submit(TurnInput {
             text: "again".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events2 = collect_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -493,6 +498,7 @@ async fn tool_registration_validation_and_unregister() {
     session
         .submit(TurnInput {
             text: "call removed".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -590,6 +596,7 @@ async fn rust_tool_progress_precedes_completed() {
     session
         .submit(TurnInput {
             text: "progress".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
@@ -637,6 +644,7 @@ async fn host_tool_progress_via_runtime() {
     session
         .submit(TurnInput {
             text: "work".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let mut events = Vec::new();
@@ -691,6 +699,7 @@ async fn cancel_invocation_host_tool_turn_continues() {
     session
         .submit(TurnInput {
             text: "cancel me".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let mut events = Vec::new();
@@ -767,6 +776,7 @@ async fn cancel_invocation_rust_tool() {
     session
         .submit(TurnInput {
             text: "run stuck".into(),
+            images: Vec::new(),
         })
         .unwrap();
     started.notified().await;
@@ -813,6 +823,7 @@ async fn cancel_invocation_errors() {
     session
         .submit(TurnInput {
             text: "errors".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let (_prefix, trigger) = pump
@@ -844,17 +855,21 @@ async fn cancel_invocation_errors() {
         runtime.cancel_invocation(other_sid, inv).unwrap_err().code,
         ErrorCode::NotFound
     );
-    // Result submitted but not yet processed: `complete_tool` removes the pending entry before
-    // `cancel_invocation` runs, so either cancel sees a still-active invocation (`invalid_state`)
-    // or the driver already removed it (`not_found`); never `Ok`.
+    // Result submitted but not yet processed: `complete_tool` removes the pending entry and
+    // delivers the result; the driver may consume it and clear the active entry before the
+    // cancel runs (then `not_found`), or the cancel fires the token first (then success and
+    // the submitted result still wins). Both orderings end with exactly one non-error
+    // `tool.completed`.
     runtime
         .complete_tool(inv, ToolOutput::success("A"))
         .unwrap();
-    let race = runtime.cancel_invocation(sid, inv).unwrap_err();
-    assert!(
-        race.code == ErrorCode::InvalidState || race.code == ErrorCode::NotFound,
-        "unexpected cancel error: {race:?}"
-    );
+    // Accept both legal orderings: the cancel fired the token first (Ok) or the driver
+    // already consumed the submitted result and cleared the active entry (not_found).
+    match runtime.cancel_invocation(sid, inv) {
+        Ok(()) => {}
+        Err(e) if e.code == ErrorCode::NotFound => {}
+        Err(e) => panic!("unexpected cancel error: {e:?}"),
+    }
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     let completed: Vec<_> = events
         .iter()
@@ -894,6 +909,7 @@ async fn progress_queue_full_reported() {
     session
         .submit(TurnInput {
             text: "full".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let (_prefix, trigger) = pump
@@ -948,6 +964,7 @@ async fn progress_after_result_submission_is_rejected() {
     session
         .submit(TurnInput {
             text: "submit".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let mut events = Vec::new();
@@ -1016,6 +1033,7 @@ async fn queued_progress_precedes_turn_cancel_cleanup() {
     let turn = session
         .submit(TurnInput {
             text: "cancel".into(),
+            images: Vec::new(),
         })
         .unwrap();
     started.notified().await;

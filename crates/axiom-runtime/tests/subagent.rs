@@ -115,6 +115,7 @@ async fn depth_three_allowed_and_fourth_layer_fails_without_child_session() {
     session
         .submit(TurnInput {
             text: "spawn".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(5)).await;
@@ -194,7 +195,12 @@ async fn concurrency_limit_rejects_fifth_active_subagent_and_recovers_after_rele
             .unwrap();
         let session = runtime.session(sid).unwrap();
         let pump = Pump::new(session.subscribe(0).unwrap());
-        session.submit(TurnInput { text: "go".into() }).unwrap();
+        session
+            .submit(TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            })
+            .unwrap();
         parents.push((sid, session, pump));
     }
     // Wait for 4 children to be running and holding the 4 permits.
@@ -216,6 +222,7 @@ async fn concurrency_limit_rejects_fifth_active_subagent_and_recovers_after_rele
     session5
         .submit(TurnInput {
             text: "fifth".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events5 = collect_terminal(&mut pump5, Duration::from_secs(3)).await;
@@ -254,6 +261,7 @@ async fn concurrency_limit_rejects_fifth_active_subagent_and_recovers_after_rele
     session6
         .submit(TurnInput {
             text: "sixth".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events6 = collect_terminal(&mut pump6, Duration::from_secs(3)).await;
@@ -294,7 +302,12 @@ async fn replacement_disable_override_expansion_and_child_history_isolation() {
         1,
     ));
     provider.push(text_items("done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(events.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error && d.output.result == Some(json!("replaced")))));
     assert!(
@@ -321,7 +334,12 @@ async fn replacement_disable_override_expansion_and_child_history_isolation() {
         1,
     ));
     provider2.push(text_items("done", 1, 1));
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events2 = collect_terminal(&mut pump2, Duration::from_secs(3)).await;
     assert!(events2.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if d.output.is_error && d.output.error.as_ref().unwrap().code == ErrorCode::InvalidArgument)));
     assert_eq!(runtime2.list_sessions().len(), 1);
@@ -345,6 +363,7 @@ async fn replacement_disable_override_expansion_and_child_history_isolation() {
     session3
         .submit(TurnInput {
             text: "expand".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
@@ -367,6 +386,7 @@ async fn replacement_disable_override_expansion_and_child_history_isolation() {
     session4
         .submit(TurnInput {
             text: "evil".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events4 = collect_terminal(&mut pump4, Duration::from_secs(3)).await;
@@ -394,6 +414,7 @@ async fn replacement_disable_override_expansion_and_child_history_isolation() {
     session5
         .submit(TurnInput {
             text: "parent question".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events5 = collect_terminal(&mut pump5, Duration::from_secs(3)).await;
@@ -459,7 +480,12 @@ async fn parent_cancel_cascades_child_cancel_does_not_cancel_parent_failure_prop
         .unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    let turn = session.submit(TurnInput { text: "go".into() }).unwrap();
+    let turn = session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (mut events, started) = pump
         .next_where(Duration::from_secs(3), |e| {
             matches!(e.kind, EventKind::SubagentStarted(_))
@@ -531,7 +557,12 @@ async fn parent_cancel_cascades_child_cancel_does_not_cancel_parent_failure_prop
         .unwrap();
     let session2 = runtime2.session(sid2).unwrap();
     let mut pump2 = Pump::new(session2.subscribe(0).unwrap());
-    session2.submit(TurnInput { text: "go".into() }).unwrap();
+    session2
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (_prefix, started2) = pump2
         .next_where(Duration::from_secs(3), |e| {
             matches!(e.kind, EventKind::SubagentStarted(_))
@@ -586,7 +617,12 @@ async fn parent_cancel_cascades_child_cancel_does_not_cancel_parent_failure_prop
         .unwrap();
     let session3 = runtime3.session(sid3).unwrap();
     let mut pump3 = Pump::new(session3.subscribe(0).unwrap());
-    session3.submit(TurnInput { text: "go".into() }).unwrap();
+    session3
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events3 = collect_terminal(&mut pump3, Duration::from_secs(3)).await;
     assert!(events3.iter().any(|e| matches!(&e.kind, EventKind::SubagentFinished(d) if d.status == SubagentFinishedStatus::Failed)));
     assert!(events3.iter().any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if d.output.is_error && d.output.error.as_ref().unwrap().code == ErrorCode::ProviderError)));
@@ -627,7 +663,12 @@ async fn child_stream_backpressure_resumes_after_subscription() {
     let sid = runtime.create_session(session_config(prof)).unwrap();
     let session = runtime.session(sid).unwrap();
     let mut parent_pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (_prefix, started) = parent_pump
         .next_where(Duration::from_secs(3), |e| {
             matches!(e.kind, EventKind::SubagentStarted(_))
@@ -704,7 +745,12 @@ async fn override_can_name_dynamic_tool_when_parent_tools_none() {
     ));
     provider.push(text_items("child done", 2, 2));
     provider.push(text_items("parent done", 1, 1));
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(3)).await;
     assert!(matches!(
         events.last().unwrap().kind,
@@ -740,7 +786,12 @@ async fn failed_started_emission_discards_child_session() {
         1,
         1,
     ));
-    let turn = session.submit(TurnInput { text: "go".into() }).unwrap();
+    let turn = session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     // The parent's 4-slot bus fills with session.created/turn.started/iteration.started/
     // message.completed, so subagent.started is pending when cancelled.
     let deadline = tokio::time::Instant::now() + Duration::from_secs(3);
@@ -868,7 +919,12 @@ async fn parent_panic_emits_subagent_finished_before_turn_failed() {
     let sid = runtime.create_session(session_config(prof)).unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (mut events, _started) = pump
         .next_where(Duration::from_secs(3), |e| {
             matches!(e.kind, EventKind::SubagentStarted(_))
@@ -966,6 +1022,7 @@ async fn child_max_iterations_fails_with_subagent_max_iterations() {
     session
         .submit(TurnInput {
             text: "delegate".into(),
+            images: Vec::new(),
         })
         .unwrap();
     let events = collect_terminal(&mut pump, Duration::from_secs(5)).await;
@@ -1025,7 +1082,12 @@ async fn cancel_subagent_invocation_cancels_child_only() {
     let sid = runtime.create_session(session_config(prof)).unwrap();
     let session = runtime.session(sid).unwrap();
     let mut pump = Pump::new(session.subscribe(0).unwrap());
-    session.submit(TurnInput { text: "go".into() }).unwrap();
+    session
+        .submit(TurnInput {
+            text: "go".into(),
+            images: Vec::new(),
+        })
+        .unwrap();
     let (mut events, started) = pump
         .next_where(Duration::from_secs(3), |e| {
             matches!(e.kind, EventKind::SubagentStarted(_))

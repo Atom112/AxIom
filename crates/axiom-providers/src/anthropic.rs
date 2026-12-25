@@ -7,8 +7,8 @@ use async_stream::try_stream;
 use async_trait::async_trait;
 use axiom_core::config::{ProviderConfig, validate_provider_config};
 use axiom_core::{
-    AxiomError, ChatRequest, ChunkStream, FinishReason, Message, Provider, ProviderError, Role,
-    StreamChunk, ToolOutput, Usage,
+    AxiomError, ChatRequest, ChunkStream, ContentPart, FinishReason, ImageSource, Message,
+    Provider, ProviderError, Role, StreamChunk, ToolOutput, Usage,
 };
 use futures::StreamExt;
 use serde_json::{Map, Value, json};
@@ -81,7 +81,30 @@ impl Anthropic {
                     }
                 }
                 Role::User => {
-                    let blocks = vec![json!({ "type": "text", "text": msg.text() })];
+                    let blocks = if msg.has_image() {
+                        msg.content
+                            .iter()
+                            .map(|part| match part {
+                                ContentPart::Text { text } => {
+                                    json!({ "type": "text", "text": text })
+                                }
+                                ContentPart::Image { source, .. } => {
+                                    // `detail` is a rendering hint with no Anthropic equivalent.
+                                    let ImageSource::Base64 { media_type, data } = source;
+                                    json!({
+                                        "type": "image",
+                                        "source": {
+                                            "type": "base64",
+                                            "media_type": media_type,
+                                            "data": data
+                                        }
+                                    })
+                                }
+                            })
+                            .collect()
+                    } else {
+                        vec![json!({ "type": "text", "text": msg.text() })]
+                    };
                     push_blocks(&mut messages, "user", blocks);
                 }
                 Role::Assistant => {

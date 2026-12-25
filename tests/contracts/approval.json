@@ -1,0 +1,794 @@
+{
+  "runtime": {},
+  "session": {
+    "profile": {
+      "provider_id": "script",
+      "model": "fixture",
+      "tools": [
+        "write_tool",
+        "read_tool"
+      ]
+    }
+  },
+  "input": {
+    "text": "go"
+  },
+  "actions": [
+    {
+      "tool": {
+        "name": "write_tool",
+        "description": "Write the provided text",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "title": "Write tool",
+      "risk": "write"
+    },
+    {
+      "tool": {
+        "name": "read_tool",
+        "description": "Read the provided text",
+        "parameters": {
+          "type": "object",
+          "properties": {
+            "text": {
+              "type": "string"
+            }
+          },
+          "required": [
+            "text"
+          ],
+          "additionalProperties": false
+        }
+      },
+      "title": "Read tool",
+      "risk": "read"
+    }
+  ],
+  "hooks": [
+    {
+      "kind": "on_tool_call",
+      "approval_policy": {
+        "auto_allow": [
+          "read"
+        ]
+      }
+    }
+  ],
+  "steps": [
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 0,
+            "id": "call_1",
+            "name": "write_tool",
+            "arguments_delta": "{\"text\":\"W\"}"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 1,
+            "id": "call_2",
+            "name": "read_tool",
+            "arguments_delta": "{\"text\":\"R\"}"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "tool_call_delta",
+            "index": 2,
+            "id": "call_3",
+            "name": "write_tool",
+            "arguments_delta": "{\"text\":\"W2\"}"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 3,
+              "output_tokens": 2
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "tool_calls"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "hook.request",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "hook_respond",
+          "value": {
+            "result": {}
+          }
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "hook.request",
+        "occurrence": 2
+      },
+      "actions": [
+        {
+          "op": "hook_respond",
+          "value": {
+            "result": {
+              "output": {
+                "is_error": true,
+                "error": {
+                  "code": "permission_denied",
+                  "message": "denied by user"
+                }
+              }
+            }
+          }
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "tool.invocation_requested",
+        "occurrence": 1
+      },
+      "actions": [
+        {
+          "op": "resolve",
+          "value": {
+            "is_error": false,
+            "result": "W-ok"
+          }
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "tool.invocation_requested",
+        "occurrence": 2
+      },
+      "actions": [
+        {
+          "op": "resolve",
+          "value": {
+            "is_error": false,
+            "result": "R-ok"
+          }
+        }
+      ]
+    },
+    {
+      "on": {
+        "session": "root",
+        "type": "provider.request",
+        "occurrence": 2
+      },
+      "actions": [
+        {
+          "op": "emit",
+          "value": {
+            "type": "text_delta",
+            "delta": "recovered"
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "usage",
+            "usage": {
+              "input_tokens": 4,
+              "output_tokens": 1
+            }
+          }
+        },
+        {
+          "op": "emit",
+          "value": {
+            "type": "finish",
+            "reason": "stop"
+          }
+        },
+        {
+          "op": "complete",
+          "value": null
+        }
+      ]
+    }
+  ],
+  "expected_events": {
+    "root": [
+      {
+        "data": {
+          "profile": {
+            "max_iterations": 16,
+            "model": "fixture",
+            "params": {},
+            "provider_id": "script",
+            "system_prompt": "",
+            "tool_concurrency": 1,
+            "tools": [
+              "write_tool",
+              "read_tool"
+            ],
+            "turn_policy": "reject"
+          },
+          "session_id": 1
+        },
+        "schema_version": 2,
+        "seq": 1,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": null,
+        "type": "session.created"
+      },
+      {
+        "data": {
+          "turn_id": 1
+        },
+        "schema_version": 2,
+        "seq": 2,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.started"
+      },
+      {
+        "data": {
+          "iteration": 1,
+          "turn_id": 1
+        },
+        "schema_version": 2,
+        "seq": 3,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "go",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Write the provided text",
+                "name": "write_tool",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Read the provided text",
+                "name": "read_tool",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 1
+        },
+        "schema_version": 2,
+        "seq": 4,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [],
+            "role": "assistant",
+            "tool_calls": [
+              {
+                "arguments": {
+                  "text": "W"
+                },
+                "id": "call_1",
+                "name": "write_tool"
+              },
+              {
+                "arguments": {
+                  "text": "R"
+                },
+                "id": "call_2",
+                "name": "read_tool"
+              },
+              {
+                "arguments": {
+                  "text": "W2"
+                },
+                "id": "call_3",
+                "name": "write_tool"
+              }
+            ]
+          }
+        },
+        "schema_version": 2,
+        "seq": 5,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "hook_id": 1,
+          "kind": "on_tool_call",
+          "payload": {
+            "approval": {
+              "risk": "write",
+              "title": "Write tool"
+            },
+            "call": {
+              "arguments": {
+                "text": "W"
+              },
+              "id": "call_1",
+              "name": "write_tool"
+            },
+            "invocation_id": 1,
+            "tool_call_id": "call_1"
+          },
+          "request_id": 1
+        },
+        "schema_version": 2,
+        "seq": 6,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "hook.request"
+      },
+      {
+        "data": {
+          "hook_id": 1,
+          "kind": "on_tool_call",
+          "payload": {
+            "approval": {
+              "risk": "write",
+              "title": "Write tool"
+            },
+            "call": {
+              "arguments": {
+                "text": "W2"
+              },
+              "id": "call_3",
+              "name": "write_tool"
+            },
+            "invocation_id": 3,
+            "tool_call_id": "call_3"
+          },
+          "request_id": 2
+        },
+        "schema_version": 2,
+        "seq": 7,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "hook.request"
+      },
+      {
+        "data": {
+          "error": {
+            "code": "permission_denied",
+            "message": "denied by user"
+          },
+          "invocation_id": 3,
+          "is_error": true,
+          "tool_call_id": "call_3"
+        },
+        "schema_version": 2,
+        "seq": 8,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.completed"
+      },
+      {
+        "data": {
+          "arguments": {
+            "text": "W"
+          },
+          "invocation_id": 1,
+          "tool_call_id": "call_1",
+          "tool_name": "write_tool"
+        },
+        "schema_version": 2,
+        "seq": 9,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.invocation_requested"
+      },
+      {
+        "data": {
+          "invocation_id": 1,
+          "is_error": false,
+          "result": "W-ok",
+          "tool_call_id": "call_1"
+        },
+        "schema_version": 2,
+        "seq": 10,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.completed"
+      },
+      {
+        "data": {
+          "arguments": {
+            "text": "R"
+          },
+          "invocation_id": 2,
+          "tool_call_id": "call_2",
+          "tool_name": "read_tool"
+        },
+        "schema_version": 2,
+        "seq": 11,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.invocation_requested"
+      },
+      {
+        "data": {
+          "invocation_id": 2,
+          "is_error": false,
+          "result": "R-ok",
+          "tool_call_id": "call_2"
+        },
+        "schema_version": 2,
+        "seq": 12,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "tool.completed"
+      },
+      {
+        "data": {
+          "iteration": 2,
+          "turn_id": 1
+        },
+        "schema_version": 2,
+        "seq": 13,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "iteration.started"
+      },
+      {
+        "data": {
+          "provider_id": "script",
+          "request": {
+            "messages": [
+              {
+                "content": [
+                  {
+                    "text": "go",
+                    "type": "text"
+                  }
+                ],
+                "role": "user",
+                "tool_calls": []
+              },
+              {
+                "content": [],
+                "role": "assistant",
+                "tool_calls": [
+                  {
+                    "arguments": {
+                      "text": "W"
+                    },
+                    "id": "call_1",
+                    "name": "write_tool"
+                  },
+                  {
+                    "arguments": {
+                      "text": "R"
+                    },
+                    "id": "call_2",
+                    "name": "read_tool"
+                  },
+                  {
+                    "arguments": {
+                      "text": "W2"
+                    },
+                    "id": "call_3",
+                    "name": "write_tool"
+                  }
+                ]
+              },
+              {
+                "content": [
+                  {
+                    "text": "{\"is_error\":false,\"result\":\"W-ok\"}",
+                    "type": "text"
+                  }
+                ],
+                "role": "tool",
+                "tool_call_id": "call_1",
+                "tool_calls": []
+              },
+              {
+                "content": [
+                  {
+                    "text": "{\"is_error\":false,\"result\":\"R-ok\"}",
+                    "type": "text"
+                  }
+                ],
+                "role": "tool",
+                "tool_call_id": "call_2",
+                "tool_calls": []
+              },
+              {
+                "content": [
+                  {
+                    "text": "{\"is_error\":true,\"error\":{\"code\":\"permission_denied\",\"message\":\"denied by user\"}}",
+                    "type": "text"
+                  }
+                ],
+                "role": "tool",
+                "tool_call_id": "call_3",
+                "tool_calls": []
+              }
+            ],
+            "model": "fixture",
+            "params": {},
+            "tools": [
+              {
+                "description": "Write the provided text",
+                "name": "write_tool",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              },
+              {
+                "description": "Read the provided text",
+                "name": "read_tool",
+                "parameters": {
+                  "additionalProperties": false,
+                  "properties": {
+                    "text": {
+                      "type": "string"
+                    }
+                  },
+                  "required": [
+                    "text"
+                  ],
+                  "type": "object"
+                }
+              }
+            ]
+          },
+          "request_id": 2
+        },
+        "schema_version": 2,
+        "seq": 14,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "provider.request"
+      },
+      {
+        "data": {
+          "delta": "recovered"
+        },
+        "schema_version": 2,
+        "seq": 15,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "text.delta"
+      },
+      {
+        "data": {
+          "message": {
+            "content": [
+              {
+                "text": "recovered",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          }
+        },
+        "schema_version": 2,
+        "seq": 16,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "message.completed"
+      },
+      {
+        "data": {
+          "final_message": {
+            "content": [
+              {
+                "text": "recovered",
+                "type": "text"
+              }
+            ],
+            "role": "assistant",
+            "tool_calls": []
+          },
+          "reason": "complete",
+          "usage": {
+            "input_tokens": 7,
+            "output_tokens": 3
+          }
+        },
+        "schema_version": 2,
+        "seq": 17,
+        "session_id": 1,
+        "ts_ms": 0,
+        "turn_id": 1,
+        "type": "turn.completed"
+      }
+    ]
+  },
+  "expected_messages": {
+    "root": [
+      {
+        "content": [
+          {
+            "text": "go",
+            "type": "text"
+          }
+        ],
+        "role": "user",
+        "tool_calls": []
+      },
+      {
+        "content": [],
+        "role": "assistant",
+        "tool_calls": [
+          {
+            "arguments": {
+              "text": "W"
+            },
+            "id": "call_1",
+            "name": "write_tool"
+          },
+          {
+            "arguments": {
+              "text": "R"
+            },
+            "id": "call_2",
+            "name": "read_tool"
+          },
+          {
+            "arguments": {
+              "text": "W2"
+            },
+            "id": "call_3",
+            "name": "write_tool"
+          }
+        ]
+      },
+      {
+        "content": [
+          {
+            "text": "{\"is_error\":false,\"result\":\"W-ok\"}",
+            "type": "text"
+          }
+        ],
+        "role": "tool",
+        "tool_call_id": "call_1",
+        "tool_calls": []
+      },
+      {
+        "content": [
+          {
+            "text": "{\"is_error\":false,\"result\":\"R-ok\"}",
+            "type": "text"
+          }
+        ],
+        "role": "tool",
+        "tool_call_id": "call_2",
+        "tool_calls": []
+      },
+      {
+        "content": [
+          {
+            "text": "{\"is_error\":true,\"error\":{\"code\":\"permission_denied\",\"message\":\"denied by user\"}}",
+            "type": "text"
+          }
+        ],
+        "role": "tool",
+        "tool_call_id": "call_3",
+        "tool_calls": []
+      },
+      {
+        "content": [
+          {
+            "text": "recovered",
+            "type": "text"
+          }
+        ],
+        "role": "assistant",
+        "tool_calls": []
+      }
+    ]
+  }
+}

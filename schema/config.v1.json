@@ -1,8 +1,48 @@
 {
   "$defs": {
+    "ActionConfig": {
+      "additionalProperties": false,
+      "description": "Host action registration: a host tool plus human-facing approval metadata.",
+      "properties": {
+        "risk": {
+          "$ref": "#/$defs/ActionRiskConfig"
+        },
+        "title": {
+          "default": "",
+          "type": "string"
+        },
+        "tool": {
+          "$ref": "#/$defs/ToolSpec"
+        }
+      },
+      "required": [
+        "tool",
+        "risk"
+      ],
+      "type": "object"
+    },
+    "ActionRiskConfig": {
+      "description": "Risk classification wire value used by `ActionConfig` and approval payloads.",
+      "enum": [
+        "read",
+        "write",
+        "destructive"
+      ],
+      "type": "string"
+    },
     "AgentProfile": {
       "description": "Conversation profile captured at session creation.",
       "properties": {
+        "context_budget": {
+          "anyOf": [
+            {
+              "$ref": "#/$defs/ContextBudget"
+            },
+            {
+              "type": "null"
+            }
+          ]
+        },
         "max_iterations": {
           "default": 16,
           "format": "uint32",
@@ -47,6 +87,22 @@
         "provider_id",
         "model"
       ],
+      "type": "object"
+    },
+    "ApprovalPolicyConfig": {
+      "additionalProperties": false,
+      "description": "Approval policy attached to an `on_tool_call` host hook.",
+      "properties": {
+        "auto_allow": {
+          "default": [
+            "read"
+          ],
+          "items": {
+            "$ref": "#/$defs/ActionRiskConfig"
+          },
+          "type": "array"
+        }
+      },
       "type": "object"
     },
     "AxiomError": {
@@ -130,6 +186,20 @@
         }
       ]
     },
+    "ContextBudget": {
+      "description": "Optional input-token budget for request trimming.",
+      "properties": {
+        "max_input_tokens": {
+          "format": "uint32",
+          "minimum": 0,
+          "type": "integer"
+        }
+      },
+      "required": [
+        "max_input_tokens"
+      ],
+      "type": "object"
+    },
     "ErrorCode": {
       "description": "Stable v1 error codes. Numeric values are part of the C ABI and are append-only.",
       "enum": [
@@ -179,6 +249,93 @@
         }
       },
       "type": "object"
+    },
+    "HookConfig": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "approval_policy": {
+              "$ref": "#/$defs/ApprovalPolicyConfig"
+            },
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "const": "on_tool_call"
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "kind": {
+              "allOf": [
+                {
+                  "$ref": "#/$defs/HookKind"
+                },
+                {
+                  "enum": [
+                    "prompt_source",
+                    "before_iteration",
+                    "after_iteration",
+                    "tool_provider"
+                  ]
+                }
+              ]
+            }
+          },
+          "required": [
+            "kind"
+          ],
+          "type": "object"
+        }
+      ]
+    },
+    "HookKind": {
+      "description": "Host hook kind (wire enum). All five values are reserved; phase 1 implements `prompt_source`\nand `on_tool_call`.",
+      "enum": [
+        "prompt_source",
+        "before_iteration",
+        "on_tool_call",
+        "after_iteration",
+        "tool_provider"
+      ],
+      "type": "string"
+    },
+    "HookResponse": {
+      "oneOf": [
+        {
+          "additionalProperties": false,
+          "properties": {
+            "result": {}
+          },
+          "required": [
+            "result"
+          ],
+          "type": "object"
+        },
+        {
+          "additionalProperties": false,
+          "properties": {
+            "error": {
+              "$ref": "#/$defs/AxiomError"
+            }
+          },
+          "required": [
+            "error"
+          ],
+          "type": "object"
+        }
+      ]
     },
     "Message": {
       "description": "Wire message; optional fields are omitted when absent.",
