@@ -262,7 +262,7 @@ pub fn base64_decoded_len(data: &str) -> Result<usize> {
             "image data is not valid base64",
         ));
     }
-    if !bytes.len().is_multiple_of(4) {
+    if bytes.len() % 4 != 0 {
         return Err(AxiomError::invalid_argument(
             "image data is not valid base64",
         ));
