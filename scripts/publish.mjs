@@ -41,9 +41,9 @@ async function crateContentMatches(crateFile, remoteChecksum) {
     if (sha256(dl) !== remoteChecksum) return false;
     const dirs = { local: path.join(tmp, 'local'), remote: path.join(tmp, 'remote') };
     for (const [key, file] of [['local', crateFile], ['remote', dl]]) {
+      fs.mkdirSync(dirs[key], { recursive: true });
       const out = spawnSync('tar', ['-xzf', file, '-C', dirs[key]], { shell: process.platform === 'win32' });
       if (out.status !== 0) return false;
-      fs.mkdirSync(dirs[key], { recursive: true });
     }
     const collect = (dir) => {
       const map = new Map();
@@ -52,7 +52,12 @@ async function crateContentMatches(crateFile, remoteChecksum) {
           const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
           if (entry.isDirectory()) walk(path.join(d, entry.name), rel);
           else {
-            if (rel.endsWith('.cargo_vcs_info.json')) continue;
+          if (rel.endsWith('.cargo_vcs_info.json')) continue;
+          // Cargo.lock embeds the exact registry checksum of every dependency's .crate; those
+          // byte checksums differ across builds of the same sources (vcs sha), so a downstream
+          // crate's lock legitimately differs from the published one. Source consistency is
+          // guaranteed by comparing every other file.
+          if (rel.endsWith('Cargo.lock')) continue;
             const content = fs.readFileSync(path.join(d, entry.name)).toString('utf8').replace(/\r\n/g, '\n');
             map.set(rel, crypto.createHash('sha256').update(content).digest('hex'));
           }

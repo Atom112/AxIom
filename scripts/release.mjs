@@ -218,6 +218,16 @@ function stage() {
   const platformTgzSrc = path.join(root, 'build/npm-platform', platformTgzName);
   if (!fs.existsSync(platformTgzSrc)) throw new Error(`platform tarball missing: ${platformTgzSrc}`);
   fs.copyFileSync(platformTgzSrc, path.join(distDir, platformTgzName));
+  // On an arm64 macOS runner the x64 slice is cross-built as well; copy any additional
+  // platform tarballs pack:platform produced so one macos stage covers the whole darwin family.
+  if (platform.suffix === 'darwin-arm64') {
+    const darwinX64Pkg = JSON.parse(fs.readFileSync(path.join(root, 'release/names.json'), 'utf8')).npm.platformPackages['darwin-x64'];
+    if (darwinX64Pkg) {
+      const x64TgzName = npmTarballName(darwinX64Pkg);
+      const x64TgzSrc = path.join(root, 'build/npm-platform', x64TgzName);
+      if (fs.existsSync(x64TgzSrc)) fs.copyFileSync(x64TgzSrc, path.join(distDir, x64TgzName));
+    }
+  }
 
   // Schemas, docs, examples for auditability.
   fs.mkdirSync(path.join(distDir, 'schema'), { recursive: true });
@@ -294,7 +304,12 @@ function verifyStagedTree() {
   }
   for (const [rel, src] of [['ABI.md', 'crates/axiom-capi/ABI.md'], ['embedding.md', 'docs/embedding.md']]) {
     if (!fs.existsSync(path.join(distDir, rel))) errors.push(`missing dist/${rel}`);
-    else if (sha256(path.join(distDir, rel)) !== sha256(path.join(root, src))) errors.push(`dist/${rel} differs from ${src}`);
+    else {
+      // Normalize CRLF: staged docs come from Linux CI (LF) while a Windows checkout of the
+      // repository has CRLF; only real content differences should fail.
+      const norm = (f) => fs.readFileSync(f).toString('utf8').replace(/\r\n/g, '\n');
+      if (norm(path.join(distDir, rel)) !== norm(path.join(root, src))) errors.push(`dist/${rel} differs from ${src}`);
+    }
   }
 
   // Staging manifests.
