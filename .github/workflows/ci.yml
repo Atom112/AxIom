@@ -66,6 +66,14 @@ jobs:
           sudo apt-get install -y cmake ninja-build qt6-base-dev libwebkit2gtk-4.1-dev libgtk-3-dev libayatana-appindicator3-dev librsvg2-dev xvfb dbus-x11 libgl1-mesa-dri
       - name: Install cbindgen
         run: cargo install cbindgen --locked
+      - name: Dependency audit
+        shell: bash
+        run: |
+          . scripts/ci/git_bash_env.sh
+          cargo install cargo-audit --locked
+          cargo install cargo-deny --locked
+          cargo audit
+          cargo deny --workspace check advisories bans licenses sources
       - name: Format and lint
         shell: bash
         run: |

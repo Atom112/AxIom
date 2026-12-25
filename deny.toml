@@ -1,0 +1,58 @@
+# cargo-deny configuration: advisories gate on RustSec; duplicates tolerated where
+# the tree legitimately carries two majors. Remove skip entries when those
+# duplicates are resolved.
+
+[advisories]
+version = 2
+yanked = "warn"
+
+[bans]
+multiple-versions = "deny"
+deny = []
+
+# Duplicated crates in the current lockfile, with what pulls the extra major:
+# hyper-util pulls base64 0.23 (reqwest 0.12 pulls 0.22)
+[[bans.skip]]
+name = "base64"
+version = "0.22"
+# ahash -> getrandom 0.4 (ring pulls 0.2)
+[[bans.skip]]
+name = "getrandom"
+version = "0.4"
+# async-trait uses syn 3 (proc-macro only; rest of tree is syn 2)
+[[bans.skip]]
+name = "syn"
+version = "3"
+# tokio pulls windows-link 0.101 (napi/libloading pull 0.2)
+[[bans.skip]]
+name = "windows-link"
+version = "0.101"
+# mio (tokio) pulls windows-sys 0.61 (ring pulls 0.52)
+[[bans.skip]]
+name = "windows-sys"
+version = "0.61"
+
+[licenses]
+version = 2
+allow = [
+  "MIT",
+  # borrow-or-share (jsonschema dependency)
+  "MIT-0",
+  "Apache-2.0",
+  "Apache-2.0 WITH LLVM-exception",
+  "BSD-2-Clause",
+  "BSD-3-Clause",
+  "ISC",
+  "Unicode-3.0",
+  "Zlib",
+  "CC0-1.0",
+  # webpki-roots
+  "CDLA-Permissive-1.0",
+  "CDLA-Permissive-2.0",
+  "MPL-2.0",
+]
+
+[sources]
+unknown-registry = "deny"
+unknown-git = "deny"
+allow-registry = ["https://github.com/rust-lang/crates.io-index"]
