@@ -7,6 +7,7 @@ import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
 import { npmCommand } from './lib/npm.mjs';
+import { readTarGz } from './lib/archive.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
@@ -17,6 +18,12 @@ const prevNpmrc = hadNpmrc ? fs.readFileSync(npmrcPath, 'utf8') : null;
 function npmrcRestore() {
   if (hadNpmrc) fs.writeFileSync(npmrcPath, prevNpmrc);
   else fs.rmSync(npmrcPath, { force: true });
+}
+function readTarEntry(tgz, entry) {
+  const entries = readTarGz(fs.readFileSync(tgz));
+  const value = entries.get(entry);
+  if (!value) fail(`${path.basename(tgz)}: missing ${entry}`);
+  return value;
 }
 const run = (cmd, args, opts = {}) => {
   // npm routes through the node binary + npm-cli.js (see lib/npm.mjs): bare
@@ -147,17 +154,25 @@ async function main() {
   // .npmrc config. Write a temporary project .npmrc carrying the token for the publish
   // calls; npmrcRestore() puts the previous state back afterwards.
   fs.writeFileSync(npmrcPath, `//registry.npmjs.org/:_authToken=${process.env.NPM_TOKEN}\nregistry=https://registry.npmjs.org/\n`);
-  const publishNpm = (tarball) => {
+  const publishNpm = async (tarball) => {
     // Absolute path: a relative path makes npm treat the tarball as a package spec
     // (git/registry) depending on cwd, which surfaces as ENEEDAUTH or git errors in CI.
     const abs = path.isAbsolute(tarball) ? tarball : path.join(root, tarball);
+    // npm rejects re-publishing an existing version (403). Read the tarball's manifest,
+    // check the registry, and skip when this exact version is already live.
+    const pkgJson = JSON.parse(readTarEntry(abs, 'package/package.json').toString('utf8'));
+    const { status, body } = await fetchJson(`https://registry.npmjs.org/${encodeURIComponent(pkgJson.name)}`);
+    if (status === 200 && body && body['dist-tags'] && body['dist-tags'].latest === pkgJson.version) {
+      console.log(`${pkgJson.name}@${pkgJson.version} already published, skipping`);
+      return;
+    }
     run('npm', ['publish', abs, '--access', 'public'], { env: { ...process.env, NODE_AUTH_TOKEN: process.env.NPM_TOKEN } });
   };
   const platformPkgs = Object.values(names.npm.platformPackages);
   const platformFiles = platformPkgs.map((p) => path.join(dist, `${mangle(p)}-${v}.tgz`)).filter((f) => fs.existsSync(f));
   if (platformFiles.length !== platformPkgs.length) fail('merged dist must contain every declared npm platform tarball before publication');
-  for (const file of platformFiles) publishNpm(file);
-  publishNpm(path.join(dist, `${mangle(names.npm.main)}-${v}.tgz`));
+  for (const file of platformFiles) await publishNpm(file);
+  await publishNpm(path.join(dist, `${mangle(names.npm.main)}-${v}.tgz`));
 
   run('gh', ['release', 'create', `v${v}`, ...fs.readdirSync(dist).filter((f) => f !== 'SHA256SUMS').map((f) => path.join(dist, f)), path.join(dist, 'SHA256SUMS'), '--verify-tag', '--generate-notes'], { env: { ...process.env, GH_TOKEN: process.env.GH_TOKEN } });
   console.log(`published AxIom v${v}`);
