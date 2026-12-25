@@ -10,6 +10,11 @@
 # is triggered on demand (API/tag), not on every push.
 version: "2.1"
 
+parameters:
+  mode:
+    type: string
+    default: "acceptance"
+
 commands:
   setup-build-tools:
     description: Install rustup, cmake, ninja, and cbindgen needed by the acceptance lane
@@ -121,7 +126,76 @@ jobs:
             - ~/.rustup
             - target
 
+  macos-release-stage:
+    description: Stage the macos-universal SDK, npm darwin tarball, and parity outputs (replaces the GitHub stage-macos lane)
+    macos:
+      xcode: 16.4.0
+    resource_class: m4pro.medium
+    steps:
+      - checkout
+      - setup-build-tools
+      - restore_cache:
+          name: Restore Cargo registry and target cache
+          keys:
+            - v1-macos-cargo-{{ checksum "Cargo.lock" }}
+            - v1-macos-cargo-
+      - restore_cache:
+          name: Restore Qt 6.8.3 install
+          keys:
+            - v1-macos-qt-6.8.3
+      - run:
+          name: Build Node bindings
+          command: |
+            source "$HOME/.cargo/env"
+            npm --prefix bindings/axiom-napi ci
+            npm --prefix bindings/axiom-napi run build
+            npm --prefix bindings/axiom-napi test
+      - run:
+          name: Stage release artifacts (no publishing)
+          command: |
+            source "$HOME/.cargo/env"
+            node scripts/release.mjs --stage
+      - run:
+          name: Generate raw parity outputs for verification
+          command: |
+            source "$HOME/.cargo/env"
+            cmake -S . -B build/sdk -G Ninja -DCMAKE_BUILD_TYPE=Release -DAXIOM_BUILD_QT=OFF
+            cmake --build build/sdk
+            node scripts/parity.mjs
+      - run:
+          name: Pack staged macos artifacts for transfer
+          command: |
+            mkdir -p stage-macos-universal
+            cp -R dist stage-macos-universal/dist
+            mkdir -p stage-macos-universal/build/sdk
+            cp -R build/sdk/parity stage-macos-universal/build/sdk/parity
+            tar czf stage-macos-universal.tar.gz stage-macos-universal
+            shasum -a 256 stage-macos-universal.tar.gz
+      - store_artifacts:
+          path: stage-macos-universal.tar.gz
+          destination: stage-macos-universal.tar.gz
+      - save_cache:
+          name: Save Qt 6.8.3 install
+          key: v1-macos-qt-6.8.3
+          paths:
+            - ~/Qt
+      - save_cache:
+          name: Save Cargo registry and target cache
+          key: v1-macos-cargo-{{ checksum "Cargo.lock" }}-{{ epoch }}
+          paths:
+            - ~/.cargo/registry
+            - ~/.cargo/git
+            - ~/.rustup
+            - target
+
 workflows:
   acceptance:
+    when:
+      equal: [ "acceptance", << pipeline.parameters.mode >> ]
     jobs:
       - macos-acceptance
+  release-stage:
+    when:
+      equal: [ "stage", << pipeline.parameters.mode >> ]
+    jobs:
+      - macos-release-stage
