@@ -136,10 +136,10 @@ async function main() {
   }
 
   const publishNpm = (tarball) => {
-    const base = path.basename(tarball);
-    const spec = base.replace(/\.tgz$/, '');
-    // package name is encoded in the tarball; ask npm for existing version via package.json inside.
-    run('npm', ['publish', tarball, '--access', 'public'], { env: { ...process.env, NODE_AUTH_TOKEN: process.env.NPM_TOKEN } });
+    // Absolute path: a relative path makes npm treat the tarball as a package spec
+    // (git/registry) depending on cwd, which surfaces as ENEEDAUTH or git errors in CI.
+    const abs = path.isAbsolute(tarball) ? tarball : path.join(root, tarball);
+    run('npm', ['publish', abs, '--access', 'public'], { env: { ...process.env, NODE_AUTH_TOKEN: process.env.NPM_TOKEN } });
   };
   const platformPkgs = Object.values(names.npm.platformPackages);
   const platformFiles = platformPkgs.map((p) => path.join(dist, `${mangle(p)}-${v}.tgz`)).filter((f) => fs.existsSync(f));
