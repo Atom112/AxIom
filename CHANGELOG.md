@@ -6,12 +6,20 @@ All notable changes to AxIom are documented here. The format follows
 `AGENTS.md` §2: wire `schema_version` and C `abi_version` evolve independently of the
 crate version; error codes are add-only.
 
-## [Unreleased]
+## [1.0.0] - 2026-12-25
+
+> First public release. Host hooks phase 1 only (`prompt_source`,
+> `on_tool_call` approvals); phase 2 (`before_iteration`,
+> `after_iteration`, `tool_provider`) is reserved on the wire and arrives
+> additively in a later minor. Live provider smokes were run against
+> DeepSeek's OpenAI- and Anthropic-compatible endpoints (no proxy).
+> crates.io publication of the Rust crates is deferred by the maintainer;
+> the GitHub Release and npm packages are the 1.0.0 distribution.
 
 ### Added
 
-- Opt-in live provider smoke tests (env-gated; CI never runs them) — pending plan 033.
-- Dependency advisory gate (`cargo audit` / `cargo deny`) in CI — pending plan 032.
+- Opt-in live provider smoke tests (env-gated; CI never runs them).
+- Dependency advisory gate (`cargo audit` / `cargo deny`) in CI.
 - `rust-version = "1.85"` (MSRV) declared across the workspace.
 - This changelog.
 
@@ -48,4 +56,4 @@ First complete feature set; staged and verified locally via
 - Release engineering: staging/verify/publish scripts, CI matrix
   (Windows/macOS/Linux, C/C++/Qt/Node/Electron/Tauri smokes).
 
-[Unreleased]: https://github.com/axiom-native/AxIom/compare/0.1.0...HEAD
+[1.0.0]: https://github.com/axiom-native/AxIom/compare/0.1.0...1.0.0
