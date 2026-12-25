@@ -174,7 +174,24 @@ async function main() {
   for (const file of platformFiles) await publishNpm(file);
   await publishNpm(path.join(dist, `${mangle(names.npm.main)}-${v}.tgz`));
 
-  run('gh', ['release', 'create', `v${v}`, ...fs.readdirSync(dist).filter((f) => f !== 'SHA256SUMS').map((f) => path.join(dist, f)), path.join(dist, 'SHA256SUMS'), '--verify-tag', '--generate-notes'], { env: { ...process.env, GH_TOKEN: process.env.GH_TOKEN } });
+  // Release assets must be files: dist also holds the examples/ and schema/ directories,
+  // which gh cannot upload. SHA256SUMS goes last so it covers the full asset list.
+  const assets = fs.readdirSync(dist, { withFileTypes: true })
+    .filter((e) => e.isFile() && e.name !== 'SHA256SUMS')
+    .map((e) => path.join(dist, e.name));
+  const releaseExists = await (async () => {
+    try {
+      const res = await fetch(`https://api.github.com/repos/axiom-native/AxIom/releases/tags/v${v}`, {
+        headers: { authorization: `Bearer ${process.env.GH_TOKEN}`, accept: 'application/vnd.github+json' },
+      });
+      return res.ok;
+    } catch { return false; }
+  })();
+  if (releaseExists) {
+    run('gh', ['release', 'upload', `v${v}`, ...assets, path.join(dist, 'SHA256SUMS'), '--clobber'], { env: { ...process.env, GH_TOKEN: process.env.GH_TOKEN } });
+  } else {
+    run('gh', ['release', 'create', `v${v}`, ...assets, path.join(dist, 'SHA256SUMS'), '--verify-tag', '--generate-notes'], { env: { ...process.env, GH_TOKEN: process.env.GH_TOKEN } });
+  }
   console.log(`published AxIom v${v}`);
 }
 
