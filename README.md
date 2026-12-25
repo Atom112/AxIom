@@ -115,8 +115,8 @@ bridges, child streams, and shutdown ordering.
 - [Sessions and events](docs/sessions-and-events.md) — session configuration, turn execution, event contract, and backpressure
 - [Tools and extensions](docs/tools-and-extensions.md) — tool registry, host backfill, extensions, and subagents
 - [Observability](docs/observability.md) — tracing spans, log records, and OTel mapping
-- [Configuration schema](schema/config.v1.json) — runtime, provider, session, and profile configuration
-- [Event schema](schema/events.v1.json) — wire event envelope and payload definitions
+- [Configuration schema](schema/config.v2.json) — runtime, provider, session, and profile configuration (frozen v1 files remain packaged for reference)
+- [Event schema](schema/events.v2.json) — wire event envelope and payload definitions
 - [C ABI contract](crates/axiom-capi/ABI.md) — stable cross-language boundary and versioning rules
 - [Examples](examples/) — Electron, Tauri, and Qt host applications
 
