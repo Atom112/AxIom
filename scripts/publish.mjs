@@ -26,6 +26,52 @@ function version() {
   return m[1];
 }
 function sha256(file) { return crypto.createHash('sha256').update(fs.readFileSync(file)).digest('hex'); }
+
+// Compare a local .crate with the published one by content: download the remote tarball,
+// unpack both, and hash every file (normalizing line endings) except .cargo_vcs_info.json.
+async function crateContentMatches(crateFile, remoteChecksum) {
+  const os = await import('node:os');
+  const { spawnSync } = await import('node:child_process');
+  const tmp = fs.mkdtempSync(path.join(os.tmpdir(), 'axiom-crate-'));
+  try {
+    const dl = path.join(tmp, 'remote.crate');
+    const res = await fetch(`https://static.crates.io/crates/${path.basename(crateFile).replace(/-\d+\.\d+\.\d+\.crate$/, '')}/${path.basename(crateFile)}`);
+    if (!res.ok) return false;
+    fs.writeFileSync(dl, Buffer.from(await res.arrayBuffer()));
+    if (sha256(dl) !== remoteChecksum) return false;
+    const dirs = { local: path.join(tmp, 'local'), remote: path.join(tmp, 'remote') };
+    for (const [key, file] of [['local', crateFile], ['remote', dl]]) {
+      const out = spawnSync('tar', ['-xzf', file, '-C', dirs[key]], { shell: process.platform === 'win32' });
+      if (out.status !== 0) return false;
+      fs.mkdirSync(dirs[key], { recursive: true });
+    }
+    const collect = (dir) => {
+      const map = new Map();
+      const walk = (d, prefix = '') => {
+        for (const entry of fs.readdirSync(d, { withFileTypes: true })) {
+          const rel = prefix ? `${prefix}/${entry.name}` : entry.name;
+          if (entry.isDirectory()) walk(path.join(d, entry.name), rel);
+          else {
+            if (rel.endsWith('.cargo_vcs_info.json')) continue;
+            const content = fs.readFileSync(path.join(d, entry.name)).toString('utf8').replace(/\r\n/g, '\n');
+            map.set(rel, crypto.createHash('sha256').update(content).digest('hex'));
+          }
+        }
+      };
+      walk(dir);
+      return map;
+    };
+    const localMap = collect(dirs.local);
+    const remoteMap = collect(dirs.remote);
+    if (localMap.size !== remoteMap.size) return false;
+    for (const [rel, hash] of localMap) {
+      if (remoteMap.get(rel) !== hash) return false;
+    }
+    return true;
+  } finally {
+    fs.rmSync(tmp, { recursive: true, force: true });
+  }
+}
 async function fetchJson(url, headers = {}) {
   const res = await fetch(url, { headers: { 'user-agent': 'axiom-release/0.0.1', ...headers } });
   return { status: res.status, body: res.status === 404 ? null : await res.json().catch(() => null) };
@@ -60,9 +106,20 @@ async function main() {
     const info = await fetchJson(`https://crates.io/api/v1/crates/${pkg}/${v}`);
     if (info.status === 200) {
       const remote = info.body && info.body.version && info.body.version.checksum;
-      if (!remote || remote !== sha256(crateFile)) fail(`${pkg}@${v} already published with different checksum`);
-      console.log(`${pkg}@${v} already published (checksum matches), skipping`);
-      continue;
+      if (!remote) fail(`${pkg}@${v} is published but its registry checksum is unreadable`);
+      if (remote === sha256(crateFile)) {
+        console.log(`${pkg}@${v} already published (checksum matches), skipping`);
+        continue;
+      }
+      // Byte checksums of .crate files differ across builds of the same sources (tar headers
+      // and the embedded git sha in .cargo_vcs_info.json). Before failing, compare the
+      // unpacked content file-by-file (ignoring the vcs sha file); identical content means
+      // the published version is ours and re-publishing is a safe no-op.
+      if (await crateContentMatches(crateFile, remote)) {
+        console.log(`${pkg}@${v} already published (content matches, vcs sha differs), skipping`);
+        continue;
+      }
+      fail(`${pkg}@${v} already published with different content`);
     }
     if (info.status !== 404) fail(`crates.io preflight for ${pkg} returned ${info.status}`);
     run('cargo', ['publish', '-p', pkg, '--locked']);
