@@ -15,7 +15,6 @@ schemars.workspace = true
 async-trait.workspace = true
 futures.workspace = true
 tokio-util.workspace = true
-tracing.workspace = true
 
 [dev-dependencies]
 jsonschema.workspace = true
