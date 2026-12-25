@@ -22,7 +22,7 @@ jobs:
             platform: win32-x64-msvc
             qt_arch: win64_msvc2022_64
           - name: macos-universal
-            os: macos-15-arm64
+            os: macos-26-arm64
             platform: macos-universal
             qt_arch: clang_64
           - name: linux-x64-gnu
