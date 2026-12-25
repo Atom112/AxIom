@@ -140,6 +140,27 @@ their own retries.
 - Cancellation races request send, stream reads, and backoff sleeps; the stream is dropped and no
   further request is issued.
 
+### Live smoke tests (manual, pre-release)
+
+`crates/axiom-providers/tests/smoke_live.rs` contains opt-in smoke tests that perform one minimal
+streaming round trip against each real endpoint. They self-skip unless the key environment variable
+is set, so `cargo test` and CI never touch the network:
+
+- `AXIOM_SMOKE_OPENAI_KEY` — enables `openai_compatible_live_smoke` (default model `gpt-4o-mini`).
+- `AXIOM_SMOKE_ANTHROPIC_KEY` — enables `anthropic_live_smoke` and
+  `anthropic_live_smoke_tool_round_trip` (default model `claude-3-5-haiku-latest`).
+
+Optional overrides (no code change needed as default models age): `AXIOM_SMOKE_OPENAI_MODEL`,
+`AXIOM_SMOKE_ANTHROPIC_MODEL`, `AXIOM_SMOKE_OPENAI_BASE_URL`, `AXIOM_SMOKE_ANTHROPIC_BASE_URL`.
+
+Secrets discipline: keys are read from the environment at test runtime only, never written to any
+file, never committed, and never printed; failures print error status codes only — the provider
+error layer already omits response bodies, headers, and URLs. Before every release, run:
+
+```sh
+AXIOM_SMOKE_OPENAI_KEY=… AXIOM_SMOKE_ANTHROPIC_KEY=… cargo test -p axiom-agent-providers --test smoke_live
+```
+
 ## Provider bridges
 
 A host-driven provider is registered with `Runtime::register_provider_bridge(BridgeConfig { id })` (or
