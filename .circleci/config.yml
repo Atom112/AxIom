@@ -34,10 +34,10 @@ commands:
           command: |
             if [ -d "$HOME/Qt/6.8.3" ]; then
               echo "Qt restored from cache"
-              exit 0
+            else
+              python3 -m pip install --quiet aqtinstall
+              python3 -m aqt install-qt mac desktop 6.8.3 clang_64 --outputdir ~/Qt
             fi
-            python3 -m pip install --quiet aqtinstall
-            python3 -m aqt install-qt mac arm64 6.8.3 --outputdir ~/Qt
             echo 'export Qt6_DIR="$HOME/Qt/6.8.3/macos/lib/cmake/Qt6"' >> "$BASH_ENV"
             echo 'export PATH="$HOME/Qt/6.8.3/macos/bin:$PATH"' >> "$BASH_ENV"
       - run:
