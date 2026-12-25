@@ -147,7 +147,7 @@ jobs:
             printf '%s' "$ARTIFACTS" | jq . >&2
             exit 1
           fi
-          curl -sL -o stage-macos-universal.tar.gz "$URL"
+          curl -sL -H "Circle-Token: $CIRCLE_TOKEN" -o stage-macos-universal.tar.gz "$URL"
           mkdir -p staged && tar xzf stage-macos-universal.tar.gz -C staged
           ls staged/stage-macos-universal/dist
       - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02 # v4
