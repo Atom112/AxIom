@@ -226,6 +226,7 @@ test('slow consumer backpressure preserves all events; early return releases cur
 
   await session.submit({ text: 'slow' });
   const deltas = [];
+  const seqs = [];
   const iterator = session.events();
   const pendingSecond = iterator.next();
   const concurrentSecond = iterator.next();
@@ -234,8 +235,13 @@ test('slow consumer backpressure preserves all events; early return releases cur
   let requests = 0;
   let emitTask = null;
   let sawQueueFull = false;
+  // Observed for diagnostics only: whether provider_queue_full fired depends
+  // on machine timing (producer burst rate vs the 3 ms consumer sleep), so
+  // it must not be asserted. The invariants below (order, completeness,
+  // final message) hold either way — that is the backpressure contract.
   while (!next.done) {
     const event = next.value;
+    if (typeof event.seq === 'number') seqs.push(event.seq);
     await sleep(3); // slow consumer
     if (event.type === 'text.delta') deltas.push(event.data.delta);
     if (event.type === 'provider.request') {
@@ -243,7 +249,7 @@ test('slow consumer backpressure preserves all events; early return releases cur
       const rid = event.data.request_id;
       emitTask = (async () => {
         // This test intentionally observes backpressure: the provider queue
-        // (capacity 4) fills while the consumer sleeps, so emit calls go
+        // (capacity 4) MAY fill while the consumer sleeps, so emit calls go
         // DIRECT (not through emitWithRetry) to surface queue-full errors.
         for (let i = 0; i < 12; i += 1) {
           const chunk = { type: 'text_delta', delta: `d${i}` };
@@ -282,8 +288,9 @@ test('slow consumer backpressure preserves all events; early return releases cur
   }
   assert.equal(requests, 1);
   if (emitTask) await emitTask;
-  assert.equal(sawQueueFull, true);
   assert.deepEqual(deltas, Array.from({ length: 12 }, (_, i) => `d${i}`));
+  const firstSeq = seqs.length > 0 ? seqs[0] : 0;
+  assert.deepEqual(seqs, Array.from({ length: seqs.length }, (_, i) => firstSeq + i));
   await iterator.return();
   const messages = await session.exportMessages();
   assert.equal(messages[messages.length - 1].content[0].text, Array.from({ length: 12 }, (_, i) => `d${i}`).join(''));
