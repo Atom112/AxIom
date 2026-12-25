@@ -6,10 +6,19 @@ import crypto from 'node:crypto';
 import fs from 'node:fs';
 import path from 'node:path';
 import { fileURLToPath } from 'node:url';
+import { npmCommand } from './lib/npm.mjs';
 
 const root = path.resolve(path.dirname(fileURLToPath(import.meta.url)), '..');
 const dist = path.join(root, 'dist');
-const run = (cmd, args, opts = {}) => execFileSync(cmd, args, { cwd: root, stdio: 'inherit', ...opts });
+const run = (cmd, args, opts = {}) => {
+  // npm routes through the node binary + npm-cli.js (see lib/npm.mjs): bare
+  // 'npm' is not spawnable shell-less on GitHub Windows runners.
+  if (cmd === 'npm') {
+    const { cmd: exe, args: prefix } = npmCommand();
+    return execFileSync(exe, [...prefix, ...args], { cwd: root, stdio: 'inherit', ...opts });
+  }
+  return execFileSync(cmd, args, { cwd: root, stdio: 'inherit', ...opts });
+};
 function fail(msg) { console.error(`publish blocked: ${msg}`); process.exit(1); }
 function version() {
   const m = /\[workspace\.package\][\s\S]*?\bversion\s*=\s*"([^"]+)"/.exec(fs.readFileSync(path.join(root, 'Cargo.toml'), 'utf8'));
@@ -33,7 +42,8 @@ async function main() {
   const names = JSON.parse(fs.readFileSync(path.join(root, 'release/names.json'), 'utf8'));
   if (!names.scopeAuthorization.verified) fail('npm scope ownership is unverified; external npm publication remains blocked');
   try {
-    execFileSync('npm', ['org', 'ls', 'axiom'], { cwd: root, stdio: 'pipe' });
+    const { cmd: exe, args: prefix } = npmCommand();
+    execFileSync(exe, [...prefix, 'org', 'ls', 'axiom'], { cwd: root, stdio: 'pipe' });
   } catch {
     fail('npm org ls axiom failed; scope authorization not proven');
   }
