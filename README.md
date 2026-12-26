@@ -123,7 +123,7 @@ as `optionalDependencies`; Electron loads the addon only in the main
 process):
 
 ```sh
-npm install axiom-agent-node
+npm install @axiom-native/agent
 ```
 
 See [Node bindings README](bindings/axiom-napi/README.md) for the platform
@@ -136,6 +136,7 @@ bridges, child streams, and shutdown ordering.
 
 ## Documentation
 
+- [**axiomcore.wiki**](https://axiomcore.wiki/) — hosted documentation site: guides, tutorials, and API reference for every released version (v1.0.0 and the frozen v0.0.1 schema-v1 baseline), in English and Chinese
 - [Documentation index](docs/README.md) — how the local docs are organized and where each topic lives
 - [Architecture](docs/architecture.md) — runtime boundary, components, lifecycle, turns, events, and persistence
 - [Embedding guide](docs/embedding.md) — host integration patterns for every binding

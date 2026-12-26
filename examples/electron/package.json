@@ -9,7 +9,7 @@
     "smoke": "node scripts/run-electron.cjs --smoke --no-sandbox"
   },
   "dependencies": {
-    "axiom-agent-node": "file:../../bindings/axiom-napi"
+    "@axiom-native/agent": "file:../../bindings/axiom-napi"
   },
   "devDependencies": {
     "electron": "38.2.0",
@@ -21,7 +21,7 @@
     "asar": true,
     "asarUnpack": [
       "**/*.node",
-      "node_modules/axiom-agent-node/**"
+      "node_modules/@axiom-native/agent/**"
     ]
   },
   "allowScripts": {
