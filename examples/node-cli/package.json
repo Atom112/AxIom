@@ -1,0 +1,14 @@
+{
+  "name": "axiom-node-cli-example",
+  "version": "1.0.0",
+  "private": true,
+  "description": "Minimal AxIom Node CLI host example: headless bridge-scripted agent with stdin tool approval",
+  "type": "module",
+  "main": "main.mjs",
+  "scripts": {
+    "start": "node main.mjs"
+  },
+  "dependencies": {
+    "@axiom-native/agent": "file:../../bindings/axiom-napi"
+  }
+}

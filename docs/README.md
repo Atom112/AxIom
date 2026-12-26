@@ -11,13 +11,13 @@ points; a future static documentation site will publish and expand this local se
 | Document | Audience | Scope |
 |---|---|---|
 | [Architecture](architecture.md) | Runtime and adapter developers | Runtime boundary, component split, lifecycle, turn model, event and persistence overview |
-| [Embedding](embedding.md) | Host application developers | Verified integration flows for Rust, C ABI/C++, Qt6, Node/Electron, and Tauri v2 |
+| [Embedding](embedding.md) | Host application developers | Verified integration flows for Rust, Node/TypeScript, C++17, and the C ABI, plus GUI integration kits (Electron, Tauri v2, Qt6) and CLI host recipes |
 | [Providers](providers.md) | Host and provider integrators | Built-in provider configuration, streaming behavior, retry policy, and provider bridges |
 | [Sessions and events](sessions-and-events.md) | Host and runtime developers | Session configuration, multimodal turn input and image limits, turn execution, session context, event contract, backpressure, cancellation, and stores |
 | [Tools and extensions](tools-and-extensions.md) | Tool and extension authors | Tool registry and validation, host backfill, extension hooks, actions, approvals, and subagents |
 | [Observability](observability.md) | Host observability integrators | Tracing spans, log sink, diagnostics events, redaction, and OTel mapping |
 | [C ABI contract](../crates/axiom-capi/ABI.md) | C ABI and binding authors | Exported symbols, ownership, threading, error codes, and compatibility rules |
-| [Examples](../examples/) | Host application developers | Runnable Electron, Tauri v2, and Qt6 host examples |
+| [Examples](../examples/) | Host application developers | Runnable host examples: Rust CLI, Node CLI, Electron, Tauri v2, and Qt6 |
 
 ## Source-of-truth map
 
