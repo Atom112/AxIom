@@ -4,8 +4,8 @@ use std::sync::Arc;
 
 use axiom_core::event::Event;
 use axiom_core::{
-    AgentProfile, HookConfig, HookId, HookRequestId, HookResponse, InvocationId, Message, Result,
-    SessionConfig, SessionId, ToolOutput, TurnId, TurnInput,
+    ActionConfig, AgentProfile, HookConfig, HookId, HookRequestId, HookResponse, InvocationId,
+    Message, Result, SessionConfig, SessionId, ToolOutput, TurnId, TurnInput,
 };
 use tauri::ipc::{Channel, InvokeResponseBody};
 use tauri::{State, Window};
@@ -222,4 +222,81 @@ pub async fn axiom_hook_respond<R: tauri::Runtime>(
 ) -> Result<()> {
     let id = HookRequestId::new(request_id)?;
     state.hook_respond_for(window.label(), id, response)
+}
+
+/// Submits a turn and resolves with its terminal outcome
+/// (`{status: "completed"|"failed"|"cancelled", ...}`) instead of requiring the
+/// frontend to watch for the terminal event.
+#[tauri::command]
+pub async fn axiom_run<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    session_id: u64,
+    input: TurnInput,
+) -> Result<serde_json::Value> {
+    let sid = SessionId::new(session_id)?;
+    state.run_for(window.label(), sid, input).await
+}
+
+/// Registers the single shared approval hook (idempotent) and returns its id.
+#[tauri::command]
+pub async fn axiom_ensure_approval_hook<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+) -> Result<u64> {
+    state
+        .ensure_approval_hook(window.label())
+        .map(|id| id.get())
+}
+
+/// Registers a host action (host tool plus approval metadata) owned by the calling
+/// window. Calls to gated tools trigger approval `hook.request`s unless their risk
+/// is auto-allowed (see `axiom_set_auto_allow`).
+#[tauri::command]
+pub async fn axiom_register_action<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    action: ActionConfig,
+) -> Result<()> {
+    state.register_action_for(window.label(), action)
+}
+
+/// Unregisters a host action owned by the calling window.
+#[tauri::command]
+pub async fn axiom_unregister_action<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    name: String,
+) -> Result<()> {
+    state.unregister_action_for(window.label(), &name)
+}
+
+/// Replaces the auto-allow risk list for the shared approval hook (default `["read"]`).
+#[tauri::command]
+pub async fn axiom_set_auto_allow<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    risks: Vec<String>,
+) -> Result<()> {
+    state.set_auto_allow_for(window.label(), risks)
+}
+
+/// Installs the approval channel: approval `hook.request`s that are not auto-allowed
+/// are forwarded here as serialized event batches; answer them with
+/// `axiom_hook_respond`. Without a channel, non-auto-allowed calls are denied with
+/// `permission_denied`.
+#[tauri::command]
+pub async fn axiom_set_approval_channel<R: tauri::Runtime>(
+    state: State<'_, AgentState>,
+    window: Window<R>,
+    on_approval: Channel<InvokeResponseBody>,
+) -> Result<()> {
+    let sink: Sink = Arc::new(move |batch| {
+        let refs: Vec<&Event> = batch.iter().map(|e| &**e).collect();
+        let json = serde_json::to_string(&refs).map_err(|_| ())?;
+        on_approval
+            .send(InvokeResponseBody::Json(json))
+            .map_err(|_| ())
+    });
+    state.set_approval_sink(window.label(), Some(sink))
 }

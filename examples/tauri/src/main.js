@@ -3,14 +3,18 @@ import { invoke, Channel } from '@tauri-apps/api/core';
 const statusEl = document.getElementById('status');
 const logEl = document.getElementById('log');
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
-function log(line) { logEl.textContent += `${line}\n`; }
+function log(line) { logEl.textContent += `${line}\n`; invoke('demo_log', { level: 'info', message: line }).catch(() => {}); }
+function failLog(message) { invoke('demo_log', { level: 'error', message }).catch(() => {}); }
 
 let exitCalled = false;
 async function finish(code, error) {
   if (exitCalled) return;
   exitCalled = true;
   if (error) console.error('tauri smoke error:', error);
-  if (error) statusEl.textContent = `failed: ${error}`;
+  if (error) {
+    statusEl.textContent = `failed: ${error}`;
+    failLog(String(error && error.message ? error.message : error));
+  }
   try { await invoke('demo_exit', { code }); } catch (e) { console.error(e); }
 }
 
@@ -20,11 +24,46 @@ async function runSmoke() {
       profile: {
         provider_id: 'script',
         model: 'fixture',
-        tools: ['echo', 'rust_echo', 'slow', 'axiom_spawn_subagent'],
+        tools: ['echo', 'rust_echo', 'slow', 'write_action', 'axiom_spawn_subagent'],
       },
     },
   });
   log(`root session ${rootId}`);
+
+  // Approval wiring: shared approval hook + an action with write risk. Read-risk tools
+  // would be auto-allowed; this one goes to the approval channel below.
+  await invoke('axiom_ensure_approval_hook');
+  await invoke('axiom_register_action', {
+    action: {
+      tool: {
+        name: 'write_action',
+        description: 'Write action gated by approval',
+        parameters: {
+          type: 'object',
+          properties: { text: { type: 'string' } },
+          required: ['text'],
+          additionalProperties: false,
+        },
+      },
+      title: 'Write action',
+      risk: 'write',
+    },
+  });
+  const approvalChannel = new Channel();
+  let approvalSeen = null;
+  approvalChannel.onmessage = (events) => {
+    for (const event of events) {
+      if (event.type === 'hook.request' && event.data && event.data.payload && event.data.payload.approval) {
+        approvalSeen = event;
+        // Approve: reply with an empty result, then fill the host tool result below.
+        invoke('axiom_hook_respond', {
+          requestId: event.data.request_id,
+          response: { result: {} },
+        }).catch(finishFailure);
+      }
+    }
+  };
+  await invoke('axiom_set_approval_channel', { onApproval: approvalChannel });
   const rootEvents = [];
   const childEvents = [];
   const childDeltas = [];
@@ -33,6 +72,7 @@ async function runSmoke() {
   let completedChild = false;
   let frontendToolCalls = 0;
   let rustToolResult = null;
+  let writeActionResult = null;
   let slowProgressSeen = false;
   let slowProgressBeforeCompleted = false;
   let slowCompleted = null;
@@ -74,6 +114,12 @@ async function runSmoke() {
   const handleEvent = async (sessionId, event) => {
     if (event.type === 'tool.invocation_requested') {
       if (event.data.tool_name === 'echo') await completeFrontendTool(event.data);
+      if (event.data.tool_name === 'write_action') {
+        await invoke('axiom_complete_tool', {
+          invocationId: event.data.invocation_id,
+          output: { is_error: false, result: 'write-approved' },
+        });
+      }
       if (event.data.tool_name === 'slow') {
         const invocationId = event.data.invocation_id;
         // Report progress, wait until the tool.progress event is delivered, then cancel only this
@@ -93,6 +139,9 @@ async function runSmoke() {
     if (event.type === 'tool.completed') {
       if (event.data.tool_call_id === 'call_rust') {
         rustToolResult = event.data.result;
+      }
+      if (event.data.tool_call_id === 'call_write') {
+        writeActionResult = event.data.result;
       }
       if (event.data.tool_call_id === 'call_slow') {
         slowCompleted = event.data;
@@ -131,6 +180,17 @@ async function runSmoke() {
         if (childId === null) throw new Error('child session never started');
         if (frontendToolCalls !== 2) throw new Error(`expected two frontend tool calls, got ${frontendToolCalls}`);
         if (rustToolResult !== 'rust-hi') throw new Error(`unexpected rust tool result ${rustToolResult}`);
+        if (!approvalSeen) throw new Error('write action never reached the approval channel');
+        if (approvalSeen.data.payload.approval.risk !== 'write') {
+          throw new Error(`unexpected approval risk ${approvalSeen.data.payload.approval.risk}`);
+        }
+        if (writeActionResult !== 'write-approved') {
+          throw new Error(`write action not executed after approval: ${JSON.stringify(writeActionResult)}`);
+        }
+        const runOutcome = await runOutcomePromise;
+        if (!runOutcome || runOutcome.status !== 'completed' || runOutcome.reason !== 'complete') {
+          throw new Error(`unexpected axiom_run outcome ${JSON.stringify(runOutcome)}`);
+        }
         if (!childDeltas.includes('child-ok')) throw new Error('child stream was not delivered separately');
         if (rootEvents.some((ev) => ev.session_id !== rootId)) throw new Error('parent stream mirrored child events');
         if (!slowProgressSeen) throw new Error('slow tool.progress "halfway" was not observed');
@@ -153,7 +213,7 @@ async function runSmoke() {
             profile: {
               provider_id: 'script',
               model: 'fixture',
-              tools: ['echo', 'rust_echo', 'slow', 'axiom_spawn_subagent'],
+              tools: ['echo', 'rust_echo', 'slow', 'write_action', 'axiom_spawn_subagent'],
             },
             messages,
           },
@@ -187,9 +247,12 @@ async function runSmoke() {
     finish(1, err && err.message ? err.message : String(err));
   }
 
+  let runOutcomePromise = null;
   try {
     await subscribeSession(rootId);
-    await invoke('axiom_submit', { sessionId: rootId, input: { text: 'smoke subagent' } });
+    // Outcome-style run: resolves with the terminal outcome instead of requiring
+    // the frontend to detect turn.completed itself.
+    runOutcomePromise = invoke('axiom_run', { sessionId: rootId, input: { text: 'smoke subagent' } });
   } catch (err) {
     finishFailure(err);
   }

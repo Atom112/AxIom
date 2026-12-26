@@ -109,6 +109,16 @@ impl ApprovalHook {
             .remove(name)
             .is_some()
     }
+
+    /// Returns the registered action names, in unspecified order.
+    pub fn action_names(&self) -> Vec<String> {
+        self.actions
+            .read()
+            .unwrap_or_else(|e| e.into_inner())
+            .keys()
+            .cloned()
+            .collect()
+    }
 }
 
 #[async_trait]
