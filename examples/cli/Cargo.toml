@@ -1,0 +1,16 @@
+[workspace]
+
+[package]
+name = "axiom-cli-example"
+version = "1.0.0"
+edition = "2024"
+rust-version = "1.85"
+license = "Apache-2.0"
+publish = false
+description = "AxIom CLI host example: bridge-scripted model, stdin tool approval, Ctrl+C cancellation"
+
+[dependencies]
+axiom-runtime = { path = "../../crates/axiom-runtime", package = "axiom-agent-runtime", version = "1.0.0" }
+clap = { version = "4", features = ["derive"] }
+ctrlc = "3"
+serde_json = "1"
