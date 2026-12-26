@@ -125,6 +125,7 @@ npm install @axiom-native/agent
 
 ## 文档
 
+- [**axiomcore.wiki**](https://axiomcore.wiki/)——托管文档站：各已发布版本的指南、教程与 API 参考，支持中英双语
 - [文档索引](docs/README.md)——本地文档的组织方式与各主题的权威来源
 - [架构](docs/architecture.md)——运行时边界、组件、生命周期、Turn、事件与持久化
 - [嵌入指南](docs/embedding.md)——各接入方式的宿主集成模式
