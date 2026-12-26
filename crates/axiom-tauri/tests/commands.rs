@@ -1226,3 +1226,361 @@ async fn hook_commands_are_window_owned_and_gate_approvals() {
     );
     state.shutdown().await.unwrap();
 }
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_for_returns_outcome_and_rejects_foreign_window() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec![])))
+        .unwrap();
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    provider.push(text_items("hello", 3, 2));
+
+    // A foreign window cannot run turns on this session.
+    assert_eq!(
+        state
+            .run_for(
+                "win-b",
+                sid,
+                TurnInput {
+                    text: "x".into(),
+                    images: Vec::new()
+                }
+            )
+            .await
+            .err()
+            .unwrap()
+            .code,
+        ErrorCode::NotFound
+    );
+
+    let outcome = state
+        .run_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "hi".into(),
+                images: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome["status"], serde_json::json!("completed"));
+    assert_eq!(outcome["reason"], serde_json::json!("complete"));
+    assert_eq!(
+        outcome["usage"],
+        serde_json::json!({"input_tokens": 3, "output_tokens": 2})
+    );
+    assert_eq!(
+        outcome["final_message"]["content"][0]["text"],
+        serde_json::json!("hello")
+    );
+    // The pump still delivered the events to the sink.
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn shared_approval_hook_auto_allows_and_denies_by_policy() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = ScriptedProvider::new("p");
+    runtime.register_provider(provider.clone()).unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for(
+            "win-a",
+            config("p", "m", Some(vec!["read_tool", "write_tool"])),
+        )
+        .unwrap();
+    state.ensure_approval_hook("win-a").unwrap();
+    state
+        .register_action_for(
+            "win-a",
+            ActionConfig {
+                tool: ToolSpec {
+                    name: "read_tool".into(),
+                    description: "Read".into(),
+                    parameters: serde_json::json!({"type":"object","properties":{}}),
+                },
+                title: "Read".into(),
+                risk: ActionRiskConfig::Read,
+            },
+        )
+        .unwrap();
+    state
+        .register_action_for(
+            "win-a",
+            ActionConfig {
+                tool: ToolSpec {
+                    name: "write_tool".into(),
+                    description: "Write".into(),
+                    parameters: serde_json::json!({"type":"object","properties":{}}),
+                },
+                title: "Write".into(),
+                risk: ActionRiskConfig::Write,
+            },
+        )
+        .unwrap();
+    let (seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+
+    // read is auto-allowed (default policy) and executes without any hook.request;
+    // it is a host tool, so the test completes it like a real frontend would.
+    provider.push(tool_items("read_tool", "call_r", serde_json::json!({})));
+    provider.push(text_items("after-read", 1, 1));
+    let outcome_state = state.clone();
+    let seen_for_backfill = seen.clone();
+    let backfill = tokio::spawn(async move {
+        loop {
+            let invocation = {
+                let events = seen_for_backfill.lock().unwrap();
+                events.iter().find_map(|e| match &e.kind {
+                    EventKind::ToolInvocationRequested(d) if d.tool_name == "read_tool" => {
+                        Some(d.invocation_id)
+                    }
+                    _ => None,
+                })
+            };
+            if let Some(invocation) = invocation {
+                outcome_state
+                    .complete_tool_for("win-a", invocation, ToolOutput::success("read-ok"))
+                    .unwrap();
+                return;
+            }
+            tokio::time::sleep(Duration::from_millis(10)).await;
+        }
+    });
+    let outcome = state
+        .run_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    backfill.await.unwrap();
+    assert_eq!(outcome["status"], serde_json::json!("completed"));
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if !d.output.is_error))
+        })
+        .await
+    );
+    // The runtime hook always emits an approval hook.request (its policy is empty);
+    // auto-allowed risks are answered by the pump itself, so the read tool ran
+    // without the host ever seeing an approval prompt it must answer.
+    assert!(seen.lock().unwrap().iter().any(
+        |e| matches!(&e.kind, EventKind::HookRequest(d) if d.payload.get("approval")
+                .and_then(|a| a.get("risk"))
+                .and_then(serde_json::Value::as_str) == Some("read"))
+    ));
+
+    // write is not auto-allowed and there is no approval sink: denied permission_denied
+    // without executing the host tool; the turn still completes.
+    provider.push(tool_items("write_tool", "call_w", serde_json::json!({})));
+    provider.push(text_items("after-write", 1, 1));
+    let outcome = state
+        .run_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome["status"], serde_json::json!("completed"));
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if d.output.is_error))
+        })
+        .await
+    );
+    let denied = {
+        let events = seen.lock().unwrap();
+        events
+            .iter()
+            .find_map(|e| match &e.kind {
+                EventKind::ToolCompleted(d) if e.turn_id.is_some() && d.output.is_error => {
+                    Some(d.output.clone())
+                }
+                _ => None,
+            })
+            .unwrap()
+    };
+    assert_eq!(denied.error.unwrap().code, ErrorCode::PermissionDenied);
+    // The write tool was never handed to the host for execution.
+    let write_requested = seen.lock().unwrap().iter().any(
+        |e| matches!(&e.kind, EventKind::ToolInvocationRequested(d) if d.tool_name == "write_tool"),
+    );
+    assert!(!write_requested);
+    // Narrowing auto_allow to nothing also denies read actions.
+    state.set_auto_allow_for("win-a", vec![]).unwrap();
+    provider.push(tool_items("read_tool", "call_r2", serde_json::json!({})));
+    provider.push(text_items("after-deny", 1, 1));
+    let outcome = state
+        .run_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "go".into(),
+                images: Vec::new(),
+            },
+        )
+        .await
+        .unwrap();
+    assert_eq!(outcome["status"], serde_json::json!("completed"));
+    assert!(
+        wait_for(Duration::from_secs(3), || {
+            seen.lock()
+                .unwrap()
+                .iter()
+                .filter(|e| matches!(&e.kind, EventKind::ToolCompleted(d) if d.output.is_error))
+                .count()
+                >= 2
+        })
+        .await
+    );
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn child_streams_auto_subscribe_via_factory_without_parent_mirroring() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    runtime
+        .register_provider(Arc::new(RuleProvider { id: "p".into() }))
+        .unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for(
+            "win-a",
+            config("p", "parent", Some(vec!["axiom_spawn_subagent"])),
+        )
+        .unwrap();
+    let (parent_seen, parent_sink) = collect_sink();
+    let (child_seen, child_sink) = collect_sink();
+    let child_sink_for_factory = child_sink.clone();
+    state.set_child_sink_factory(Some(Arc::new(move |_window, _parent, _child| {
+        Some(child_sink_for_factory.clone())
+    })));
+    state
+        .subscribe_with_sink("win-a", sid, 0, parent_sink)
+        .await
+        .unwrap();
+    state
+        .submit_for(
+            "win-a",
+            sid,
+            TurnInput {
+                text: "spawn".into(),
+                images: Vec::new(),
+            },
+        )
+        .unwrap();
+    // Child stream is auto-pumped to the factory sink.
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            child_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(e.kind, EventKind::TurnCompleted(_)))
+        })
+        .await
+    );
+    assert!(
+        child_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .any(|e| matches!(&e.kind, EventKind::TextDelta(d) if d.delta == "child-done"))
+    );
+    assert!(
+        wait_for(Duration::from_secs(5), || {
+            parent_seen
+                .lock()
+                .unwrap()
+                .iter()
+                .any(|e| matches!(&e.kind, EventKind::TurnCompleted(d) if d.reason == TurnCompletedReason::Complete))
+        })
+        .await
+    );
+    // Frozen decision #11: the parent stream never mirrors child events.
+    let child_id = child_seen.lock().unwrap().first().unwrap().session_id;
+    assert!(
+        parent_seen
+            .lock()
+            .unwrap()
+            .iter()
+            .all(|e| e.session_id != child_id)
+    );
+    state.shutdown().await.unwrap();
+}
+
+#[tokio::test(flavor = "multi_thread", worker_threads = 2)]
+async fn run_waiters_settle_cancelled_when_session_deleted() {
+    let runtime = Runtime::new(zero_retry()).unwrap();
+    let provider = Arc::new(HangingProvider {
+        id: "p".into(),
+        started: Arc::new(AtomicUsize::new(0)),
+    });
+    runtime.register_provider(provider).unwrap();
+    let state = AgentState::new(runtime);
+    let sid = state
+        .create_for("win-a", config("p", "m", Some(vec![])))
+        .unwrap();
+    let (_seen, sink) = collect_sink();
+    state
+        .subscribe_with_sink("win-a", sid, 0, sink)
+        .await
+        .unwrap();
+    // No provider script: the turn stays in flight while we delete the session.
+    let run_state = state.clone();
+    let run_handle = tokio::spawn(async move {
+        run_state
+            .run_for(
+                "win-a",
+                sid,
+                TurnInput {
+                    text: "go".into(),
+                    images: Vec::new(),
+                },
+            )
+            .await
+    });
+    // Give the turn a moment to start, then clean up the window; the in-flight run
+    // must settle with `cancelled` (turn cancelled by cleanup, no terminal event wait).
+    tokio::time::sleep(Duration::from_millis(100)).await;
+    state.cleanup_window("win-a").await;
+    let outcome = run_handle.await.unwrap().unwrap();
+    assert_eq!(outcome["status"], serde_json::json!("cancelled"));
+    state.shutdown().await.unwrap();
+}

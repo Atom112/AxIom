@@ -106,7 +106,10 @@ cancelled when the error code is `cancelled`). Ordinary failed `ToolOutput` valu
 An action is a tool plus human-facing metadata: a display `title` and an `ActionRisk`
 (`Read`, `Write`, or `Destructive`). `ApprovalHook` (in
 [`crates/axiom-runtime/src/host.rs`](../crates/axiom-runtime/src/host.rs)) is a `TurnHook` that gates
-registered tool names through a host-supplied `ApprovalHandler`:
+registered tool names through a host-supplied `ApprovalHandler`. For the ready-made wrapper that
+combines approvals with outcome-style runs and child-stream auto-pumps (Rust
+`ControlledSession`, Node `createControlledSession`, Tauri `axiom_run` + approval commands), see
+the "Controlled sessions" section of [embedding.md](embedding.md#controlled-sessions-approvals-and-outcome-style-runs).
 
 - Register once per runtime with `Runtime::register_approval_hook(handler, policy)`, which registers
   the hook and returns the shared `ApprovalHook` for action registration. The hook is snapshotted at

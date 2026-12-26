@@ -16,17 +16,100 @@ driving the language binding directly.
 
 | Language | Binding | Recipes in this guide |
 |---|---|---|
-| Rust | `axiom_runtime::Runtime`, `Session`, `EventStream` | [Rust embedding](#rust-embedding) (direct), [CLI hosts](#cli-hosts), [Qt kit](#qt6-c-kit); [sessions-and-events.md](sessions-and-events.md) |
-| TypeScript / JavaScript | npm `@axiom-native/agent`: `AgentRuntime`, `Session`, async event iterators | [Node and TypeScript](#node-and-typescript) (Node CLI recipe), [Electron kit](#electron-node-typescript-kit), [Tauri kit](#tauri-v2-rust-kit) |
+| Rust | `axiom_runtime::Runtime`, `Session`, `EventStream`, `ControlledSession` | [Quickstart](#quickstart-built-in-providers-and-handler-tools), [Rust embedding](#rust-embedding) (bridge, for tests), [CLI hosts](#cli-hosts), [Controlled sessions](#controlled-sessions-approvals-and-outcome-style-runs), [Qt kit](#qt6-c-kit) |
+| TypeScript / JavaScript | npm `@axiom-native/agent`: `AgentRuntime`, `Session`, `ControlledSession`, async event iterators | [Quickstart](#quickstart-built-in-providers-and-handler-tools), [Node and TypeScript](#node-and-typescript) (Node CLI recipe), [Electron kit](#electron-node-typescript-kit), [Tauri kit](#tauri-v2-rust-kit) |
 | C++17 | `axiom::Runtime`, `axiom::Session`, `axiom::EventStream`, `axiom::Result<T>` over the C ABI | [C ABI and C++](#c-abi-and-c) (headless), [Qt kit](#qt6-c-kit) |
 | C ABI | `axiom_runtime_create`, `axiom_session_*`, `axiom_stream_*`, `axiom_tool_*`, `axiom_hook_*`, `axiom_action_*`, `axiom_provider_*` | [C ABI and C++](#c-abi-and-c); any language via FFI, including the Qt kit |
+
+## Quickstart: built-in providers and handler tools
+
+The main path for real hosts: configure a built-in provider (OpenAI-compatible or Anthropic) with an
+API key in `RuntimeConfig.providers`, register tools as handler-style callbacks, then pump events.
+No bridge, no host-tool backfill — the snippets below are complete.
+
+Rust:
+
+```rust
+use axiom_core::{AgentProfile, ProviderConfig, RuntimeConfig, SessionConfig, TurnInput};
+use axiom_core::event::EventKind;
+use axiom_runtime::Runtime;
+
+#[tokio::main]
+async fn main() -> axiom_core::Result<()> {
+    let runtime = Runtime::new(RuntimeConfig {
+        providers: vec![ProviderConfig {
+            id: "openai".into(),
+            kind: axiom_core::ProviderKind::OpenAiCompatible,
+            api_key: std::env::var("OPENAI_API_KEY").expect("key"),
+            base_url: None,
+            headers: Default::default(),
+            preserve_thinking: None,
+        }],
+        ..Default::default()
+    })?;
+    runtime.register_tool(std::sync::Arc::new(EchoTool))?; // impl axiom_core::Tool: spec() + call(args, ctx)
+
+    let profile = AgentProfile::new("openai", "gpt-4o-mini");
+    let session = runtime.session(runtime.create_session(SessionConfig {
+        profile,
+        initial_messages: Vec::new(),
+    })?)?;
+    let mut stream = session.subscribe(0)?;
+    session.submit(TurnInput { text: "Hi".into(), images: Vec::new() })?;
+
+    while let Ok(batch) = stream.next_batch().await {
+        for event in &batch {
+            match &event.kind {
+                EventKind::TextDelta(d) => print!("{}", d.delta),
+                EventKind::TurnCompleted(_) | EventKind::TurnFailed(_) | EventKind::TurnCancelled(_) => {
+                    runtime.shutdown()?;
+                    return Ok(());
+                }
+                _ => {}
+            }
+        }
+    }
+    Ok(())
+}
+```
+
+Node (handler tools dispatch themselves; no `tool.invocation_requested` round-trip):
+
+```js
+const { AgentRuntime } = require('@axiom-native/agent');
+const runtime = new AgentRuntime({
+  providers: [{
+    id: 'openai', kind: 'openai-compatible', api_key: process.env.OPENAI_API_KEY,
+  }],
+});
+await runtime.registerTool(
+  { name: 'echo', description: 'Echo', parameters: { type: 'object', properties: { text: { type: 'string' } } } },
+  async (args) => args.text,
+);
+const session = await runtime.createSession({
+  profile: { provider_id: 'openai', model: 'gpt-4o-mini', tools: ['echo'] },
+});
+const turnId = await session.submit({ text: 'Hi' });
+for await (const event of session.events()) {
+  if (event.type === 'text.delta') process.stdout.write(event.data.delta);
+  if (event.type === 'turn.completed' || event.type === 'turn.failed' || event.type === 'turn.cancelled') break;
+}
+await runtime.shutdown();
+```
+
+The [bridge-provider](#rust-embedding) and [host-tool](#node-and-typescript) recipes below are
+*alternatives* used by the repo's own examples (they need no network or key) and by hosts that
+implement custom protocols or frontends that execute tools in a renderer. For approvals and
+outcome-style runs on top of this happy path, see [Controlled sessions](#controlled-sessions-approvals-and-outcome-style-runs).
 
 ## Rust embedding
 
 The runtime is constructed directly from `axiom_runtime`; `Runtime` owns its own Tokio worker pool on
-a manager thread, so hosts use the async runtime only for their own event pump. The snippet is an
-illustrative single-turn host using a no-key bridge provider; real hosts register native providers with
-`Runtime::register_provider` or configure built-in providers in `RuntimeConfig`.
+a manager thread, so hosts use the async runtime only for their own event pump. This snippet drives a
+**no-key bridge provider** — the path the repo's own examples and contract tests use because it needs
+no network or credential. Real hosts configure built-in providers in `RuntimeConfig.providers`
+(see [Quickstart](#quickstart-built-in-providers-and-handler-tools)) or register native providers
+with `Runtime::register_provider`.
 
 ```rust
 use axiom_core::{
@@ -105,6 +188,92 @@ async fn main() -> axiom_core::Result<()> {
 The optional `AgentProfile.context_budget: { max_input_tokens }` field (part of the profile JSON on
 every binding) trims the oldest complete committed turns from requests only; see
 [sessions-and-events.md](sessions-and-events.md).
+
+## Controlled sessions (approvals and outcome-style runs)
+
+All three primary bindings offer a *controlled session*: a wrapper that owns the session's single
+event subscription, answers approvals in one place, auto-subscribes subagent child streams, and
+resolves `run(input)` with the terminal outcome (`completed` / `failed` / `cancelled`) instead of
+requiring the host to watch for terminal events.
+
+**Rust** — `runtime.controlled_session(config, options)` returns a `ControlledSession`:
+
+```rust
+use axiom_runtime::{ControlOptions, Runtime, TurnOutcome};
+use axiom_runtime::host::{ActionRisk, ApprovalDecision, ApprovalHandler, ApprovalRequest};
+
+struct AskUser;
+#[async_trait::async_trait]
+impl ApprovalHandler for AskUser {
+    async fn approve(&self, request: ApprovalRequest) -> axiom_core::Result<ApprovalDecision> {
+        Ok(if user_approves(&request) { ApprovalDecision::Allow } else { ApprovalDecision::Deny })
+    }
+}
+
+let options = ControlOptions { auto_allow: vec![ActionRisk::Read], approval: Some(std::sync::Arc::new(AskUser)) };
+let session = runtime.controlled_session(session_config, options)?;
+session.register_rust_action(echo_tool, "Echo", ActionRisk::Write)?; // gated by the handler
+session.on_event(|event| render(event)); // own stream + auto-pumped child streams
+match session.run(TurnInput { text: "go".into(), images: Vec::new() }).await? {
+    TurnOutcome::Completed { final_message, .. } => render(final_message.text()),
+    TurnOutcome::Failed { error } => show(error),
+    TurnOutcome::Cancelled => {}
+}
+session.close().await?; // stops pumps, cancels pending runs, clears approval metadata
+```
+
+- Actions are Rust tools plus approval metadata (`register_rust_action`) or host-tool specs plus
+  metadata (`register_action`, filled via `tool.invocation_requested` like any host tool). Risks in
+  `auto_allow` (default `[Read]`) run without asking; a gated call with no handler or a handler
+  error is denied with `permission_denied` / `denied by user`, and the turn continues.
+- `run()` resolves exactly once per turn (outcomes recorded before the waiter registered are
+  returned, not lost). `close()` settles pending runs with `Cancelled`; the wrapper's approval hook
+  stays registered on the runtime (turn hooks cannot be unregistered) but denies once closed, so
+  keep the wrapper alive while its actions are in use. The underlying session keeps its committed
+  history and remains usable through plain `Runtime`/`Session` calls.
+
+**Node** — `runtime.createControlledSession(config, options)` (same shape as the Rust wrapper;
+the approval handler is `options.approval: async (request) => boolean` and actions register with
+`session.registerAction({ name, title?, description, risk?, parameters, execute })` where `execute`
+is an async handler with `ctx.progress(delta)` and `ctx.signal: AbortSignal`):
+
+- The action `execute` handler runs on the JS thread; a thrown error becomes a failed `ToolOutput`.
+- Controlled sessions share ONE runtime-owned `on_tool_call` approval hook per `AgentRuntime`
+  (registered with `auto_allow: []` on the first controlled session, unregistered when the last
+  one closes), so an action invocation emits a single `hook.request` regardless of how many
+  controlled sessions the runtime hosts. The controlled session that owns the turn's session
+  stream answers and applies its own `autoAllow` before consulting its `approval` handler.
+- Subagent child sessions are pumped automatically; child `tool.invocation_requested` events reach
+  the same action registry and approval handler. `cancelInvocation(invocationId)` cancels one
+  action while the turn continues, and the handler's `signal` fires.
+
+```js
+const session = await runtime.createControlledSession(
+  { profile: { provider_id: 'openai', model: 'gpt-4o-mini', tools: ['write_note'] } },
+  { approval: async (request) => askUserInUi(request), autoAllow: ['read'] },
+);
+session.onEvent((event) => renderEvent(event));
+const outcome = await session.run({ text: 'save my note' }); // {status: 'completed'|'failed'|'cancelled', ...}
+await session.close();
+```
+
+**Tauri** — the same conveniences are commands over `AgentState` (all window-scoped; see the
+[Tauri kit](#tauri-v2-rust-kit) for the full list):
+
+- `axiom_run(sessionId, input)` resolves with the same outcome JSON as Node (`{status:
+  'completed'|'failed'|'cancelled', reason, final_message, usage}` / `{status: 'failed', error}`);
+  it settles with `{status: 'cancelled'}` when the session is deleted or the window cleaned up.
+- `axiom_ensure_approval_hook()` registers (idempotently) the single shared approval hook.
+  `axiom_register_action({action})` / `axiom_unregister_action(name)` register host tools plus
+  approval metadata. `axiom_set_auto_allow(risks)` sets the auto-allowed risks (default
+  `['read']`).
+- `axiom_set_approval_channel(onApproval)` installs a `Channel` receiving the approval
+  `hook.request` events; the frontend answers with the existing `axiom_hook_respond`. Without a
+  channel, gated calls that are not auto-allowed are denied `permission_denied` / `approval
+  required` and the turn continues. The backend auto-answers auto-allowed risks itself.
+- Rust-side, `AgentState::set_child_sink_factory` opts into automatic child-session subscription:
+  the factory receives `(window, parent_session, child_session)` and returns the sink for the
+  child's events (child events never mirror into the parent stream — frozen decision #11).
 
 ## CLI hosts
 
@@ -259,46 +428,16 @@ default in-memory store only; duplicate IDs reject with `invalid_state`). `listS
 `{session_id, profile}` entries. If the original ID is not needed, `createSession` with
 `initial_messages` seeds a fresh session from the same export.
 
-`createControlledSession(config, options)` wraps the session in a `ControlledSession` that pumps events
-internally and drives host actions and approvals:
-
-- Register actions with `registerAction({ name, title?, description, risk?, parameters, execute })`.
-  An omitted `risk` defaults to `'write'`. `registerAction`/`unregisterAction` are thin wrappers over
-  the runtime's `action_register`/`action_unregister` exports plus the JS handler map. Actions run on
-  the JS thread; a thrown error becomes a failed `ToolOutput` (`internal`).
-- `options.approval` is an async `(request) => boolean` handler; `options.autoAllow` lists risks that
-  run without asking and defaults to `['read']`. Controlled sessions share ONE runtime-owned
-  `on_tool_call` approval hook per `AgentRuntime` (registered with `auto_allow: []` on the first
-  controlled session and unregistered when the last one closes), so an action invocation emits a
-  single `hook.request` regardless of how many controlled sessions the runtime hosts. The
-  controlled session that owns the turn's session stream answers the request and applies its OWN
-  `autoAllow` policy before consulting its approval handler: auto-allowed risks are answered allow
-  without prompting; a gated action whose handler returns `false` or throws is answered with a
-  `permission_denied` / `denied by user` output (so the turn continues and the model can adjust); a
-  gated action with no handler is answered with `permission_denied` / `approval required`. `close()`
-  releases that session's claim on the shared hook.
-- Submit work with `await session.run(input)`, which resolves to the turn outcome
-  (`completed`/`failed`/`cancelled`) instead of a turn ID; `submit` and `cancel` remain available for
-  fire-and-forget flows. Stream UI updates through `onEvent(listener)` (returns an unsubscribe
-  function). `setContext(text)` sets the temporary session context (see
-  [sessions-and-events.md](sessions-and-events.md)).
-- Action handlers receive an `ActionContext` (a `ToolContext` plus `progress(delta)` and
-  `signal: AbortSignal`). `ctx.progress(delta)` forwards to `runtime.toolProgress` with the same
-  bounded-delta / queue-full rules; `ctx.signal` aborts when the invocation is cancelled, its turn
-  ends, or the controlled session closes, so long-running handlers can stop early. Call
-  `await session.cancelInvocation(invocationId)` to cancel one active action without cancelling the
-  turn: the runtime emits a single cancellation-form `tool.completed` and the turn continues, and the
-  handler's `signal` fires even if the runtime call returns `not_found` for an already-finished
-  invocation. A handler that resolves after its signal aborts does not emit another
-  `tool.completed`.
-- Subagent child sessions are pumped automatically: `subagent.started` on the parent stream triggers a
-  child pump, and child `tool.invocation_requested` events reach the same action registry and approval
-  handler. Call `close()` when done to stop pumps, settle pending `run` waits, and release the
-  consumer cursor.
+`createControlledSession(config, options)` wraps the session in a `ControlledSession` that pumps
+events internally, drives host actions and approvals, auto-subscribes subagent child streams, and
+resolves `run(input)` with the terminal outcome. Its full semantics — the shared per-runtime
+approval hook, `autoAllow` policy, `ActionContext` (`progress(delta)`, `signal: AbortSignal`),
+`cancelInvocation`, and the close/checkout lifecycle — are shared with the Rust wrapper and
+documented once in [Controlled sessions](#controlled-sessions-approvals-and-outcome-style-runs).
+Quick sketch:
 
 ```js
 const runtime = new AgentRuntime({});
-await runtime.registerProviderBridge({ id: 'script' });
 await runtime.registerAction({
   name: 'write_note',
   title: 'Write note',
@@ -477,7 +616,12 @@ See [examples/electron/](../examples/electron/) and its [README](../examples/ele
 
 ### Qt6 (C++ kit)
 
-Link `AxIom::qt` with `find_package(AxIom CONFIG REQUIRED COMPONENTS Qt)`. Construct
+For the Rust/Node-style outcome and approval conveniences, Qt hosts use `approvalRequested` /
+`resolveApproval` (below) and detect terminal events on the `event` signal; there is no
+C++ controlled-session wrapper — see
+[Controlled sessions](#controlled-sessions-approvals-and-outcome-style-runs).
+
+- Link `AxIom::qt` with `find_package(AxIom CONFIG REQUIRED COMPONENTS Qt)`. Construct
 `AxiomClient(std::unique_ptr<axiom::Runtime>)`, register bridges/tools in the backend with
 `registerProviderBridge` / `registerHostTool`, create sessions with `createSession`, and register tool
 handlers with `registerHandler`. `subscribe(session, afterSeq)` starts at most one consumer worker
@@ -518,16 +662,20 @@ destruction) before destroying the client. The full host pattern is in
 
 `crates/axiom-tauri` compiles without the optional `tauri` feature and introduces no WebView dependency.
 Enable `features = ["tauri"]` to build `AgentState` and the commands `axiom_create`, `axiom_restore`,
-`axiom_list_sessions`, `axiom_submit`, `axiom_subscribe`, `axiom_unsubscribe`, `axiom_cancel`, `axiom_set_context`,
-`axiom_complete_tool`, `axiom_hook_register`, `axiom_hook_unregister`, `axiom_hook_respond`,
-`axiom_tool_progress`, `axiom_cancel_invocation`, `axiom_export_messages`, and
-`axiom_delete`. `axiom_hook_register`/`axiom_hook_unregister`/`axiom_hook_respond` are window-scoped:
-hooks and pending hook requests are owned by the window that registered/received them, and another
-window receives `not_found`; `hook.request` events arrive through the existing subscription channel
-and must be answered from the frontend without blocking the channel handler. `axiom_restore` accepts
-`{session_id, profile, messages}`, preserves the ID on the default in-memory store, and assigns the
-restored session to the calling window; `axiom_list_sessions` returns only the calling window's
-`{session_id, profile}` entries.
+`axiom_list_sessions`, `axiom_submit`, `axiom_run`, `axiom_subscribe`, `axiom_unsubscribe`,
+`axiom_cancel`, `axiom_set_context`, `axiom_complete_tool`, `axiom_hook_register`,
+`axiom_hook_unregister`, `axiom_hook_respond`, `axiom_ensure_approval_hook`,
+`axiom_register_action`, `axiom_unregister_action`, `axiom_set_auto_allow`,
+`axiom_set_approval_channel`, `axiom_tool_progress`, `axiom_cancel_invocation`,
+`axiom_export_messages`, and `axiom_delete`. `axiom_hook_register`/`axiom_hook_unregister`/
+`axiom_hook_respond` are window-scoped: hooks and pending hook requests are owned by the window
+that registered/received them, and another window receives `not_found`; `hook.request` events arrive
+through the existing subscription channel and must be answered from the frontend without blocking
+the channel handler. `axiom_run` and the approval commands provide the outcome-style and approval
+conveniences of [Controlled sessions](#controlled-sessions-approvals-and-outcome-style-runs) to
+frontends; `axiom_restore` accepts `{session_id, profile, messages}`, preserves the ID on the
+default in-memory store, and assigns the restored session to the calling window;
+`axiom_list_sessions` returns only the calling window's `{session_id, profile}` entries.
 
 Backend setup (illustrative, matching [examples/tauri](../examples/tauri/)):
 
@@ -605,7 +753,9 @@ channel.onmessage = async (events) => { // install callback before subscribing
   }
 };
 await invoke('axiom_subscribe', { sessionId, afterSeq: 0, onEvent: channel });
-await invoke('axiom_submit', { sessionId, input: { text: 'hello' } });
+// Outcome-style alternative to submit + watching turn.completed yourself:
+const outcome = await invoke('axiom_run', { sessionId, input: { text: 'hello' } });
+// outcome: {status: 'completed', reason, final_message, usage} | {status:'failed', error} | {status:'cancelled'}
 ```
 
 Command parameters are camelCase from JS (`sessionId`, `afterSeq`, `onEvent`, `invocationId`), while

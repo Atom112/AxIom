@@ -7,6 +7,7 @@ mod bridge;
 mod budget;
 #[doc(hidden)]
 pub mod contract;
+mod control;
 mod event_bus;
 mod extensions;
 mod hooks;
@@ -23,6 +24,7 @@ mod tool;
 mod turn;
 mod util;
 
+pub use control::{ControlOptions, ControlledSession, TurnOutcome};
 pub use event_bus::EventStream;
 pub use runtime::Runtime;
 pub use session::Session;

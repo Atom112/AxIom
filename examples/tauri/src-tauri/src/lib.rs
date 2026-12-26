@@ -133,6 +133,20 @@ async fn drive_bridge(runtime: Runtime, data: ProviderRequestData) {
                     id,
                     StreamChunk::ToolCallDelta {
                         index: 0,
+                        id: Some("call_write".into()),
+                        name: Some("write_action".into()),
+                        arguments_delta: json!({"text":"approval?"}).to_string(),
+                    },
+                )
+                .await;
+                finish = "tool_calls";
+            }
+            4 => {
+                let _ = emit(
+                    &runtime,
+                    id,
+                    StreamChunk::ToolCallDelta {
+                        index: 0,
                         id: Some("call_spawn".into()),
                         name: Some("axiom_spawn_subagent".into()),
                         arguments_delta: json!({"task":"child task"}).to_string(),
@@ -176,6 +190,12 @@ fn spawn_bridge_dispatch(observer_rt: Runtime, batch: &[std::sync::Arc<Event>]) 
 #[tauri::command]
 fn demo_is_smoke() -> bool {
     std::env::var("AXIOM_SMOKE").ok().as_deref() == Some("1")
+}
+
+/// Example-only: mirrors renderer log/error lines to stderr so smoke failures are visible.
+#[tauri::command]
+fn demo_log(level: String, message: String) {
+    eprintln!("[smoke:{level}] {message}");
 }
 
 #[tauri::command]
@@ -238,9 +258,16 @@ pub fn run() {
             axiom_tauri::axiom_hook_register,
             axiom_tauri::axiom_hook_unregister,
             axiom_tauri::axiom_hook_respond,
+            axiom_tauri::axiom_run,
+            axiom_tauri::axiom_ensure_approval_hook,
+            axiom_tauri::axiom_register_action,
+            axiom_tauri::axiom_unregister_action,
+            axiom_tauri::axiom_set_auto_allow,
+            axiom_tauri::axiom_set_approval_channel,
             axiom_tauri::axiom_export_messages,
             axiom_tauri::axiom_delete,
             demo_is_smoke,
+            demo_log,
             demo_exit
         ])
         .on_window_event(|window, event| {

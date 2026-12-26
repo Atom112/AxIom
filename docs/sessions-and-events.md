@@ -113,6 +113,11 @@ enum tag is `type`, absent optional fields are omitted except envelope `turn_id`
 there is no turn. The JSON Schema for a single event and `EventBatch` lives in
 [`schema/events.v2.json`](../schema/events.v2.json).
 
+Hosts that prefer a resolved outcome over watching for terminal events can use the controlled-session
+wrappers (Rust `ControlledSession::run`, Node `session.run(input)`, Tauri `axiom_run`), which resolve
+with the turn outcome while an internal pump keeps the same event contract; see
+[embedding.md](embedding.md#controlled-sessions-approvals-and-outcome-style-runs).
+
 | `type` | `data` |
 |---|---|
 | `session.created` | `session_id`, optional `parent_session_id`, `profile` |

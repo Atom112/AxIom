@@ -20,6 +20,7 @@ use tokio::sync::{Semaphore, mpsc, oneshot};
 use tokio_util::sync::CancellationToken;
 
 use crate::bridge::{self, BridgeMap};
+use crate::control::{ControlOptions, ControlledSession};
 use crate::hooks::{HostHookEntry, PendingHookRequest, remove_turn_hook_requests};
 use crate::progress::{self, ProgressCommand};
 use crate::session::{Session, SessionState, TurnOutcome, allocate_id, emit_session_created};
@@ -731,6 +732,23 @@ impl Runtime {
             ],
         );
         Ok(id)
+    }
+
+    /// Creates a controlled session: an outcome-oriented wrapper with an internal event
+    /// pump, in-process approvals, and automatic sub-agent stream subscription.
+    ///
+    /// The wrapper takes the session's single event-stream subscription immediately, so
+    /// `subscribe` on the returned session fails with `invalid_state` until the wrapper is
+    /// closed. Session validation and provider checks are the same as
+    /// [`create_session`](Self::create_session).
+    pub fn controlled_session(
+        &self,
+        config: SessionConfig,
+        options: ControlOptions,
+    ) -> Result<ControlledSession> {
+        let id = self.create_session(config)?;
+        let session = self.session(id)?;
+        ControlledSession::new(self.clone(), session, options)
     }
 
     /// Returns a handle to an existing session.
